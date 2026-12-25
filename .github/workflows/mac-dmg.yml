@@ -44,19 +44,19 @@ jobs:
           bundle=src-tauri/target/aarch64-apple-darwin/release/bundle
           app=$(ls -d "$bundle"/macos/*.app | head -n 1)
           mkdir -p out
-          scripts/make-dmg.sh "$app" "out/E7 Lab Hydrator.dmg"
+          scripts/make-dmg.sh "$app" "out/Microsoft ME7 Lab Hydrator.dmg"
       - name: Picture of the window
         continue-on-error: true
         shell: bash
         run: |
-          hdiutil attach -readonly "out/E7 Lab Hydrator.dmg"
-          open "/Volumes/E7 Lab Hydrator"
+          hdiutil attach -readonly "out/Microsoft ME7 Lab Hydrator.dmg"
+          open "/Volumes/Microsoft ME7 Lab Hydrator"
           sleep 8
           screencapture -x out/screen.png
           # The window's area (it opens at 200,140, 660 x 428), with a margin.
           screencapture -x -R 170,110,720,490 out/window.png
           defaults read -g AppleInterfaceStyle 2>/dev/null || echo "Light appearance"
-          hdiutil detach "/Volumes/E7 Lab Hydrator" || true
+          hdiutil detach "/Volumes/Microsoft ME7 Lab Hydrator" || true
           # Also in the log, for reviewers who cannot download artifacts.
           sips -Z 1000 out/window.png --out out/window-small.png >/dev/null
           base64 -i out/window-small.png | fold -w 2000 | sed 's/^/WINDOWPNG:/'

@@ -586,7 +586,7 @@ async fn powershell_and_modules<F: FnMut(Event) + Send>(client: &reqwest::Client
                 }
                 item.attempt = item.attempt.max(attempt);
                 run.upsert(item);
-            } else if !line.starts_with("E7LAB-ITEM:") {
+            } else if !line.starts_with("ME7LAB-ITEM:") {
                 run.line(line);
             }
         })
@@ -637,7 +637,7 @@ async fn powershell_and_modules<F: FnMut(Event) + Send>(client: &reqwest::Client
     }
 }
 
-/// Final states from the script's E7LAB-RESULT line.
+/// Final states from the script's ME7LAB-RESULT line.
 /// `pwsh_not_asked`: this run did not try to install PowerShell 7, so its
 /// absence is still something to add, not a failure.
 fn settle<F: FnMut(Event) + Send>(run: &mut Run<'_, F>, result: &serde_json::Value, check_only: bool, pwsh_not_asked: bool) {
@@ -710,11 +710,11 @@ fn settle<F: FnMut(Event) + Send>(run: &mut Run<'_, F>, result: &serde_json::Val
     }
 }
 
-/// One `E7LAB-ITEM: {...}` line from installer/prereqs.ps1. In a check, the
+/// One `ME7LAB-ITEM: {...}` line from installer/prereqs.ps1. In a check, the
 /// script reports something absent as failed with "Not on this PC": shown
 /// as missing, which Fix everything adds.
 pub(crate) fn parse_item(line: &str, check_only: bool) -> Option<Item> {
-    let json: serde_json::Value = serde_json::from_str(line.trim().strip_prefix("E7LAB-ITEM:")?.trim()).ok()?;
+    let json: serde_json::Value = serde_json::from_str(line.trim().strip_prefix("ME7LAB-ITEM:")?.trim()).ok()?;
     let id = json["id"].as_str()?.to_owned();
     let mut state = State::parse(json["state"].as_str()?)?;
     let detail = json["detail"].as_str().unwrap_or("").to_owned();
@@ -772,7 +772,7 @@ pub(crate) fn signature_ok(pkgutil: &str) -> bool {
 /// password prompt. The path is passed as an argument, never spliced into
 /// the script text.
 pub(crate) const ADMIN_INSTALL: &str = r#"on run argv
-do shell script "/usr/sbin/installer -pkg " & quoted form of (item 1 of argv) & " -target /" with prompt "E7 Lab Hydrator is installing PowerShell 7 from Microsoft." with administrator privileges
+do shell script "/usr/sbin/installer -pkg " & quoted form of (item 1 of argv) & " -target /" with prompt "Microsoft ME7 Lab Hydrator is installing PowerShell 7 from Microsoft." with administrator privileges
 end run"#;
 
 /// Said before the password prompt on a standard account: macOS asks for an
@@ -802,7 +802,7 @@ async fn pwsh_tag<F: FnMut(Event) + Send>(client: &reqwest::Client, run: &mut Ru
     run.line(format!("PowerShell release information: {last} Trying GitHub's release list."));
     let releases: serde_json::Value = client
         .get(RELEASES)
-        .header("User-Agent", concat!("E7LabHydrator/", env!("CARGO_PKG_VERSION")))
+        .header("User-Agent", concat!("ME7LabHydrator/", env!("CARGO_PKG_VERSION")))
         .timeout(Duration::from_secs(30))
         .send()
         .await
@@ -849,7 +849,7 @@ async fn install_pwsh_mac<F: FnMut(Event) + Send>(_app_client: &reqwest::Client,
     let tag = pwsh_tag(client, run).await.map_err(|why| format!("{why} {}", by_hand()))?;
     let arm = cfg!(target_arch = "aarch64");
     let url = pkg_url(&tag, arm);
-    let dir = std::env::temp_dir().join(format!("e7lab-pwsh-{}", uuid::Uuid::new_v4().simple()));
+    let dir = std::env::temp_dir().join(format!("me7lab-pwsh-{}", uuid::Uuid::new_v4().simple()));
     tokio::fs::create_dir_all(&dir).await.map_err(|_| "Could not create a temporary folder.")?;
     let pkg = dir.join(pkg_name(&tag, arm));
     let outcome = async {
@@ -1038,14 +1038,14 @@ mod tests {
 
     #[test]
     fn script_lines_become_rows_and_a_check_shows_absent_as_missing() {
-        let line = r#"E7LAB-ITEM: {"id":"module:ExchangeOnlineManagement","label":"Exchange Online module","state":"failed","detail":"Not on this PC","attempt":1,"of":3}"#;
+        let line = r#"ME7LAB-ITEM: {"id":"module:ExchangeOnlineManagement","label":"Exchange Online module","state":"failed","detail":"Not on this PC","attempt":1,"of":3}"#;
         let item = parse_item(line, true).unwrap();
         assert_eq!(item.state, State::Missing);
         assert_eq!(item.label, "Exchange Online module");
         assert_eq!(parse_item(line, false).unwrap().state, State::Failed, "after a repair it really failed");
         assert!(parse_item("Checking PowerShell modules...", false).is_none());
-        assert!(parse_item(r#"E7LAB-ITEM: {"id":"x","state":"exploded"}"#, false).is_none(), "unknown states are ignored");
-        assert!(parse_item(r#"E7LAB-ITEM: {"id":"webview2","state":"skipped"}"#, false).is_none(), "no WebView2 row on a Mac");
+        assert!(parse_item(r#"ME7LAB-ITEM: {"id":"x","state":"exploded"}"#, false).is_none(), "unknown states are ignored");
+        assert!(parse_item(r#"ME7LAB-ITEM: {"id":"webview2","state":"skipped"}"#, false).is_none(), "no WebView2 row on a Mac");
     }
 
     #[test]

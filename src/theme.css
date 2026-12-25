@@ -1,5 +1,5 @@
 /*
- * E7 Lab Hydrator design tokens. Dark ("night operations") is the default;
+ * Microsoft ME7 Lab Hydrator design tokens. Dark ("night operations") is the default;
  * [data-theme="light"] on <html> switches the content area to light. The
  * sidebar and the live log stay dark in both themes.
  * No light-dark(): the macOS build runs on WebKit versions without it.

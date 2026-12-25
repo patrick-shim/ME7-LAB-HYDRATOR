@@ -88,7 +88,7 @@ pub fn find() -> Option<Endpoint> {
     Some(endpoint)
 }
 
-/// Whether `pid` is a running E7 Lab Hydrator (the same program as this one).
+/// Whether `pid` is a running Microsoft ME7 Lab Hydrator (the same program as this one).
 fn app_process_alive(pid: u32) -> bool {
     let Ok(me) = std::env::current_exe() else { return false };
     let name = me.file_name().map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();

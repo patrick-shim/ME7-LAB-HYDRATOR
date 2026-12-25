@@ -196,6 +196,7 @@ export function ByPlaybook({ view, onPlaybook }: { view: ScenarioView; onPlayboo
           : <strong lang="en" className="tree-playbook">{item.name}</strong>}
         <span className={`chip ${state.tone}`}><Icon name={state.icon} size={12} />{t(state.label)}</span>
         <AgentChips item={item} />
+        {onPlaybook && <button type="button" className="link-button" onClick={() => onPlaybook(item.name)}>{t("How to run it")}</button>}
       </div>
       <ul>{input(item)}</ul>
     </li>;

@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 /// The other lab in this tenant that still uses a tenant-wide object this lab
 /// recorded: one whose same step is done, for a change that is not named after
-/// this lab (personas, connectors, your roles; not rg-e7lab-<id>).
+/// this lab (personas, connectors, your roles; not rg-me7lab-<id>).
 pub(super) fn still_used_by(lab: &LabContext, journal: &Journal, entry: &journal::Entry) -> Result<Option<String>, String> {
     // Only tenant-wide settings can be shared: patches of tenant policies,
     // portal changes, and roles held by the operator. Objects a lab created
@@ -126,7 +126,7 @@ pub(super) fn affects(step_id: &str) -> (&'static str, bool) {
         "agent365" => ("Agent 365 for the tenant: how every agent is listed and governed.", false),
         "purview-dspm" => ("Purview DSPM for AI policies, in audit mode: they watch every user's visits to AI sites and what they paste or upload there.", false),
         "juice-home" => ("The Container Apps environment Juice Shop runs in, outside the lab. Kept, Juice Shop comes back at the same address on your next Hydrate, so your DNS records keep working. It costs nothing while empty; Azure removes it by itself after 90 days empty. Remove it if you are done with Juice Shop: the next one gets a new address.", false),
-        "juice-waf-home" => ("Azure Front Door and the WAF policy in front of the second Juice Shop, outside the lab, with Perception's access to the policy. Front Door bills its base fee every month while it stays (about US$35 for Standard, US$330 for Premium). Kept, the WAF host name and its certificate keep working; removed, the next Hydrate makes Front Door again at the same address and asks for a new _dnsauth value.", true),
+        "juice-waf-home" => ("Azure Front Door and the WAF policy in front of the second Juice Shop, outside the lab, with Perception's access to the policy. Front Door bills its base fee every month while it stays (about US$35 for Standard, US$330 for Premium). Kept, the WAF host name and its certificate keep working; removed, the next Hydrate makes Front Door again and shows which DNS records to change.", true),
         "scenario-defender" => ("Defender CSPM and Defender for Key Vault on your Azure subscription: they cover and bill every server, storage account, database and key vault in it, not only the lab's.", true),
         "mcp-agent365" => ("The Agent 365 connection to Azure AI Gateway: which gateways' MCP servers Agent 365 lists for the whole tenant. Only a Global Administrator can turn it off, in the Microsoft 365 admin center.", false),
         _ => ("A tenant setting other work may rely on.", false),

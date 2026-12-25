@@ -91,7 +91,7 @@ async fn a_service_that_does_not_answer_is_named_and_the_rest_shows() {
     assert_eq!(view.hosts.len(), 2);
     let view = exposure::view(&Silent(scripted(), "agentRuns"), &lab, None).await;
     assert!(view.perception_problem.is_none() && view.hosts[0].last_run.as_ref().unwrap().running(), "the session's own state shows");
-    let view = exposure::view(&Silent(scripted(), "frontdoorWebApplicationFirewallPolicies"), &lab, None).await;
+    let view = exposure::view(&Silent(scripted(), "FrontDoorWebApplicationFirewallPolicies"), &lab, None).await;
     assert_eq!(view.hosts[1].waf.as_deref(), Some("Could not be read"), "an unread policy is not the same as no WAF");
 }
 

@@ -15,7 +15,7 @@ Microsoft permits the use of these icons in architectural diagrams, training mat
 
 Microsoft's guidance also says: do not crop, flip, rotate, distort or otherwise change the icons; do not use Microsoft product icons to represent your own product or service; do not use them in marketing communications.
 
-In this project the icons only label the Microsoft services that the lab configures. They never stand for E7 Lab Hydrator itself.
+In this project the icons only label the Microsoft services that the lab configures. They never stand for Microsoft ME7 Lab Hydrator itself.
 
 ## Not in the official sets
 

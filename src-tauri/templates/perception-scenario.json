@@ -2,7 +2,7 @@
   "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
   "contentVersion": "1.0.0.0",
   "metadata": {
-    "description": "E7 Lab Hydrator: Perception scenario. A small web server, storage account and key vault set up wrong on purpose, so Defender for Cloud and Perception have real findings to work on. Nobody can sign in to the server: its only SSH key has no private key anywhere. The vault and the storage account are reached through private endpoints, so the scenario works where Azure Policy keeps them off the internet."
+    "description": "Microsoft ME7 Lab Hydrator: Perception scenario. A small web server, storage account and key vault set up wrong on purpose, so Defender for Cloud and Perception have real findings to work on. Nobody can sign in to the server: its only SSH key has no private key anywhere. The vault and the storage account are reached through private endpoints, so the scenario works where Azure Policy keeps them off the internet."
   },
   "parameters": {
     "location": { "type": "string" },
@@ -18,17 +18,17 @@
     "containerAccess": { "type": "string", "defaultValue": "Blob", "allowedValues": [ "Blob", "None" ], "metadata": { "description": "None where Azure Policy keeps storage containers private." } }
   },
   "variables": {
-    "tags": { "e7lab": "[parameters('labId')]", "e7lab-scenario": "cloud", "managed-by": "E7 Lab Hydrator" },
-    "nsgName": "[format('nsg-e7lab-{0}-web', parameters('labId'))]",
-    "vnetName": "[format('vnet-e7lab-{0}-scenario', parameters('labId'))]",
-    "pipName": "[format('pip-e7lab-{0}-web', parameters('labId'))]",
-    "nicName": "[format('nic-e7lab-{0}-web', parameters('labId'))]",
+    "tags": { "me7lab": "[parameters('labId')]", "me7lab-scenario": "cloud", "managed-by": "Microsoft ME7 Lab Hydrator" },
+    "nsgName": "[format('nsg-me7lab-{0}-web', parameters('labId'))]",
+    "vnetName": "[format('vnet-me7lab-{0}-scenario', parameters('labId'))]",
+    "pipName": "[format('pip-me7lab-{0}-web', parameters('labId'))]",
+    "nicName": "[format('nic-me7lab-{0}-web', parameters('labId'))]",
     "contributor": "b24988ac-6180-42a0-ab88-20f7382dd24c",
     "blobDataContributor": "ba92f5b4-2d11-453d-a403-e96b0029c9fe",
     "blobZone": "privatelink.blob.core.windows.net",
     "vaultZone": "privatelink.vaultcore.azure.net",
-    "blobEndpoint": "[format('pe-e7lab-{0}-blob', parameters('labId'))]",
-    "vaultEndpoint": "[format('pe-e7lab-{0}-vault', parameters('labId'))]"
+    "blobEndpoint": "[format('pe-me7lab-{0}-blob', parameters('labId'))]",
+    "vaultEndpoint": "[format('pe-me7lab-{0}-vault', parameters('labId'))]"
   },
   "resources": [
     {
@@ -47,7 +47,7 @@
         "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('contributor'))]",
         "principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', parameters('identityName')), '2023-01-31').principalId]",
         "principalType": "ServicePrincipal",
-        "description": "[format('E7 lab {0} Perception scenario: over-privileged on purpose', parameters('labId'))]"
+        "description": "[format('ME7 lab {0} Perception scenario: over-privileged on purpose', parameters('labId'))]"
       }
     },
     {
@@ -231,7 +231,7 @@
       "apiVersion": "2023-07-01",
       "name": "[format('{0}/payments-db-password', parameters('vaultName'))]",
       "dependsOn": [ "[resourceId('Microsoft.KeyVault/vaults', parameters('vaultName'))]" ],
-      "properties": { "value": "[parameters('fakeSecret')]", "contentType": "Made-up value for the E7 lab's Perception scenario" }
+      "properties": { "value": "[parameters('fakeSecret')]", "contentType": "Made-up value for the ME7 lab's Perception scenario" }
     },
     {
       "type": "Microsoft.Authorization/roleAssignments",
@@ -246,7 +246,7 @@
         "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', variables('blobDataContributor'))]",
         "principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', parameters('identityName')), '2023-01-31').principalId]",
         "principalType": "ServicePrincipal",
-        "description": "[format('E7 lab {0} Perception scenario: the web server writes the made-up customer export', parameters('labId'))]"
+        "description": "[format('ME7 lab {0} Perception scenario: the web server writes the made-up customer export', parameters('labId'))]"
       }
     },
     {

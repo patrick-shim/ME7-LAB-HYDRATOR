@@ -1,5 +1,6 @@
 import { isCleanup, residualKind } from "./cleanup";
 import { mark, t, tx } from "./i18n";
+import { named } from "./naming";
 import type { DehydrateReport, LabOptions, LabProfile, Operation, PlannedStep, StepState, StepUpdate } from "./types";
 
 export type Page = "labs" | "overview" | "options" | "hydrate" | "dehydrate" | "desktop" | "agent" | "signals" | "webapp" | "identity" | "playbooks" | "connect" | "readiness" | "settings";
@@ -298,8 +299,10 @@ export function fillGuide(text: string, lab: { labId: string; defaultDomain: str
 export function fillValue(text: string, lab: { labId: string; defaultDomain: string }): string {
   return text
     .replaceAll("{lab}", lab.labId)
-    .replaceAll("{group}", `LAB-E7-${lab.labId}`)
-    .replaceAll("{workspace}", `law-e7lab-${lab.labId}`)
+    .replaceAll("{title}", named(lab.labId, "ME7 Lab"))
+    .replaceAll("{slug}", named(lab.labId, "me7lab"))
+    .replaceAll("{group}", named(lab.labId, `LAB-ME7-${lab.labId}`))
+    .replaceAll("{workspace}", named(lab.labId, `law-me7lab-${lab.labId}`))
     .replaceAll("{domain}", lab.defaultDomain)
     .replaceAll("{you}", t("your admin account"));
 }

@@ -9,7 +9,11 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
-const KEYRING_SERVICE: &str = "E7LabHydrator";
+/// The name the entries are kept under in the credential store.
+const KEYRING_SERVICE: &str = "ME7LabHydrator";
+/// The name up to 1.0.61. A sign-in kept under it is still read, and moves to
+/// today's name with the first save (each renewed token is one).
+const EARLIER_SERVICE: &str = "E7LabHydrator";
 
 /// Credential Manager holds at most 2560 bytes per entry, and Entra refresh
 /// tokens are often longer, so the token is split over numbered entries.
@@ -17,8 +21,8 @@ const CHUNK: usize = 2000;
 
 const MAX_CHUNKS: usize = 16;
 
-fn keyring_entry(lab_id: &str, part: usize) -> Result<keyring::Entry, String> {
-    keyring::Entry::new(KEYRING_SERVICE, &format!("refresh:{lab_id}:{part}")).map_err(store_error)
+fn keyring_entry(service: &str, lab_id: &str, part: usize) -> Result<keyring::Entry, String> {
+    keyring::Entry::new(service, &format!("refresh:{lab_id}:{part}")).map_err(store_error)
 }
 
 /// What the credential store said, as a sentence of the app's.
@@ -47,12 +51,12 @@ fn found<T>(read: keyring::Result<T>) -> Result<Option<T>, String> {
 
 /// Two sets of chunks ("generations") and a manifest naming the complete
 /// one: an interrupted save leaves the previous token whole.
-fn generation_entry(lab_id: &str, generation: u8, part: usize) -> Result<keyring::Entry, String> {
-    keyring::Entry::new(KEYRING_SERVICE, &format!("refresh:{lab_id}:g{generation}:{part}")).map_err(store_error)
+fn generation_entry(service: &str, lab_id: &str, generation: u8, part: usize) -> Result<keyring::Entry, String> {
+    keyring::Entry::new(service, &format!("refresh:{lab_id}:g{generation}:{part}")).map_err(store_error)
 }
 
-fn manifest_entry(lab_id: &str) -> Result<keyring::Entry, String> {
-    keyring::Entry::new(KEYRING_SERVICE, &format!("refresh:{lab_id}:manifest")).map_err(store_error)
+fn manifest_entry(service: &str, lab_id: &str) -> Result<keyring::Entry, String> {
+    keyring::Entry::new(service, &format!("refresh:{lab_id}:manifest")).map_err(store_error)
 }
 
 /// FNV-1a: detects a token assembled from mixed or missing chunks.
@@ -156,8 +160,8 @@ pub(crate) fn move_refresh(from: &str, to: &str) {
 /// macOS: one Keychain item, which has no size limit. The app is not signed
 /// with an Apple Developer ID, so after each update macOS asks once per item
 /// before the new version may read it: one item means one question.
-fn mac_entry(lab_id: &str) -> Result<keyring::Entry, String> {
-    keyring::Entry::new(KEYRING_SERVICE, &format!("refresh:{lab_id}:mac")).map_err(store_error)
+fn mac_entry(service: &str, lab_id: &str) -> Result<keyring::Entry, String> {
+    keyring::Entry::new(service, &format!("refresh:{lab_id}:mac")).map_err(store_error)
 }
 
 /// Said when the Keychain holds the sign-in but would not hand it over.
@@ -180,11 +184,18 @@ pub(crate) fn store_refresh_token_at(lab_id: &str, token: &str, ticket: u64) -> 
 }
 
 fn write_refresh_token(lab_id: &str, token: &str) -> Result<(), String> {
+    write_today(lab_id, token)?;
+    // The new one counts from here on, so one that will not go does no harm.
+    let _ = forget_in(EARLIER_SERVICE, lab_id);
+    Ok(())
+}
+
+fn write_today(lab_id: &str, token: &str) -> Result<(), String> {
     if cfg!(target_os = "macos") {
-        mac_entry(lab_id)?.set_password(token).map_err(store_error)?;
+        mac_entry(KEYRING_SERVICE, lab_id)?.set_password(token).map_err(store_error)?;
         // The split form of an earlier version, if any, goes.
-        if manifest_entry(lab_id)?.get_password().is_ok() || keyring_entry(lab_id, 0)?.get_secret().is_ok() {
-            forget_chunks(lab_id)?;
+        if manifest_entry(KEYRING_SERVICE, lab_id)?.get_password().is_ok() || keyring_entry(KEYRING_SERVICE, lab_id, 0)?.get_secret().is_ok() {
+            forget_chunks(KEYRING_SERVICE, lab_id)?;
         }
         return Ok(());
     }
@@ -192,21 +203,21 @@ fn write_refresh_token(lab_id: &str, token: &str) -> Result<(), String> {
     if parts.len() >= MAX_CHUNKS {
         return Err("The sign-in token is too large to store.".into());
     }
-    let current = found(manifest_entry(lab_id)?.get_password())?.as_deref().and_then(parse_manifest).map(|(g, _, _)| g);
+    let current = found(manifest_entry(KEYRING_SERVICE, lab_id)?.get_password())?.as_deref().and_then(parse_manifest).map(|(g, _, _)| g);
     let next = match current { Some(0) => 1, _ => 0 };
     for (i, part) in parts.iter().enumerate() {
-        generation_entry(lab_id, next, i)?.set_secret(part).map_err(store_error)?;
+        generation_entry(KEYRING_SERVICE, lab_id, next, i)?.set_secret(part).map_err(store_error)?;
     }
     // The switch: only now does the new token count.
-    manifest_entry(lab_id)?
+    manifest_entry(KEYRING_SERVICE, lab_id)?
         .set_password(&format!("{next}:{}:{}", parts.len(), checksum(token.as_bytes())))
         .map_err(store_error)?;
     for i in 0..MAX_CHUNKS {
-        let _ = generation_entry(lab_id, 1 - next, i)?.delete_credential();
-        let _ = keyring_entry(lab_id, i)?.delete_credential();
+        let _ = generation_entry(KEYRING_SERVICE, lab_id, 1 - next, i)?.delete_credential();
+        let _ = keyring_entry(KEYRING_SERVICE, lab_id, i)?.delete_credential();
     }
     for i in parts.len()..MAX_CHUNKS {
-        let _ = generation_entry(lab_id, next, i)?.delete_credential();
+        let _ = generation_entry(KEYRING_SERVICE, lab_id, next, i)?.delete_credential();
     }
     Ok(())
 }
@@ -214,21 +225,28 @@ fn write_refresh_token(lab_id: &str, token: &str) -> Result<(), String> {
 /// The remembered sign-in: None when there is none, an error when the
 /// credential store has one but refused it.
 pub(crate) fn load_refresh(lab_id: &str) -> Result<Option<String>, String> {
+    match load_from(KEYRING_SERVICE, lab_id)? {
+        Some(token) => Ok(Some(token)),
+        None => load_from(EARLIER_SERVICE, lab_id),
+    }
+}
+
+fn load_from(service: &str, lab_id: &str) -> Result<Option<String>, String> {
     if cfg!(target_os = "macos") {
-        match mac_entry(lab_id)?.get_password() {
+        match mac_entry(service, lab_id)?.get_password() {
             Ok(token) if !token.is_empty() => return Ok(Some(token)),
             Ok(_) | Err(keyring::Error::NoEntry) => {}
             Err(_) => return Err(KEYCHAIN_REFUSED.into()),
         }
     }
-    load_chunks(lab_id)
+    load_chunks(service, lab_id)
 }
 
-fn load_chunks(lab_id: &str) -> Result<Option<String>, String> {
+fn load_chunks(service: &str, lab_id: &str) -> Result<Option<String>, String> {
     let mut bytes = Vec::new();
-    if let Some((generation, count, sum)) = found(manifest_entry(lab_id)?.get_password())?.as_deref().and_then(parse_manifest) {
+    if let Some((generation, count, sum)) = found(manifest_entry(service, lab_id)?.get_password())?.as_deref().and_then(parse_manifest) {
         for i in 0..count {
-            bytes.extend(found(generation_entry(lab_id, generation, i)?.get_secret())?.unwrap_or_default());
+            bytes.extend(found(generation_entry(service, lab_id, generation, i)?.get_secret())?.unwrap_or_default());
         }
         // A chunk that is missing or of another save: as if none were kept.
         if checksum(&bytes) != sum {
@@ -237,7 +255,7 @@ fn load_chunks(lab_id: &str) -> Result<Option<String>, String> {
     } else {
         // Stored before 0.3.18: one set of chunks.
         for i in 0..MAX_CHUNKS {
-            let Some(part) = found(keyring_entry(lab_id, i)?.get_secret())? else { break };
+            let Some(part) = found(keyring_entry(service, lab_id, i)?.get_secret())? else { break };
             bytes.extend(part);
         }
     }
@@ -248,20 +266,22 @@ fn load_chunks(lab_id: &str) -> Result<Option<String>, String> {
 /// it: nothing may then say that it is forgotten.
 pub(crate) fn forget_refresh(lab_id: &str) -> Result<(), String> {
     WRITES
-        .store(lab_id, WRITES.ticket(), || {
-            if cfg!(target_os = "macos") {
-                delete(&mac_entry(lab_id)?)?;
-            }
-            forget_chunks(lab_id).map(|()| true)
-        })
+        .store(lab_id, WRITES.ticket(), || first_error([KEYRING_SERVICE, EARLIER_SERVICE].into_iter().map(|service| forget_in(service, lab_id))).map(|()| true))
         .map(|_| ())
 }
 
+fn forget_in(service: &str, lab_id: &str) -> Result<(), String> {
+    if cfg!(target_os = "macos") {
+        delete(&mac_entry(service, lab_id)?)?;
+    }
+    forget_chunks(service, lab_id)
+}
+
 /// Every entry is tried, also after one the store would not remove.
-fn forget_chunks(lab_id: &str) -> Result<(), String> {
-    let mut entries = vec![manifest_entry(lab_id)?];
+fn forget_chunks(service: &str, lab_id: &str) -> Result<(), String> {
+    let mut entries = vec![manifest_entry(service, lab_id)?];
     for i in 0..MAX_CHUNKS {
-        entries.extend([keyring_entry(lab_id, i)?, generation_entry(lab_id, 0, i)?, generation_entry(lab_id, 1, i)?]);
+        entries.extend([keyring_entry(service, lab_id, i)?, generation_entry(service, lab_id, 0, i)?, generation_entry(service, lab_id, 1, i)?]);
     }
     first_error(entries.iter().map(delete))
 }

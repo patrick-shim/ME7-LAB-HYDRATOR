@@ -92,10 +92,10 @@ pub(crate) fn step_catalog() -> Vec<StepInfo> {
 
 #[tauri::command]
 pub(crate) async fn plan_lab(lab_id: String, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<Vec<PlannedStep>, String> {
-    let lab = lab_context(&state, &lab_id).await?;
+    let (lab, record) = crate::nextlab::planned(&state, lab_context(&state, &lab_id).await?).await?;
     // Read with the write token: inspections touch the same objects apply will.
     let api = engine_api(&state, &lab_id, true);
-    engine::plan_with_progress(&lab, &api, &state.journal, &engine::steps::catalog(), |checked, total, title| {
+    engine::plan_with_progress(&lab, &api, record.as_ref().unwrap_or(&state.journal), &engine::steps::catalog(), |checked, total, title| {
         let _ = app.emit("plan-progress", json!({ "labId": lab_id, "checked": checked, "total": total, "title": title }));
     })
     .await

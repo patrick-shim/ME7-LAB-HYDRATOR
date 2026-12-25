@@ -69,14 +69,14 @@ pub fn region(lab_region: &str) -> &'static str {
 }
 
 /// EASM takes letters and digits only in a workspace name (no hyphens),
-/// so the lab id goes in without its hyphen: easme7lab202612241313.
+/// so the lab id goes in without its hyphen: easmme7lab2612260930.
 pub fn workspace_name(lab_id: &str) -> String {
     let id: String = lab_id.chars().filter(char::is_ascii_alphanumeric).collect();
-    format!("easme7lab{}", id.to_ascii_lowercase())
+    super::naming::named(lab_id, format!("easmme7lab{}", id.to_ascii_lowercase()))
 }
 
 pub fn group_name(lab_id: &str) -> String {
-    format!("e7lab-{lab_id}")
+    super::naming::named(lab_id, format!("me7lab-{lab_id}"))
 }
 
 /// The option is on and has what it needs to be chosen: Juice Shop.
@@ -115,7 +115,7 @@ pub fn portal_url(lab: &LabContext) -> String {
 }
 
 /// The data plane's address of the lab's workspace, such as
-/// https://eastus.easm.defender.microsoft.com/subscriptions/…/workspaces/easme7lab….
+/// https://eastus.easm.defender.microsoft.com/subscriptions/…/workspaces/easmme7lab….
 fn data_base(lab: &LabContext, endpoint: &str) -> String {
     let endpoint = endpoint.trim().trim_end_matches('/');
     let endpoint = if endpoint.starts_with("https://") { endpoint.to_owned() } else { format!("https://{endpoint}") };
@@ -201,7 +201,7 @@ impl Step for EasmWorkspace {
             existing.expect("checked above")
         } else {
             let entry = if ctx.recorded(&url)? { None } else { Some(ctx.record_first(&Change::Created { label: format!("Defender EASM workspace {name}"), delete_url: url.clone(), purge_url: None })?) };
-            let body = json!({ "location": region(&ctx.lab.options.region), "tags": { "e7lab": ctx.lab.lab_id }, "properties": {} });
+            let body = json!({ "location": region(&ctx.lab.options.region), "tags": { (super::naming::tag(&ctx.lab.lab_id)): ctx.lab.lab_id }, "properties": {} });
             if let Err(e) = ctx.api.call(Method::Put, &url, Some(body)).await {
                 if let Some(entry) = entry {
                     ctx.abandon(entry, &e)?;
@@ -225,7 +225,7 @@ impl Step for EasmWorkspace {
 /// again every week.
 fn group_body(lab_id: &str, seeds: &[String]) -> Value {
     json!({
-        "description": format!("E7 lab {lab_id}: the lab's own host names only"),
+        "description": super::naming::named(lab_id, format!("ME7 lab {lab_id}: the lab's own host names only")),
         "frequencyMilliseconds": WEEK_MS,
         "seeds": seeds.iter().map(|host| json!({ "kind": "host", "name": host })).collect::<Vec<_>>(),
     })

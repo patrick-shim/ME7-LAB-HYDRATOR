@@ -24,13 +24,13 @@
     }
   },
   "variables": {
-    "vnetName": "[format('vnet-e7lab-{0}-identity', parameters('labId'))]",
-    "nsgName": "[format('nsg-e7lab-{0}-identity', parameters('labId'))]",
+    "vnetName": "[format('vnet-me7lab-{0}-identity', parameters('labId'))]",
+    "nsgName": "[format('nsg-me7lab-{0}-identity', parameters('labId'))]",
     "nicName": "[format('nic-{0}', parameters('vmName'))]",
     "tags": {
-      "e7lab": "[parameters('labId')]",
-      "e7lab-identity": "[parameters('role')]",
-      "managed-by": "E7 Lab Hydrator"
+      "me7lab": "[parameters('labId')]",
+      "me7lab-identity": "[parameters('role')]",
+      "managed-by": "Microsoft ME7 Lab Hydrator"
     }
   },
   "resources": [
@@ -117,7 +117,7 @@
         "hardwareProfile": { "vmSize": "[parameters('vmSize')]" },
         "osProfile": {
           "computerName": "[parameters('computerName')]",
-          "adminUsername": "e7labadmin",
+          "adminUsername": "me7labadmin",
           "adminPassword": "[parameters('adminPassword')]",
           "windowsConfiguration": {
             "provisionVMAgent": true,

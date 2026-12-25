@@ -159,7 +159,7 @@ export function ConnectPage({ lab, session, log, notice, gaps, updating, running
       <button className="button small ghost" onClick={() => connect.cancel(elsewhere)} disabled={cancelling}>{t("Cancel")}</button></div></div>}
 
     <StepPanel n={1} done={ready} brand="entra-id" icon="key" title={t("Set up this tenant (one time)")}
-      text={<T text={"Creates a small sign-in app (an \"app registration\", named E7 Lab Hydrator and tagged {tag}) in {tenant} that lets this program sign in to the tenant, and approves its permissions for your account only. Your browser opens a Microsoft sign-in: sign in as a Global Administrator of the lab tenant and accept."} tag={<code>e7-lab-hydrator</code>} tenant={<strong>{labLabel(lab)}</strong>} />}>
+      text={<T text={"Creates a small sign-in app (an \"app registration\", named Microsoft ME7 Lab Hydrator and tagged {tag}) in {tenant} that lets this program sign in to the tenant, and approves its permissions for your account only. Your browser opens a Microsoft sign-in: sign in as a Global Administrator of the lab tenant and accept."} tag={<code>me7-lab-hydrator</code>} tenant={<strong>{labLabel(lab)}</strong>} />}>
       {ready && !again && work !== "setup" && gaps.map((gap, index) => <div key={index} className="notice turn" role="status"><Icon name="key" size={17} /><div>{tx(gap)}</div></div>)}
       {missing ? <>
         <div className="notice turn" role="alert"><Icon name="warning" size={17} /><div>{tx(appMissing ?? "")}</div></div>

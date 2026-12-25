@@ -2,6 +2,7 @@ import { Fragment, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Icon, desktop, openLink, useCopy } from "../ui";
 import { T, mark, t, tx } from "../i18n";
+import { named } from "../naming";
 import { useLabStatus, useLabVm } from "../lab-reads";
 import { ENTRA_URL, INTUNE_URL } from "../lab-links";
 import { NeedSignIn, ReadProblem } from "../components/PageParts";
@@ -115,7 +116,7 @@ export function DesktopPage({ lab, signedIn, operator, operation, locked, why, o
         <ol className="connect-steps">
           <li>{t("Choose the account.")} <T text="{admin} signs in as a VM administrator." admin={<strong>{t("Your admin account")}{operator ? <> (<code>{operator}</code>)</> : null}</strong>} /> {users.length > 0 && <T text="Lab users sign in as one of these, with an access pass from below: {users}." users={users.map((user, index) => <Fragment key={user.alias}>{index > 0 && ", "}<code>{user.upn}</code></Fragment>)} />}</li>
           <li>{t("Open the Windows App and sign in with that account. To use a second account, open it in a private browser window.")}</li>
-          <li><T text="Choose the {desktop} desktop." desktop={<strong>E7 lab {lab.labId}</strong>} /> {lab.options?.singleSession ? t("One person can be signed in at a time: sign out (not just disconnect) when you're done so the next person can connect.") : t("Up to four people can be signed in at once.")}</li>
+          <li><T text="Choose the {desktop} desktop." desktop={<strong>{named(lab.labId, `ME7 lab ${lab.labId}`)}</strong>} /> {lab.options?.singleSession ? t("One person can be signed in at a time: sign out (not just disconnect) when you're done so the next person can connect.") : t("Up to four people can be signed in at once.")}</li>
         </ol>
         <div className="form-actions">
           <button className="button primary" onClick={() => openLink("https://windows.cloud.microsoft/").catch(onError)}><Icon name="external" size={14} />{t("Open Windows App (web)")}</button>

@@ -98,7 +98,7 @@ pub(super) async fn prereqs(args: &Args) -> Result<(), String> {
         println!("{} {line}", if ready { "READY" } else { "NOT READY" });
         return if ready { Ok(()) } else { Err(format!("Not ready: {line}")) };
     }
-    let client = reqwest::Client::builder().user_agent(concat!("E7LabHydrator/", env!("CARGO_PKG_VERSION"))).build().map_err(|e| e.to_string())?;
+    let client = reqwest::Client::builder().user_agent(concat!("ME7LabHydrator/", env!("CARGO_PKG_VERSION"))).build().map_err(|e| e.to_string())?;
     let mut emit = |event: crate::computer::Event| match event {
         crate::computer::Event::Item(item) => {
             crate::activitylog::write("computer", "item", "", &format!("{}: {:?} {}", item.label, item.state, item.detail));

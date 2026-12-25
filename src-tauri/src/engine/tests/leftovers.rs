@@ -86,11 +86,11 @@ async fn front_door_on_the_labs_record_is_still_billing_while_it_stays() {
             .expect(Method::Get, "profiles/afd-e7lab-juice-waf?", 200, json!({"sku": {"name": "Standard_AzureFrontDoor"}}));
     };
     let journal = Journal::in_memory().unwrap();
-    journal.record("abc123", juice_waf::HOME_STEP, &Change::Created { label: juice_waf::home_label(), delete_url: juice_waf::home_group_url(sub), purge_url: None }).unwrap();
+    journal.record("abc123", juice_waf::HOME_STEP, &Change::Created { label: juice_waf::FrontDoor::open_to("abc123", "")[0].label(), delete_url: juice_waf::FrontDoor::open_to("abc123", sub)[0].group_url(), purge_url: None }).unwrap();
     let api = FakeApi::lenient();
     front_door(&api, "Succeeded");
     let left = super::sweep::still_billing(&lab(), &api, &journal).await.unwrap();
-    assert!(left.leftovers.iter().any(|l| l.kind == "Azure Front Door" && l.name == juice_waf::home_label() && l.billable && l.delete_url.is_none()), "{:?}", left.leftovers);
+    assert!(left.leftovers.iter().any(|l| l.kind == "Azure Front Door" && l.name == juice_waf::FrontDoor::open_to("abc123", "")[0].label() && l.billable && l.delete_url.is_none()), "{:?}", left.leftovers);
     // The lab moved to another subscription since: it is read where it is.
     let api = FakeApi::lenient();
     front_door(&api, "Succeeded");
@@ -98,13 +98,13 @@ async fn front_door_on_the_labs_record_is_still_billing_while_it_stays() {
     assert_eq!(super::sweep::still_billing(&moved, &api, &journal).await.unwrap().leftovers.len(), 1);
     assert_eq!(api.calls_matching(Method::Get, &format!("/subscriptions/{sub}/resourceGroups/rg-e7lab-juice-waf")).len(), 2);
     // Built again there while the first was kept: both bill, and both are read.
-    journal.record("abc123", juice_waf::HOME_STEP, &Change::Created { label: juice_waf::home_label(), delete_url: juice_waf::home_group_url(&moved.subscription_id), purge_url: None }).unwrap();
+    journal.record("abc123", juice_waf::HOME_STEP, &Change::Created { label: juice_waf::FrontDoor::open_to("abc123", "")[0].label(), delete_url: juice_waf::FrontDoor::open_to("abc123", &moved.subscription_id)[0].group_url(), purge_url: None }).unwrap();
     let api = FakeApi::lenient();
     front_door(&api, "Succeeded");
     front_door(&api, "Succeeded");
     assert_eq!(super::sweep::still_billing(&moved, &api, &journal).await.unwrap().leftovers.len(), 2);
     let journal = Journal::in_memory().unwrap();
-    journal.record("abc123", juice_waf::HOME_STEP, &Change::Created { label: juice_waf::home_label(), delete_url: juice_waf::home_group_url(sub), purge_url: None }).unwrap();
+    journal.record("abc123", juice_waf::HOME_STEP, &Change::Created { label: juice_waf::FrontDoor::open_to("abc123", "")[0].label(), delete_url: juice_waf::FrontDoor::open_to("abc123", sub)[0].group_url(), purge_url: None }).unwrap();
     // Azure is deleting it: costs stop as it goes.
     let api = FakeApi::lenient();
     front_door(&api, "Deleting");
@@ -117,7 +117,7 @@ async fn front_door_on_the_labs_record_is_still_billing_while_it_stays() {
     front_door(&api, "Succeeded");
     let left = super::sweep::still_billing(&lab(), &api, &Journal::in_memory().unwrap()).await.unwrap();
     assert!(left.leftovers.is_empty(), "{:?}", left.leftovers);
-    assert!(left.notes.iter().any(|(label, reason)| *label == juice_waf::home_label() && reason.starts_with("Left as is") && reason.contains("rg-e7lab-juice-waf")), "{:?}", left.notes);
+    assert!(left.notes.iter().any(|(label, reason)| *label == juice_waf::FrontDoor::open_to("abc123", "")[0].label() && reason.starts_with("Left as is") && reason.contains("rg-e7lab-juice-waf")), "{:?}", left.notes);
 }
 
 #[tokio::test]
@@ -421,5 +421,5 @@ fn a_leftover_s_label_is_the_one_the_window_looks_for() {
         assert_eq!(item.label(), row.label);
     }
     // Front Door's own label is the one the fixture's last row is written after.
-    assert!(crate::engine::juice_waf::home_label().starts_with(crate::engine::sweep::FRONT_DOOR));
+    assert!(crate::engine::juice_waf::FrontDoor::open_to("abc123", "")[0].label().starts_with(crate::engine::sweep::FRONT_DOOR));
 }

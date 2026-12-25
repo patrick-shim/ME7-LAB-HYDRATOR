@@ -1,10 +1,10 @@
-; E7 Lab Hydrator: installs the WebView2 runtime the app's window uses.
+; Microsoft ME7 Lab Hydrator: installs the WebView2 runtime the app's window uses.
 ;
 ; A copy of Tauri's webview2.nsh (tauri-bundler 2.11) with one change: a
 ; WebView2 that cannot be downloaded or installed never stops the install.
 ; Tauri's own file calls Abort there, so nothing at all was installed and the
 ; person only saw "Installation Aborted". Here the app's files install anyway,
-; $E7WebView2Failed is set, and "Getting your PC ready" tries again with
+; $ME7WebView2Failed is set, and "Getting your PC ready" tries again with
 ; Windows' own networking (system proxy and PAC file) and shows the reason and
 ; what to do on its WebView2 row. The finish page then does not start the app.
 ;
@@ -27,7 +27,7 @@ Var Webview2DownloadResult
 Var Webview2InstallExitCode
 
 ; 1 when WebView2 is missing and could not be installed here.
-Var E7WebView2Failed
+Var ME7WebView2Failed
 
 !if "${INSTALLWEBVIEW2MODE}" != ""
   ; Path of the bootstrapper or offline installer to run
@@ -44,9 +44,9 @@ Var E7WebView2Failed
 Section WebView2
   StrCpy $Webview2DownloadResult ""
   StrCpy $Webview2InstallExitCode ""
-  StrCpy $E7WebView2Failed 0
+  StrCpy $ME7WebView2Failed 0
 
-  !insertmacro E7_WEBVIEW2_VERSION
+  !insertmacro ME7_WEBVIEW2_VERSION
   StrCpy $Webview2Version $0
 
   ${If} $Webview2Version == ""
@@ -62,7 +62,7 @@ Section WebView2
           DetailPrint "$(webview2DownloadSuccess)"
         ${Else}
           DetailPrint "$(webview2DownloadError)"
-          StrCpy $E7WebView2Failed 1
+          StrCpy $ME7WebView2Failed 1
         ${EndIf}
         StrCpy $Webview2InstallerPath "$TEMP\MicrosoftEdgeWebview2Setup.exe"
       !else if "${INSTALLWEBVIEW2MODE}" == "embedBootstrapper"
@@ -76,7 +76,7 @@ Section WebView2
       !endif
 
       !if "${INSTALLWEBVIEW2MODE}" != ""
-        ${If} $E7WebView2Failed <> 1
+        ${If} $ME7WebView2Failed <> 1
           DetailPrint "$(installingWebview2)"
           ClearErrors
           ExecWait '"$Webview2InstallerPath" ${WEBVIEW2INSTALLERARGS} /install' $Webview2InstallExitCode
@@ -85,18 +85,18 @@ Section WebView2
             StrCpy $Webview2InstallExitCode "it could not start"
           ${EndIf}
           StrCpy $1 "$Webview2InstallExitCode"
-          !insertmacro E7_WEBVIEW2_VERSION
+          !insertmacro ME7_WEBVIEW2_VERSION
           ${If} $0 != ""
             DetailPrint "$(webview2InstallSuccess)"
           ${Else}
             DetailPrint "$(webview2InstallError)"
-            StrCpy $E7WebView2Failed 1
+            StrCpy $ME7WebView2Failed 1
           ${EndIf}
         ${EndIf}
         Delete "$Webview2InstallerPath"
       !endif
-      ${If} $E7WebView2Failed = 1
-        DetailPrint "$(e7WebView2Later)"
+      ${If} $ME7WebView2Failed = 1
+        DetailPrint "$(me7WebView2Later)"
       ${EndIf}
     ${EndIf}
   ${Else}

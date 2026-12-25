@@ -1,7 +1,7 @@
 //! A lab's activity, kept on disk so it can be read while a run goes on and
 //! sent when something fails: every note, step change, removal and failed
 //! Microsoft call, one JSON line each, in
-//! `%LOCALAPPDATA%\E7LabHydrator\logs\<lab>.jsonl`. The app window and the
+//! `%LOCALAPPDATA%\ME7LabHydrator\logs\<lab>.jsonl`. The app window and the
 //! command line both write it. Never a token, secret or header value.
 
 use serde_json::{json, Value};

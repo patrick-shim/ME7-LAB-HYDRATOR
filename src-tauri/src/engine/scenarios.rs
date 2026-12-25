@@ -64,7 +64,7 @@ pub(super) const VAULT_KEY: &str = "scenarioVault";
 pub(super) const IP_KEY: &str = "scenarioPublicIp";
 const DEPLOY_API: &str = "api-version=2021-04-01";
 const PRICING_API: &str = "api-version=2024-01-01";
-const DEPLOYMENT: &str = "e7lab-scenario";
+const DEPLOYMENT: &str = "me7lab-scenario";
 /// The web server's sizes, cheapest first, with what the server costs a
 /// month as that size (Linux, pay-as-you-go, eastus2, 730 hours, Azure
 /// retail 2026-12-18) and whether it takes NVMe disks only. Internal and new
@@ -124,7 +124,7 @@ fn chosen(ctx: &StepCtx<'_>) -> bool {
 }
 
 pub fn rg_name(lab_id: &str) -> String {
-    format!("rg-e7lab-{lab_id}-scenario")
+    super::naming::named(lab_id, format!("rg-me7lab-{lab_id}-scenario"))
 }
 
 fn rg_url(ctx: &StepCtx<'_>) -> String {
@@ -147,27 +147,30 @@ pub(super) fn in_rg(ctx: &StepCtx<'_>, path: &str) -> String {
 }
 
 fn deployment_url(ctx: &StepCtx<'_>) -> String {
-    in_rg(ctx, &format!("Microsoft.Resources/deployments/{DEPLOYMENT}?{DEPLOY_API}"))
+    in_rg(ctx, &format!("Microsoft.Resources/deployments/{}?{DEPLOY_API}", super::naming::named(&ctx.lab.lab_id, DEPLOYMENT)))
 }
 
 pub fn vm_name(lab_id: &str) -> String {
-    format!("vm-e7lab-{lab_id}-web")
+    super::naming::named(lab_id, format!("vm-me7lab-{lab_id}-web"))
 }
 
 pub fn identity_name(lab_id: &str) -> String {
-    format!("id-e7lab-{lab_id}-web")
+    super::naming::named(lab_id, format!("id-me7lab-{lab_id}-web"))
 }
 
 /// Storage account and key vault names are global: new random ones for
 /// each build, so a deleted vault Azure still keeps for 7 days never blocks
 /// the next one. Both may have 24 characters at most, and a storage account
-/// name only lowercase letters and digits: a dated id gives
-/// `ste7202612211930` and `kv-e7-20261221-1930` before the random end.
+/// name only lowercase letters and digits: `stme72612260930` and
+/// `kv-me7-261226-0930` before the random end.
 pub fn new_names(lab_id: &str) -> (String, String) {
     let tag = uuid::Uuid::new_v4().simple().to_string();
-    let storage = format!("ste7{}{}", lab_id.replace('-', "").to_ascii_lowercase(), &tag[..8]);
-    let vault = if super::dated(lab_id) { format!("kv-e7-{lab_id}-{}", &tag[8..12]) } else { format!("kv-e7lab-{lab_id}-{}", &tag[8..12]) };
-    (storage, vault)
+    let (storage, vault) = match (super::is_me7(lab_id), super::dated(lab_id)) {
+        (true, _) => ("stme7", "kv-me7"),
+        (_, true) => ("ste7", "kv-e7"),
+        _ => ("ste7", "kv-e7lab"),
+    };
+    (format!("{storage}{}{}", lab_id.replace('-', "").to_ascii_lowercase(), &tag[..8]), format!("{vault}-{lab_id}-{}", &tag[8..12]))
 }
 
 /// A public SSH key nobody holds the private key of: the public half of a
@@ -185,7 +188,7 @@ pub fn unusable_ssh_key() -> String {
         blob.extend_from_slice(&(part.len() as u32).to_be_bytes());
         blob.extend_from_slice(part);
     }
-    format!("ssh-ed25519 {} e7lab-no-private-key", base64::engine::general_purpose::STANDARD.encode(blob))
+    format!("ssh-ed25519 {} me7lab-no-private-key", base64::engine::general_purpose::STANDARD.encode(blob))
 }
 
 fn text(value: &Value, pointer: &str) -> String {
@@ -383,7 +386,7 @@ impl ScenarioCloud {
                 }
                 return Err(format!("Resource group {} is still being deleted. Choose Continue hydrating in a few minutes: the scenario is then built again.", rg_name(id)));
             }
-            Some(group) if !ctx.recorded(&rg)? && text(group, "/tags/e7lab") != *id => {
+            Some(group) if !ctx.recorded(&rg)? && super::naming::lab_of(group) != id => {
                 return Err(format!("Resource group {} exists but was not made by lab {id}. Delete or rename it in the Azure portal, then choose Continue hydrating.", rg_name(id)));
             }
             // A group left by an earlier run of this lab is the lab's: Dehydrate removes it too.
@@ -395,7 +398,7 @@ impl ScenarioCloud {
                     ctx.journal.delete_output(id, key)?;
                 }
                 let entry = if ctx.recorded(&rg)? { None } else { Some(ctx.record_first(&Change::Created { label, delete_url: rg.clone(), purge_url: None })?) };
-                if let Err(e) = ctx.api.call(Method::Put, &rg, Some(json!({ "location": ctx.lab.options.region, "tags": { "e7lab": id, "e7lab-scenario": "cloud", "managed-by": "E7 Lab Hydrator" } }))).await {
+                if let Err(e) = ctx.api.call(Method::Put, &rg, Some(json!({ "location": ctx.lab.options.region, "tags": { (super::naming::tag(id)): id, (super::naming::named(id, "me7lab-scenario")): "cloud", "managed-by": super::naming::named(id, "Microsoft ME7 Lab Hydrator") } }))).await {
                     if let Some(entry) = entry {
                         ctx.abandon(entry, &e)?;
                     }
@@ -518,7 +521,7 @@ impl ScenarioCloud {
     async fn deploy(ctx: &StepCtx<'_>, storage: &str, vault: &str) -> Result<Value, String> {
         let id = &ctx.lab.lab_id;
         let region = &ctx.lab.options.region;
-        let template: Value = serde_json::from_str(TEMPLATE).map_err(|e| format!("Bad embedded template: {e}"))?;
+        let template: Value = serde_json::from_str(&super::naming::named(&ctx.lab.lab_id, TEMPLATE)).map_err(|e| format!("Bad embedded template: {e}"))?;
         let url = deployment_url(ctx);
         // A deployment an earlier run started: see how it ends first.
         if Self::being_built(ctx).await? {

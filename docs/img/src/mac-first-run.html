@@ -1,0 +1,30 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><link rel="stylesheet" href="base.css">
+<style>
+  #frame { width: 1400px; padding: 32px 28px; display: grid; grid-template-columns: 1fr 1fr; gap: 28px; font-size: 16px; }
+  .num { width: 34px; height: 34px; border-radius: 50%; background: var(--accent); color: #fff; font-weight: 700; font-size: 19px; display: flex; align-items: center; justify-content: center; flex: none; }
+  .title { display: flex; gap: 13px; margin-bottom: 22px; }
+  .title b { font-weight: 700; }
+  .title div > p:first-child { font-size: 23px; line-height: 1.25; font-weight: 500; }
+  .title small { color: var(--muted); font-size: 16px; }
+  .screen { height: 610px; border-radius: 8px; background: #1f1f1f; display: flex; align-items: center; justify-content: center; }
+  .window { width: 610px; height: 560px; border-radius: 10px; overflow: hidden; position: relative; box-shadow: 0 14px 36px rgba(0,0,0,.5); }
+  .bar { height: 30px; text-align: center; font-weight: 600; font-size: 14px; line-height: 30px; }
+  .bar i { position: absolute; top: 9px; width: 12px; height: 12px; border-radius: 50%; }
+  .mark { outline: 4px solid #ffb900; box-shadow: 0 0 0 8px rgba(255,185,0,.3); }
+  .disk { position: absolute; left: 0; top: 30px; width: 660px; height: 540px; background: #fff url("../../../src-tauri/dmg/background@2x.png") 0 0 / 660px 540px; transform-origin: 0 0; transform: scale(.9242); }
+  .disk figure { position: absolute; width: 190px; margin-left: -95px; text-align: center; color: #111; font-size: 13px; }
+  .disk figure img, .disk figure svg { display: block; margin: 0 auto 6px; width: 128px; height: 128px; }
+</style></head>
+<body><div id="frame">
+  <section><div class="title"><span class="num">1</span><div><p>Drag <b>Microsoft ME7 Lab Hydrator</b> onto <b>Applications</b></p><small>Open the .dmg you downloaded. This copies the app into Applications.</small></div></div>
+    <div class="screen"><div class="window" style="background:#fff"><div class="bar" style="background:#e8e8e8;color:#333"><i style="left:12px;background:#ff5f57"></i><i style="left:32px;background:#febc2e"></i><i style="left:52px;background:#28c840"></i>Microsoft ME7 Lab Hydrator</div>
+      <div class="disk">
+        <figure style="left:170px;top:106px"><img class="mark" style="border-radius:26px" src="../../../src-tauri/icons/128x128@2x.png" alt="">Microsoft ME7 Lab Hydrator</figure>
+        <figure style="left:490px;top:106px"><svg viewBox="0 0 128 128"><path d="M8 30a8 8 0 0 1 8-8h30l10 12h56a8 8 0 0 1 8 8v58a8 8 0 0 1-8 8H16a8 8 0 0 1-8-8z" fill="#4aa3ee"/><path d="M8 46h112v54a8 8 0 0 1-8 8H16a8 8 0 0 1-8-8z" fill="#74bcf6"/><path d="m46 96 18-42 18 42M53 82h22" fill="none" stroke="#3d8fd8" stroke-width="6" stroke-linecap="round" stroke-linejoin="round"/></svg>Applications</figure>
+        <figure style="left:330px;top:356px"><svg viewBox="0 0 128 128"><path d="M30 10h48l24 24v84H30z" fill="#fff" stroke="#c4cbd6" stroke-width="3" stroke-linejoin="round"/><path d="M78 10v24h24" fill="#eef1f6" stroke="#c4cbd6" stroke-width="3" stroke-linejoin="round"/><path d="M42 52h46M42 64h46M42 76h46M42 88h30" stroke="#a9b3c2" stroke-width="4" stroke-linecap="round"/></svg>Open me first</figure>
+      </div></div></div></section>
+  <section><div class="title"><span class="num">2</span><div><p>In <b>Terminal</b>, run this line once</p><small>It removes the download mark that makes macOS block the app.</small></div></div>
+    <div class="screen"><div class="window" style="background:#1e1e1e;color:#f2f2f2"><div class="bar" style="background:#363636;color:#bbb"><i style="left:12px;background:#ff5f57"></i><i style="left:32px;background:#febc2e"></i><i style="left:52px;background:#28c840"></i>user — -zsh — 80×24</div>
+      <div style="padding:26px 16px;font-family:Cascadia,monospace;font-size:14px;line-height:1.7">user@mac ~ %<br><span class="mark" style="border-radius:6px;padding:4px 8px;display:inline-block;margin:6px 0 10px">xattr -cr "/Applications/Microsoft ME7 Lab Hydrator.app"</span><br>user@mac ~ % <span style="background:#eee;padding:0 4px">&nbsp;</span></div></div></div></section>
+</div></body></html>

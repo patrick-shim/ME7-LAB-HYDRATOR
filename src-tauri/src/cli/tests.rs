@@ -300,16 +300,16 @@ fn a_kept_line_names_the_command_that_removes_it() {
     for reason in [juice::HOME_KEPT, juice_waf::HOME_KEPT, juice_waf::HOME_KEPT_BILLING] {
         assert!(reason.ends_with(choice), "{reason}");
     }
-    let value = json!({"removed": [], "residuals": [item(juice::home_label(), juice::HOME_KEPT), item(juice_waf::home_label(), juice_waf::HOME_KEPT)]});
+    let value = json!({"removed": [], "residuals": [item(juice::Home::open_to("abc123", "")[0].label(), juice::HOME_KEPT), item(juice_waf::FrontDoor::open_to("abc123", "")[0].label(), juice_waf::HOME_KEPT)]});
     let (lines, problems) = cleanup_lines("dehydrate", &value);
     assert!(problems.is_empty(), "{problems:?}");
-    assert!(lines.contains(&format!("KEPT {}: {}", juice::home_label(), juice::HOME_KEPT.replace(choice, "To remove it, run dehydrate --yes --undo-tenant-wide juice-home."))), "{lines:?}");
-    assert!(lines.contains(&format!("KEPT {}: {}", juice_waf::home_label(), juice_waf::HOME_KEPT.replace(choice, "To remove it, run dehydrate --yes --undo-tenant-wide juice-waf-home."))), "{lines:?}");
+    assert!(lines.contains(&format!("KEPT {}: {}", juice::Home::open_to("abc123", "")[0].label(), juice::HOME_KEPT.replace(choice, "To remove it, run dehydrate --yes --undo-tenant-wide juice-home."))), "{lines:?}");
+    assert!(lines.contains(&format!("KEPT {}: {}", juice_waf::FrontDoor::open_to("abc123", "")[0].label(), juice_waf::HOME_KEPT.replace(choice, "To remove it, run dehydrate --yes --undo-tenant-wide juice-waf-home."))), "{lines:?}");
     assert_eq!(lines.last().map(String::as_str), Some("CLEAN apart from 2 change(s) kept on purpose"));
     // Front Door once the billing check found it still there.
-    let billing = json!({"removed": [], "residuals": [item(juice_waf::home_label(), juice_waf::HOME_KEPT_BILLING)]});
+    let billing = json!({"removed": [], "residuals": [item(juice_waf::FrontDoor::open_to("abc123", "")[0].label(), juice_waf::HOME_KEPT_BILLING)]});
     let (billing, _) = cleanup_lines("dehydrate", &billing);
-    assert_eq!(billing[0], format!("KEPT BILLING what you chose to keep still costs money: {}", juice_waf::home_label()));
+    assert_eq!(billing[0], format!("KEPT BILLING what you chose to keep still costs money: {}", juice_waf::FrontDoor::open_to("abc123", "")[0].label()));
     assert!(billing[1].starts_with("KEPT ") && billing[1].ends_with("To remove it, run dehydrate --yes --undo-tenant-wide juice-waf-home."), "{billing:?}");
     // Save cost told to keep the persona licenses.
     let ticked = "To return them, run Save cost again with Also take the license back ticked (command line: save-cost without --keep-licenses).";
@@ -350,7 +350,7 @@ fn a_cleanup_that_runs_here_says_its_result_as_commands() {
                 item("Group E7 Lab one", cleanup_reason(&refused(401, "InvalidAuthenticationToken"), button)),
                 item("Group E7 Lab two", cleanup_reason(&refused(403, "Authorization_RequestDenied"), button)),
                 item("Key vault kv-e7lab", cleanup_reason("Deleted, but it is still in the recycle bin. Choose Dehydrate lab again to purge it.", button)),
-                item(&juice::home_label(), juice::HOME_KEPT.to_owned()),
+                item(&juice::Home::open_to("abc123", "")[0].label(), juice::HOME_KEPT.to_owned()),
             ],
         };
         // As the window gets them: its buttons, by name.
@@ -388,8 +388,8 @@ fn a_cleanup_that_runs_here_says_its_result_as_commands() {
         Residual { label: engine::identity::PLAN_REMINDER.into(), reason: engine::identity::PLAN_LEFT_ON.into(), portal_url: Some("https://portal.azure.com/".into()) },
         item("Perception", engine::perception_kept(true)),
         item("Perception", engine::perception_kept(false)),
-        item(&engine::juice_waf::home_label(), engine::juice_waf::HOME_KEPT.to_owned()),
-        item(&engine::juice_waf::home_label(), engine::juice_waf::HOME_KEPT_BILLING.to_owned()),
+        item(&engine::juice_waf::FrontDoor::open_to("abc123", "")[0].label(), engine::juice_waf::HOME_KEPT.to_owned()),
+        item(&engine::juice_waf::FrontDoor::open_to("abc123", "")[0].label(), engine::juice_waf::HOME_KEPT_BILLING.to_owned()),
         engine::unchecked_grants("Microsoft refused the sign-in (401). Choose Sign in again on Connect, then Dehydrate lab again."),
         engine::unchecked_billing("Microsoft refused the sign-in (401). Choose Sign in again on Connect, then Save cost again."),
     ]);
@@ -861,7 +861,7 @@ fn the_command_line_names_commands_where_the_window_names_buttons() {
         // Windows PowerShell writes it in the row's JSON line (the apostrophe as \u0027).
         ("PowerShell 7 is optional: the app uses Windows PowerShell, which is built into Windows. To add it, choose Install on its row in the app's computer check (Windows asks for administrator approval).", "To add it, run cli prereqs --only powershell (Windows asks for administrator approval)."),
         (
-            r#"E7LAB-ITEM: {"id":"powershell","label":"PowerShell 7","state":"missing","detail":"PowerShell 7 is optional: the app uses Windows PowerShell, which is built into Windows. To add it, choose Install on its row in the app\u0027s computer check (Windows asks for administrator approval).","attempt":1,"of":3}"#,
+            r#"ME7LAB-ITEM: {"id":"powershell","label":"PowerShell 7","state":"missing","detail":"PowerShell 7 is optional: the app uses Windows PowerShell, which is built into Windows. To add it, choose Install on its row in the app\u0027s computer check (Windows asks for administrator approval).","attempt":1,"of":3}"#,
             "To add it, run cli prereqs --only powershell (Windows asks for administrator approval).\",\"attempt\":1",
         ),
     ] {

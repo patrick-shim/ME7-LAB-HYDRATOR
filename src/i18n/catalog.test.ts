@@ -41,9 +41,9 @@ describe("translations", () => {
       "WAF policy {0} is back as it started: {1}.",
       "SSH (port 22) is open to the internet.",
       "OWASP Juice Shop {0} answers at {1}.",
-      "E7 Lab helpdesk {0} is listed; it can take up to an hour to appear.",
+      "{0} helpdesk {1} is listed; it can take up to an hour to appear.",
       "AI agents Defender found on the lab VM ({0}…)",
-      "E7 Lab Hydrator is running from the disk image or a temporary copy, not from your Applications folder. It cannot update itself there, and it disappears when the disk image closes. Quit it (Command-Q), drag E7 Lab Hydrator onto Applications, run the Terminal line from the install guide, then open it from Applications.",
+      "Microsoft ME7 Lab Hydrator is running from the disk image or a temporary copy, not from your Applications folder. It cannot update itself there, and it disappears when the disk image closes. Quit it (Command-Q), drag Microsoft ME7 Lab Hydrator onto Applications, run the Terminal line from the install guide, then open it from Applications.",
       "VM skipped by choice.",
       // Shown without an end mark: a readiness row's title and the lines of a step's plan.
       "GSA TLS inspection and agent traffic",
@@ -55,7 +55,7 @@ describe("translations", () => {
       expect(en.engine, text).toContain(text);
     }
     // The command line's rows, names the app gives in the tenant, and codes stay out.
-    const rows = en.engine.filter(text => /^(ALERTS|CHANGES|DOMAIN|HINT|IDENTITY|NOTE|PERCEPTION|RESET|SCENARIO|SENSOR|SERVER|SERVERS|SIGNALS|WAF {2,}|WEAK|WOULD|BROKEN) /.test(text) || / \| /.test(text) || /^[A-Z][A-Z0-9_]+ .*Managed by E7 Lab Hydrator\.$/.test(text));
+    const rows = en.engine.filter(text => /^(ALERTS|CHANGES|DOMAIN|HINT|IDENTITY|NOTE|PERCEPTION|RESET|SCENARIO|SENSOR|SERVER|SERVERS|SIGNALS|WAF {2,}|WEAK|WOULD|BROKEN) /.test(text) || / \| /.test(text) || /^[A-Z][A-Z0-9_]+ .*Managed by Microsoft ME7 Lab Hydrator\.$/.test(text));
     expect(rows).toEqual([]);
   });
 
@@ -309,7 +309,7 @@ describe("translations", () => {
     },
     { text: "The macOS installer stopped without saying why. To install it yourself: download the Apple silicon package (powershell-<version>-osx-arm64.pkg) from https://aka.ms/powershell-release?tag=lts and open it, or with Homebrew run: brew install powershell. Then choose Check again.", gone: ["The macOS installer stopped", "To install it yourself", "Then choose"] },
     // Sentences that open with an acronym or the app's name.
-    { text: "Version 1.0.44 is available. E7 Lab Hydrator is running from the disk image or a temporary copy, not from your Applications folder. It cannot update itself there, and it disappears when the disk image closes. Quit it (Command-Q), drag E7 Lab Hydrator onto Applications, run the Terminal line from the install guide, then open it from Applications.", gone: ["is available", "is running from", "It cannot update", "Quit it"] },
+    { text: "Version 1.0.44 is available. Microsoft ME7 Lab Hydrator is running from the disk image or a temporary copy, not from your Applications folder. It cannot update itself there, and it disappears when the disk image closes. Quit it (Command-Q), drag Microsoft ME7 Lab Hydrator onto Applications, run the Terminal line from the install guide, then open it from Applications.", gone: ["is available", "is running from", "It cannot update", "Quit it"] },
     { text: "EDR policy 'E7 Lab 20261221-2100 EDR onboarding' is assigned to the lab VM.", gone: ["is assigned to"] },
     { text: "WAF policy e7labjuicewaf is back as it started: Mode: Detection, custom rules: 0.", gone: ["is back as it started", "custom rules"] },
     { text: "SSH (port 22) is open to the internet.", gone: ["is open to"] },
@@ -347,12 +347,12 @@ describe("translations", () => {
     },
     // Grants a cleanup could not check from another computer: what each is, Microsoft's answer, then the advice.
     {
-      text: "Could not check the lab subscription's role assignments. Microsoft answered 503: The service is unavailable. Look in Entra for admin roles the lab gave (Security Administrator, AI Administrator and the other lab roles, given with the note 'E7 lab') and for the permissions of Perception's agents, and remove those you do not want. Then choose I've checked these, so Dehydrate stops asking. Or Dehydrate again from the computer that ran the lab.",
+      text: "Could not check the lab subscription's role assignments. Microsoft answered 503: The service is unavailable. Look in Entra for admin roles the lab gave (Security Administrator, AI Administrator and the other lab roles, given with a note that starts with the lab's name) and for the permissions of Perception's agents, and remove those you do not want. Then choose I've checked these, so Dehydrate stops asking. Or Dehydrate again from the computer that ran the lab.",
       keeps: ["The service is unavailable."],
       gone: ["Could not check", "Microsoft answered", "Look in Entra", "Then choose", "Or Dehydrate"],
     },
     {
-      text: "Could not check the lab subscription's role assignments. Microsoft is throttling requests to this tenant (429): wait a few minutes, then choose Dehydrate lab again. Could not check a directory role of the admin who ran the lab. Microsoft could not be reached (timed out) at https://graph.microsoft.com. Check the network connection (Wi-Fi, VPN or proxy), then run it again. Could not check Security Administrator for Megan Bowen: Microsoft no longer keeps the request that gave it, so it cannot be told apart from one someone else gave. Remove it in Entra if you do not need it. Could not check the permissions of Perception's Recon Agent. Microsoft refused this (403): Insufficient privileges to complete the operation. Your account or the lab app lacks a permission: check that your account holds the roles the step names, or choose Set up this tenant again on Connect, then Dehydrate lab again. Could not check 3 grant(s) of Perception's agents. Microsoft answered 500. Could not check the lab's list of grants: it could not be read before Dehydrate removed the lab group. Every Dehydrate on this computer says so until you build this lab again. Look in Entra for admin roles the lab gave (Security Administrator, AI Administrator and the other lab roles, given with the note 'E7 lab') and for the permissions of Perception's agents, and remove those you do not want. Then choose I've checked these, so Dehydrate stops asking. Or Dehydrate again from the computer that ran the lab.",
+      text: "Could not check the lab subscription's role assignments. Microsoft is throttling requests to this tenant (429): wait a few minutes, then choose Dehydrate lab again. Could not check a directory role of the admin who ran the lab. Microsoft could not be reached (timed out) at https://graph.microsoft.com. Check the network connection (Wi-Fi, VPN or proxy), then run it again. Could not check Security Administrator for Megan Bowen: Microsoft no longer keeps the request that gave it, so it cannot be told apart from one someone else gave. Remove it in Entra if you do not need it. Could not check the permissions of Perception's Recon Agent. Microsoft refused this (403): Insufficient privileges to complete the operation. Your account or the lab app lacks a permission: check that your account holds the roles the step names, or choose Set up this tenant again on Connect, then Dehydrate lab again. Could not check 3 grant(s) of Perception's agents. Microsoft answered 500. Could not check the lab's list of grants: it could not be read before Dehydrate removed the lab group. Every Dehydrate on this computer says so until you build this lab again. Look in Entra for admin roles the lab gave (Security Administrator, AI Administrator and the other lab roles, given with a note that starts with the lab's name) and for the permissions of Perception's agents, and remove those you do not want. Then choose I've checked these, so Dehydrate stops asking. Or Dehydrate again from the computer that ran the lab.",
       keeps: ["Insufficient privileges to complete the operation."],
       gone: ["Could not check", "is throttling", "could not be reached", "Check the network", "no longer keeps", "Remove it in Entra", "lacks a permission", "Microsoft answered", "Every Dehydrate", "Look in Entra"],
     },
@@ -583,7 +583,7 @@ describe("translations", () => {
   // What to do after a report or an error that opens a message ("{error}. Look in Entra …"), as the engine words it.
   const advice = {
     owner: "You are not allowed to grant yourself Owner on this subscription. Ask a subscription Owner to add you as Owner (Azure portal > Subscriptions > the lab subscription > Access control (IAM) > Add role assignment > Owner), then choose Continue hydrating.",
-    grants: "Look in Entra for admin roles the lab gave (Security Administrator, AI Administrator and the other lab roles, given with the note 'E7 lab') and for the permissions of Perception's agents, and remove those you do not want. Then choose I've checked these, so Dehydrate stops asking. Or Dehydrate again from the computer that ran the lab.",
+    grants: "Look in Entra for admin roles the lab gave (Security Administrator, AI Administrator and the other lab roles, given with a note that starts with the lab's name) and for the permissions of Perception's agents, and remove those you do not want. Then choose I've checked these, so Dehydrate stops asking. Or Dehydrate again from the computer that ran the lab.",
     billing: "Defender CSPM and Defender for Key Vault may still be on for the subscription: look in Defender for Cloud > Environment settings > the subscription, or choose Save cost again.",
   };
 
@@ -632,12 +632,12 @@ describe("translations", () => {
     const added = {
       ko: {
         [advice.owner]: "이 구독에서 본인에게 소유자 역할을 직접 부여할 권한이 없습니다. 구독 소유자에게 본인 계정을 소유자로 추가해 달라고 요청한 다음(Azure Portal > Subscriptions > 랩 구독 > Access control (IAM) > Add role assignment > Owner) [구축 계속]을 선택하세요.",
-        [advice.grants]: "Entra에서 랩이 부여한 관리자 역할(보안 관리자, AI Administrator 및 그 밖의 랩 역할이며 'E7 lab'이라는 메모와 함께 부여됨)과 Perception 에이전트의 권한을 살펴보고 원하지 않는 것은 제거하세요. 그런 다음 [확인했습니다]를 선택하면 [정리]에서 더 이상 묻지 않습니다. 또는 랩을 실행한 컴퓨터에서 [정리]를 다시 실행하세요.",
+        [advice.grants]: "Entra에서 랩이 부여한 관리자 역할(보안 관리자, AI Administrator 및 그 밖의 랩 역할이며 랩 이름으로 시작하는 메모와 함께 부여됨)과 Perception 에이전트의 권한을 살펴보고 원하지 않는 것은 제거하세요. 그런 다음 [확인했습니다]를 선택하면 [정리]에서 더 이상 묻지 않습니다. 또는 랩을 실행한 컴퓨터에서 [정리]를 다시 실행하세요.",
         [advice.billing]: "구독에서 Defender CSPM과 Defender for Key Vault가 아직 켜져 있을 수 있습니다. Defender for Cloud > Environment settings > 해당 구독에서 확인하거나 [비용 절약]을 다시 선택하세요.",
       },
       ja: {
         [advice.owner]: "このサブスクリプションでは、自分自身に所有者ロールを付与することは許可されていません。サブスクリプションの所有者に、お使いのアカウントを所有者として追加するよう依頼し (Azure portal > Subscriptions > ラボのサブスクリプション > Access control (IAM) > Add role assignment > Owner)、[構築を続ける] を選択してください。",
-        [advice.grants]: "Entra で、ラボが付与した管理者ロール (セキュリティ管理者、AI Administrator、その他のラボのロール。メモ「E7 lab」付きで付与されています) と Perception のエージェントのアクセス許可を確認し、不要なものを削除してください。その後、[これらを確認しました] を選択すると、[撤去] で確認を求められなくなります。または、ラボを実行したコンピューターでもう一度 [撤去] を実行してください。",
+        [advice.grants]: "Entra で、ラボが付与した管理者ロール (セキュリティ管理者、AI Administrator、その他のラボのロール。ラボの名前で始まるメモ付きで付与されています) と Perception のエージェントのアクセス許可を確認し、不要なものを削除してください。その後、[これらを確認しました] を選択すると、[撤去] で確認を求められなくなります。または、ラボを実行したコンピューターでもう一度 [撤去] を実行してください。",
         [advice.billing]: "サブスクリプションで Defender CSPM と Defender for Key Vault がまだオンになっている可能性があります。Defender for Cloud > 環境設定 (Environment settings) > 対象のサブスクリプションで確認するか、[コスト節約] をもう一度選択してください。",
       },
     };

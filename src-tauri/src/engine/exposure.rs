@@ -15,7 +15,7 @@ use super::juice_waf;
 use super::mcp::text;
 use super::perception_mcp;
 use super::LabContext;
-use crate::api::{Api, ApiError, Method, ARM, GRAPH};
+use crate::api::{Api, ApiError, Method, GRAPH};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -275,8 +275,11 @@ async fn details(api: &dyn Api, host: String, mut row: RunRow) -> ((String, RunR
 
 /// The WAF policy in plain words; none when the lab has not made it.
 async fn waf_summary(api: &dyn Api, lab: &LabContext) -> Option<String> {
-    let url = format!("{ARM}/subscriptions/{}/resourceGroups/{}/providers/Microsoft.Network/frontdoorWebApplicationFirewallPolicies/{}?api-version=2024-02-01", lab.subscription_id, juice_waf::RG, juice_waf::POLICY);
-    match timeout(PATIENCE, api.get_opt(&url)).await {
+    let policy = async {
+        let door = juice_waf::FrontDoor::of(api, lab).await?;
+        api.get_opt(&door.policy_url()).await.map_err(|e| e.to_string())
+    };
+    match timeout(PATIENCE, policy).await {
         Ok(Ok(policy)) => policy.map(|policy| juice_waf::policy_summary(&policy)),
         _ => Some("Could not be read".into()),
     }

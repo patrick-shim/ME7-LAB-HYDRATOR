@@ -1,4 +1,4 @@
-# E7 Lab Hydrator: joins this member server to the lab's domain with the
+# Microsoft ME7 Lab Hydrator: joins this member server to the lab's domain with the
 # join account, whose password the app made new for this join. The app
 # restarts the server afterwards.
 param([string]$DomainName, [string]$NetbiosName, [string]$OuPath, [string]$JoinPassword)
@@ -7,7 +7,7 @@ $ProgressPreference = 'SilentlyContinue'
 $system = Get-CimInstance Win32_ComputerSystem
 # Written when this server is joined: until it restarts, Windows already
 # names the domain, but the server does not work as a member yet.
-$waiting = Join-Path $env:ProgramData 'e7lab-join-restart'
+$waiting = Join-Path $env:ProgramData 'me7lab-join-restart'
 if ($system.PartOfDomain) {
     if ($system.Domain -ieq $DomainName) {
         $marker = Get-Item -LiteralPath $waiting -ErrorAction SilentlyContinue
@@ -29,7 +29,7 @@ if (-not (Resolve-DnsName -Name $DomainName -Type A -ErrorAction SilentlyContinu
     "DNS on this server does not find $DomainName yet."
     exit 4
 }
-$credential = New-Object System.Management.Automation.PSCredential("$NetbiosName\e7lab-join", (ConvertTo-SecureString $JoinPassword -AsPlainText -Force))
+$credential = New-Object System.Management.Automation.PSCredential("$NetbiosName\me7lab-join", (ConvertTo-SecureString $JoinPassword -AsPlainText -Force))
 Add-Computer -DomainName $DomainName -Credential $credential -OUPath $OuPath -Force
 Set-Content -LiteralPath $waiting -Value $DomainName
 'JOINED=RESTART'

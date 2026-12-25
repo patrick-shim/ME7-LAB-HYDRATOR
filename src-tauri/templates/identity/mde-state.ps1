@@ -1,4 +1,4 @@
-# E7 Lab Hydrator: whether this server is onboarded to Defender for Endpoint.
+# Microsoft ME7 Lab Hydrator: whether this server is onboarded to Defender for Endpoint.
 $ErrorActionPreference = 'Continue'
 $status = Get-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\Windows Advanced Threat Protection\Status' -ErrorAction SilentlyContinue
 $sense = Get-Service -Name Sense -ErrorAction SilentlyContinue

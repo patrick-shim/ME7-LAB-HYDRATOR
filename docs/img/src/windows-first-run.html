@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><link rel="stylesheet" href="base.css">
+<style>
+  #frame { width: 1400px; padding: 32px 28px; display: grid; grid-template-columns: 1fr 1fr; gap: 34px 28px; font-size: 16px; }
+  .num { width: 34px; height: 34px; border-radius: 50%; background: var(--accent); color: #fff; font-weight: 700; font-size: 19px; display: flex; align-items: center; justify-content: center; flex: none; }
+  .title { display: flex; gap: 13px; margin-bottom: 22px; }
+  .title b { font-weight: 700; }
+  .title div > p:first-child { font-size: 23px; line-height: 1.25; font-weight: 500; }
+  .title small { color: var(--muted); font-size: 16px; }
+  .screen { height: 418px; border-radius: 8px; border: 1px solid var(--line); background: #1f1f1f; color: #f2f2f2; position: relative; overflow: hidden; }
+  .card { position: absolute; background: #2b2b2b; border: 1px solid #3a3a3a; border-radius: 10px; box-shadow: 0 14px 36px rgba(0,0,0,.45); }
+  .mark { outline: 4px solid #ffb900; outline-offset: 0; border-radius: 8px; box-shadow: 0 0 0 7px rgba(255,185,0,.3); }
+  .menu { position: absolute; right: 24px; top: 152px; width: 260px; background: #2b2b2b; border: 1px solid #4a4a4a; border-radius: 8px; }
+  .menu p { padding: 10px 20px; }
+  .menu p.mark { background: #3a3a3a; }
+  .button { padding: 9px 18px; border-radius: 6px; display: inline-block; }
+  .red { background: #c42b1c; }
+  .red h2 { font-weight: 400; font-size: 38px; position: absolute; left: 30px; top: 36px; }
+  .red > p, .red dl { position: absolute; left: 30px; }
+  .red dl { display: grid; grid-template-columns: 110px 1fr; row-gap: 8px; font-size: 17px; }
+  .red .x { position: absolute; right: 0; top: 0; width: 48px; height: 40px; background: #fff; color: #222; text-align: center; font-size: 26px; line-height: 38px; }
+  .red .run { position: absolute; bottom: 26px; right: 28px; display: flex; gap: 14px; }
+  .red .run span { background: #fff; color: #1b1b1b; padding: 10px 26px; font-size: 17px; }
+</style></head>
+<body><div id="frame">
+  <section><div class="title"><span class="num">1</span><div><p>In the browser's downloads, choose <b>…</b> then <b>Keep</b></p><small>Edge holds the installer back because few people have downloaded it yet.</small></div></div>
+    <div class="screen"><div class="card" style="inset:22px"><p style="font-size:21px;font-weight:600;padding:20px 22px">Downloads</p>
+      <div style="margin:0 20px;background:#333;border-radius:6px;padding:16px 18px;display:flex;gap:16px;align-items:flex-start">
+        <svg width="28" height="28" viewBox="0 0 28 28" style="flex:none"><circle cx="14" cy="14" r="12" fill="none" stroke="#f2c94c" stroke-width="2"/><path d="M14 7.5v8" stroke="#f2c94c" stroke-width="2.4" stroke-linecap="round"/><circle cx="14" cy="20" r="1.5" fill="#f2c94c"/></svg>
+        <p style="font-weight:600;flex:1">ME7-Lab-Hydrator-windows-setup.exe isn't commonly downloaded. Make sure you trust ME7-Lab-Hydrator-windows-setup.exe before you open it.</p>
+        <span class="button" style="background:#414141;padding:5px 12px">…</span></div>
+      <div class="menu"><p class="mark">Keep</p><p>Report this file as safe</p><p>Learn more</p><p>Copy download link</p></div></div></div></section>
+  <section><div class="title"><span class="num">2</span><div><p>Open the arrow next to <b>Delete</b> and choose <b>Keep anyway</b></p><small>The installer is now saved in your Downloads folder.</small></div></div>
+    <div class="screen"><div class="card" style="inset:26px 34px;padding:22px 26px">
+      <p style="font-size:21px;font-weight:600;line-height:1.25;display:flex;gap:12px"><svg width="24" height="24" viewBox="0 0 24 24" style="flex:none"><path d="M12 3 22 21H2Z" fill="none" stroke="#f2c94c" stroke-width="2" stroke-linejoin="round"/><path d="M12 10v5" stroke="#f2c94c" stroke-width="2" stroke-linecap="round"/><circle cx="12" cy="18" r="1.2" fill="#f2c94c"/></svg>Make sure you trust ME7-Lab-Hydrator-windows-setup.exe before you open it</p>
+      <p style="margin-top:12px;color:#d0d0d0">Microsoft Defender SmartScreen couldn't verify if this file is safe because it isn't commonly downloaded. Make sure you trust the file you're downloading or its source before you open it.</p>
+      <p style="margin-top:12px;color:#d0d0d0">Name: ME7-Lab-Hydrator-windows-setup.exe<br>Publisher: Unknown</p>
+      <p style="margin-top:12px;color:#8ab4ff;font-weight:600;line-height:1.8">Report this app as safe<br>Learn more</p>
+      <span class="button mark" style="position:absolute;right:26px;bottom:78px;width:204px;background:#333">Keep anyway</span>
+      <span class="button" style="position:absolute;right:154px;bottom:22px;background:#383838;border:1px solid #555">Cancel</span>
+      <span class="button" style="position:absolute;right:26px;bottom:22px;background:#e6e8f4;color:#1b1b1b">Delete&ensp;|&ensp;<svg width="12" height="8" viewBox="0 0 12 8"><path d="m1 1 5 5 5-5" fill="none" stroke="#1b1b1b" stroke-width="2"/></svg></span></div></div></section>
+  <section><div class="title"><span class="num">3</span><div><p>Open the installer and choose <b>More info</b></p><small>Windows shows this for apps that are not code-signed yet.</small></div></div>
+    <div class="screen red"><span class="x">×</span><h2>Windows protected your PC</h2>
+      <p style="top:104px;font-size:18px">Microsoft Defender SmartScreen prevented an unrecognized app from<br>starting. Running this app might put your PC at risk.</p>
+      <p class="mark" style="top:160px;padding:3px 8px;font-size:18px;text-decoration:underline">More info</p>
+      <div class="run"><span>Don't run</span></div></div></section>
+  <section><div class="title"><span class="num">4</span><div><p>Check the app name, then choose <b>Run anyway</b></p><small>The installer starts and picks the version for your PC's processor.</small></div></div>
+    <div class="screen red"><span class="x">×</span><h2>Windows protected your PC</h2>
+      <p style="top:104px;font-size:18px">Microsoft Defender SmartScreen prevented an unrecognized app from<br>starting. Running this app might put your PC at risk.</p>
+      <dl style="top:176px"><dt>App:</dt><dd>ME7-Lab-Hydrator-windows-setup.exe</dd><dt>Publisher:</dt><dd>Unknown publisher</dd></dl>
+      <div class="run"><span class="mark">Run anyway</span><span>Don't run</span></div></div></section>
+</div></body></html>

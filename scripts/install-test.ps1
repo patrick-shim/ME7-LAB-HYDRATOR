@@ -6,6 +6,8 @@
 #   no-admin     the same without administrator rights (a standard user)
 #   gallery      the PowerShell Gallery blocked, as on many company networks:
 #                the install still finishes and the app starts
+#   renamed      an update from 1.0.61, when the app was "E7 Lab Hydrator":
+#                one app is left, under today's name, with the labs it had
 #   no-webview2  WebView2 taken away, where Windows allows it: the installer
 #                adds it back and the app starts
 #
@@ -21,9 +23,9 @@ param(
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true') { throw 'This test changes the machine (hosts file, modules, WebView2): it runs only on a GitHub Actions runner.' }
 
-$Product = 'E7 Lab Hydrator'
+$Product = 'Microsoft ME7 Lab Hydrator'
 $UninstallKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$Product"
-$Data = Join-Path $env:LOCALAPPDATA 'E7LabHydrator'
+$Data = Join-Path $env:LOCALAPPDATA 'ME7LabHydrator'
 $WebViewData = Join-Path $env:LOCALAPPDATA 'com.me7labs.hydrator'
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
 $Out = (Resolve-Path $Out).Path
@@ -42,8 +44,8 @@ function Installed {
     $key = Get-ItemProperty $UninstallKey -ErrorAction SilentlyContinue
     if (-not $key) { return $null }
     $dir = "$($key.InstallLocation)".Trim('"')
-    $exe = Join-Path $dir 'e7-lab-hydrator.exe'
-    [pscustomobject]@{ Version = $key.DisplayVersion; Dir = $dir; Exe = $exe; Cmd = (Join-Path $dir 'e7lab.cmd') }
+    $exe = Join-Path $dir 'me7-lab-hydrator.exe'
+    [pscustomobject]@{ Version = $key.DisplayVersion; Dir = $dir; Exe = $exe; Cmd = (Join-Path $dir 'me7lab.cmd') }
 }
 
 # Waits for every setup process this test started to end (the two-chip setup
@@ -52,7 +54,7 @@ function Wait-Setups([int]$Minutes) {
     $deadline = (Get-Date).AddMinutes($Minutes)
     do {
         Start-Sleep -Seconds 3
-        $left = @(Get-Process | Where-Object { $_.ProcessName -like 'E7-Lab-Hydrator*setup*' -or $_.ProcessName -like '*_setup' })
+        $left = @(Get-Process | Where-Object { $_.ProcessName -like 'ME7-Lab-Hydrator*setup*' -or $_.ProcessName -like '*_setup' })
     } while ($left.Count -and (Get-Date) -lt $deadline)
     if ($left.Count) { throw "The installer was still running after $Minutes minutes." }
 }
@@ -72,9 +74,9 @@ function Start-Basic([string]$CommandLine) {
     if ($p.ExitCode) { throw "runas could not start $CommandLine (exit $($p.ExitCode))." }
 }
 
-# Runs e7lab.cmd as a person does in a terminal, with a time limit, so a
+# Runs me7lab.cmd as a person does in a terminal, with a time limit, so a
 # command that never ends fails its case instead of holding the whole test.
-function Invoke-E7Lab($App, [string[]]$Arguments, [int]$Seconds = 180) {
+function Invoke-ME7Lab($App, [string[]]$Arguments, [int]$Seconds = 180) {
     $job = Start-Job -ScriptBlock {
         param($Cmd, $Arguments)
         $lines = & $Cmd @Arguments 2>&1 | ForEach-Object { "$_" }
@@ -82,7 +84,7 @@ function Invoke-E7Lab($App, [string[]]$Arguments, [int]$Seconds = 180) {
     } -ArgumentList $App.Cmd, $Arguments
     if (-not (Wait-Job $job -Timeout $Seconds)) {
         Stop-Job $job; Remove-Job $job -Force
-        throw "e7lab $($Arguments -join ' ') did not finish within $Seconds s."
+        throw "me7lab $($Arguments -join ' ') did not finish within $Seconds s."
     }
     $result = Receive-Job $job; Remove-Job $job
     $result
@@ -131,7 +133,7 @@ function Start-App($App, [string]$Name, [switch]$Basic) {
     $proc = $null
     while ($watch.Elapsed.TotalSeconds -lt 90) {
         Start-Sleep -Seconds 2
-        $proc = Get-Process -Name 'e7-lab-hydrator' -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -eq $title } | Select-Object -First 1
+        $proc = Get-Process -Name 'me7-lab-hydrator' -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle -eq $title } | Select-Object -First 1
         if ($proc) { break }
     }
     $error1 = Join-Path $Data 'logs\startup-error.txt'
@@ -141,7 +143,7 @@ function Start-App($App, [string]$Name, [switch]$Basic) {
     $webview = @(Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Where-Object { $_.ParentProcessId -eq $proc.Id })
     if (-not $webview.Count) { throw 'The window has no WebView2 process: its page cannot show.' }
     # The command line reaches the open window (session needs it).
-    $answer = Invoke-E7Lab $App 'session' 60
+    $answer = Invoke-ME7Lab $App 'session' 60
     if ($answer.Code) { throw "The command line could not reach the window (exit $($answer.Code)): $($answer.Lines -join ' ')" }
     Start-Sleep -Seconds 8
     Shot $Name
@@ -164,7 +166,7 @@ function Close-App($Proc, [switch]$Minimized) {
     [E7.Win]::PostMessage($hwnd, 0x0112, [IntPtr]0xF060, [IntPtr]::Zero) | Out-Null
     if (-not $Proc.WaitForExit(20000)) { throw ("The app did not close within 20 s{0}." -f $(if ($Minimized) { ' (minimized)' } else { '' })) }
     Start-Sleep -Seconds 2
-    $left = @(Get-Process -Name 'e7-lab-hydrator' -ErrorAction SilentlyContinue)
+    $left = @(Get-Process -Name 'me7-lab-hydrator' -ErrorAction SilentlyContinue)
     if ($left.Count) { throw "An app process was left behind after closing (pid $($left.Id -join ', '))." }
     Note ("Closed{0} in {1:n1} s" -f $(if ($Minimized) { ' while minimized' } else { '' }), $watch.Elapsed.TotalSeconds)
 }
@@ -182,10 +184,10 @@ function Uninstall($App) {
 
 # Nothing of the app on the machine: each case is a first install.
 function Clear-App {
-    Get-Process -Name 'e7-lab-hydrator' -ErrorAction SilentlyContinue | Stop-Process -Force
+    Get-Process -Name 'me7-lab-hydrator' -ErrorAction SilentlyContinue | Stop-Process -Force
     $app = Installed
     if ($app) { try { Uninstall $app } catch { Note "Clean-up: $($_.Exception.Message)" } }
-    foreach ($dir in $Data, $WebViewData) { if (Test-Path $dir) { Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue } }
+    foreach ($dir in $Data, $WebViewData, (Join-Path $env:LOCALAPPDATA 'E7LabHydrator')) { if (Test-Path $dir) { Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue } }
 }
 
 function Save-Logs([string]$Name) {
@@ -219,19 +221,62 @@ Clear-App
 
 Run-Case 'fresh' 'Install, first start, close, start again, close while minimized, uninstall' {
     $app = Install
-    $v = Invoke-E7Lab $app 'version' 60
-    if ($v.Code -or "$($v.Lines)" -notmatch [regex]::Escape($Version)) { throw "e7lab version printed '$($v.Lines)' (exit $($v.Code))." }
+    $v = Invoke-ME7Lab $app 'version' 60
+    if ($v.Code -or "$($v.Lines)" -notmatch [regex]::Escape($Version)) { throw "me7lab version printed '$($v.Lines)' (exit $($v.Code))." }
     $shortcut = Join-Path ([Environment]::GetFolderPath('Desktop')) "$Product.lnk"
     if (-not (Test-Path $shortcut)) { Write-Host "::warning::No desktop shortcut at $shortcut" }
     $proc = Start-App $app 'fresh-first-start'
-    $check = Invoke-E7Lab $app 'prereqs', '--check-only'
-    Note "Computer check (e7lab prereqs, exit $($check.Code)):"
+    $check = Invoke-ME7Lab $app 'prereqs', '--check-only'
+    Note "Computer check (me7lab prereqs, exit $($check.Code)):"
     $check.Lines | ForEach-Object { Note "  $_" }
     Close-App $proc
     $proc = Start-App $app 'fresh-second-start'
     Close-App $proc -Minimized
     Uninstall $app
     "first start and both closes worked"
+}
+
+Run-Case 'renamed' 'Update from 1.0.61, which had another name' {
+    $oldName = 'E7 Lab Hydrator'
+    $oldDir = Join-Path $env:LOCALAPPDATA $oldName
+    $oldData = Join-Path $env:LOCALAPPDATA 'E7LabHydrator'
+    $oldSetup = Join-Path $env:TEMP 'e7-1.0.61-setup.exe'
+    Invoke-WebRequest 'https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/download/v1.0.61/E7-Lab-Hydrator-1.0.61-windows-setup.exe' -OutFile $oldSetup -UseBasicParsing
+    $p = Start-Process $oldSetup -ArgumentList '/S', '/NOPREREQS' -PassThru
+    if (-not $p.WaitForExit(20 * 60 * 1000) -or $p.ExitCode) { throw "1.0.61 did not install (exit $($p.ExitCode))." }
+    if (-not (Test-Path (Join-Path $oldDir 'e7-lab-hydrator.exe'))) { throw "1.0.61 is not in $oldDir." }
+    New-Item -ItemType Directory -Force -Path $oldData | Out-Null
+    Set-Content (Join-Path $oldData 'labs.json') '[]' -NoNewline
+    Set-Content (Join-Path $oldData 'kept.txt') 'kept' -NoNewline
+    $desktop = [Environment]::GetFolderPath('Desktop')
+    $startMenu = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs'
+    $hadDesktop = Test-Path (Join-Path $desktop "$oldName.lnk")
+    # A pin on the taskbar is a copy of the shortcut in this folder.
+    $pins = Join-Path $env:APPDATA 'Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar'
+    New-Item -ItemType Directory -Force -Path $pins | Out-Null
+    $pin = Join-Path $pins "$oldName.lnk"
+    Copy-Item (Join-Path $startMenu "$oldName.lnk") $pin
+    # As the app's own updater starts it.
+    $p = Start-Process $Setup -ArgumentList '/P', '/UPDATE' -PassThru
+    if (-not $p.WaitForExit(20 * 60 * 1000) -or $p.ExitCode) { throw "The update ended with code $($p.ExitCode)." }
+    Wait-Setups 5
+    $app = Installed
+    if (-not $app -or $app.Version -ne $Version) { throw "Expected $Version after the update, found '$($app.Version)'." }
+    foreach ($gone in $oldDir, "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$oldName", "HKCU:\Software\Patrick Shim\$oldName", (Join-Path $startMenu "$oldName.lnk"), (Join-Path $desktop "$oldName.lnk")) {
+        if (Test-Path $gone) { throw "The update left $gone." }
+    }
+    if (-not (Test-Path (Join-Path $startMenu "$Product.lnk"))) { throw 'No Start menu entry under the new name.' }
+    if ($hadDesktop -and -not (Test-Path (Join-Path $desktop "$Product.lnk"))) { throw 'The desktop shortcut did not move to the new name.' }
+    if (-not (Test-Path $pin)) { throw 'The update removed the pin on the taskbar.' }
+    $opens = (New-Object -ComObject WScript.Shell).CreateShortcut($pin).TargetPath
+    if (-not (Test-Path $opens) -or (Split-Path $opens -Leaf) -ne 'me7-lab-hydrator.exe') { throw "The pin on the taskbar opens $opens." }
+    Remove-Item $pin
+    $proc = Start-App $app 'renamed'
+    if (Test-Path $oldData) { throw "The data is still in $oldData." }
+    if ((Get-Content (Join-Path $Data 'kept.txt') -Raw) -ne 'kept') { throw "The data did not move to $Data." }
+    Close-App $proc
+    Uninstall $app
+    'one app under the new name, with its data'
 }
 
 Run-Case 'no-admin' 'Install and start without administrator rights' {

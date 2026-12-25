@@ -193,7 +193,7 @@ fn persona_owner(ctx: &StepCtx<'_>, user: &Value) -> PersonaOwner {
     if marker == crate::engine::sweep::user_marker(&ctx.lab.lab_id) {
         return PersonaOwner::ThisLab;
     }
-    match marker.strip_prefix("E7 Lab ").map(str::trim).filter(|id| !id.is_empty() && !id.contains(' ')) {
+    match crate::engine::naming::id_after(&marker, "ME7 Lab ") {
         Some(other) => PersonaOwner::OtherLab(other.to_owned()),
         None => PersonaOwner::Unmarked,
     }

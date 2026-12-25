@@ -1,7 +1,7 @@
 //! Every name the app builds from a lab's id, checked against the rule of
 //! the service that gets it (length and characters, from Microsoft's naming
-//! rules for Azure resources and each service's own limits), for dated ids
-//! and for the six-character ids of labs made before 1.0.40.
+//! rules for Azure resources and each service's own limits), for the ids of
+//! today and for those of labs made before 1.0.62 and before 1.0.40.
 //!
 //! A new name made from the lab id goes in `names` below, and a new name in
 //! an ARM template goes in `TEMPLATE_NAMES`: a template name with no rule
@@ -13,8 +13,9 @@ use crate::engine::steps::session_host;
 use crate::engine::{foundry, mcp, scenarios};
 
 const TENANTS: [&str; 2] = ["ff8b1e46-0000-4000-8000-000000000001", "0a1b2c3d-0000-4000-8000-000000000002"];
-/// Dated ids, the latest minute of a year among them, and earlier ids.
-const IDS: [&str; 5] = ["20261221-2100", "20261231-2359", "20270101-0000", "ccb502", "a1b2c3"];
+/// Ids of today, the latest minute of a year among them, and of the two
+/// earlier forms.
+const IDS: [&str; 8] = ["261226-0930", "261231-2359", "270101-0000", "20261221-2100", "20261231-2359", "20270101-0000", "ccb502", "a1b2c3"];
 
 #[derive(Clone, Copy)]
 struct Rule {
@@ -86,6 +87,8 @@ const LINUX_COMPUTER: Rule = rule("Linux host name (1-64, no period or hyphen at
 /// The VM resource's own name, when its host name is set apart (64).
 const VM_RESOURCE: Rule = rule("virtual machine resource (1-64, no period, not ending in a hyphen)", 1, 64, alnum_hyphen_underscore, alnum, arm_last);
 const NETBIOS_DOMAIN: Rule = rule("NetBIOS domain name (1-15 letters and digits)", 1, 15, alnum, letter, alnum);
+/// A user's or group's sAMAccountName: `New-ADUser` refuses a longer one.
+const AD_ACCOUNT: Rule = rule("Active Directory account (1-20)", 1, 20, alnum_hyphen, letter, alnum);
 const DNS_LABEL: Rule = rule("DNS label of the AD domain (1-63, letters, digits, hyphens inside)", 1, 63, alnum_hyphen, alnum, alnum);
 const STORAGE: Rule = rule("storage account (3-24 lowercase letters and digits)", 3, 24, lower_alnum, lower_alnum, lower_alnum);
 const KEY_VAULT: Rule = Rule { no_double_hyphen: true, ..rule("key vault (3-24, letters, digits, single hyphens, starting with a letter)", 3, 24, alnum_hyphen, letter, alnum) };
@@ -146,13 +149,14 @@ fn names(lab_id: &str, tenant_id: &str) -> Vec<(String, Rule)> {
     lab.lab_id = lab_id.into();
     lab.tenant_id = tenant_id.into();
     let vm = lab.vm_name();
-    let base: String = vm.chars().take(12).collect();
+    let base = crate::engine::vm_name_base(lab_id);
+    let named = |name: String| naming::named(lab_id, name);
     let mut names = vec![
         (lab.resource_group(), RESOURCE_GROUP),
         (identity::rg_name(lab_id), RESOURCE_GROUP),
         (scenarios::rg_name(lab_id), RESOURCE_GROUP),
         (vm.clone(), WINDOWS_COMPUTER),
-        // A rebuild that finds the name taken tries <first 12>-2 to -9.
+        // A rebuild that finds the name taken tries its first characters with -2 to -9.
         (format!("{base}-9"), WINDOWS_COMPUTER),
         (format!("{vm}-nic"), NIC),
         (format!("{vm}-osdisk"), DISK),
@@ -173,12 +177,12 @@ fn names(lab_id: &str, tenant_id: &str) -> Vec<(String, Rule)> {
         (lab.group_name().to_lowercase(), GROUP_MAIL_NICKNAME),
         // Built in place: steps/azure.rs and secops.rs (workspace, budget,
         // Entra diagnostic setting), steps/session_host.rs (AVD).
-        (format!("law-e7lab-{lab_id}"), LOG_ANALYTICS),
-        (format!("e7lab-{lab_id}"), BUDGET),
-        (format!("e7lab-{lab_id}"), DIAGNOSTIC_SETTING),
-        (format!("hp-e7lab-{lab_id}"), AVD),
-        (format!("dag-e7lab-{lab_id}"), AVD),
-        (format!("ws-e7lab-{lab_id}"), AVD),
+        (named(format!("law-me7lab-{lab_id}")), LOG_ANALYTICS),
+        (named(format!("me7lab-{lab_id}")), BUDGET),
+        (named(format!("me7lab-{lab_id}")), DIAGNOSTIC_SETTING),
+        (named(format!("hp-me7lab-{lab_id}")), AVD),
+        (named(format!("dag-me7lab-{lab_id}")), AVD),
+        (named(format!("ws-me7lab-{lab_id}")), AVD),
     ];
     for role in [Role::Dc, Role::Ws] {
         let vm = identity::vm_name(lab_id, role);
@@ -200,23 +204,23 @@ fn names(lab_id: &str, tenant_id: &str) -> Vec<(String, Rule)> {
 
 /// The names the ARM templates build from `labId` (and from `vmName`).
 const TEMPLATE_NAMES: &[(&str, Rule)] = &[
-    ("hp-e7lab-{0}", AVD),
-    ("dag-e7lab-{0}", AVD),
-    ("ws-e7lab-{0}", AVD),
-    ("vnet-e7lab-{0}", VNET),
-    ("nsg-e7lab-{0}", NSG),
-    ("E7 lab {0}", DISPLAY_TEXT),
-    ("vnet-e7lab-{0}-identity", VNET),
-    ("nsg-e7lab-{0}-identity", NSG),
-    ("nic-e7lab-{0}-web", NIC),
-    ("nsg-e7lab-{0}-web", NSG),
-    ("pip-e7lab-{0}-web", PUBLIC_IP),
-    ("vnet-e7lab-{0}-scenario", VNET),
-    ("pe-e7lab-{0}-blob", PRIVATE_ENDPOINT),
-    ("pe-e7lab-{0}-vault", PRIVATE_ENDPOINT),
+    ("hp-me7lab-{0}", AVD),
+    ("dag-me7lab-{0}", AVD),
+    ("ws-me7lab-{0}", AVD),
+    ("vnet-me7lab-{0}", VNET),
+    ("nsg-me7lab-{0}", NSG),
+    ("ME7 lab {0}", DISPLAY_TEXT),
+    ("vnet-me7lab-{0}-identity", VNET),
+    ("nsg-me7lab-{0}-identity", NSG),
+    ("nic-me7lab-{0}-web", NIC),
+    ("nsg-me7lab-{0}-web", NSG),
+    ("pip-me7lab-{0}-web", PUBLIC_IP),
+    ("vnet-me7lab-{0}-scenario", VNET),
+    ("pe-me7lab-{0}-blob", PRIVATE_ENDPOINT),
+    ("pe-me7lab-{0}-vault", PRIVATE_ENDPOINT),
     ("web-{0}", LINUX_COMPUTER),
-    ("E7 lab {0} Perception scenario: over-privileged on purpose", DISPLAY_TEXT),
-    ("E7 lab {0} Perception scenario: the web server writes the made-up customer export", DISPLAY_TEXT),
+    ("ME7 lab {0} Perception scenario: over-privileged on purpose", DISPLAY_TEXT),
+    ("ME7 lab {0} Perception scenario: the web server writes the made-up customer export", DISPLAY_TEXT),
 ];
 
 /// `format('…{0}…', parameters('labId'))` and `concat('…', parameters('labId'))`
@@ -251,6 +255,44 @@ fn every_name_made_from_the_lab_id_fits_the_rule_of_the_service_that_gets_it() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// The accounts the identity scripts make, for a lab of today and an earlier one.
+#[test]
+fn every_active_directory_account_fits_its_rule() {
+    let scripts = [include_str!("../../../templates/identity/weaknesses.ps1"), include_str!("../../../templates/identity/directory.ps1")];
+    let mut accounts: Vec<&str> = scripts
+        .iter()
+        .flat_map(|script| script.split('\''))
+        .filter(|word| word.starts_with("me7lab-") && !word.contains([' ', '$', '.', '*', '{']))
+        .collect();
+    accounts.sort_unstable();
+    accounts.dedup();
+    assert!(accounts.len() >= 4 && accounts.contains(&"me7lab-adm-noexpire"), "{accounts:?}");
+    let mut failures = vec![];
+    for lab_id in IDS {
+        accounts.iter().for_each(|account| check(&naming::named(lab_id, *account), AD_ACCOUNT, &mut failures));
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// "ME7" is in every name a lab of today makes, and "E7" on its own in none
+/// (the official name is ME7 or Microsoft E7); a lab made before 1.0.62 keeps
+/// the names it was built with.
+#[test]
+fn a_lab_of_today_is_named_me7_throughout() {
+    // The random end of a storage account or key vault may hold any digits.
+    let bare = |name: &str| !name.starts_with("stme7") && !name.starts_with("kv-me7") && name.to_ascii_lowercase().replace("me7", "").contains("e7");
+    for lab_id in IDS {
+        let today = crate::engine::is_me7(lab_id);
+        for (name, _) in names(lab_id, TENANTS[0]).into_iter().filter(|(name, _)| name.to_ascii_lowercase().contains("e7")) {
+            assert_eq!(name.to_ascii_lowercase().contains("me7"), today, "{name} of lab {lab_id}");
+            assert!(!today || !bare(&name), "{name} of lab {lab_id}");
+        }
+        for (pattern, _) in TEMPLATE_NAMES {
+            assert!(!bare(pattern), "{pattern}");
+        }
+    }
+}
+
 #[test]
 fn every_name_the_templates_make_from_the_lab_id_has_a_rule_and_fits_it() {
     let mut failures = vec![];
@@ -263,7 +305,7 @@ fn every_name_the_templates_make_from_the_lab_id_has_a_rule_and_fits_it() {
                 continue;
             };
             for lab_id in IDS {
-                check(&pattern.replace("{0}", lab_id), *rule, &mut failures);
+                check(&naming::named(lab_id, pattern.replace("{0}", lab_id)), *rule, &mut failures);
             }
         }
     }

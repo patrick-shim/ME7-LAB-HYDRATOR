@@ -1,4 +1,4 @@
-# E7 Lab Hydrator: prerequisites, run by the Windows installer.
+# Microsoft ME7 Lab Hydrator: prerequisites, run by the Windows installer.
 #
 # 1. WebView2 (Windows): the runtime the app's window uses, and the only
 #    thing here the app needs. Windows 11 has it; when it is missing,
@@ -24,15 +24,15 @@
 # Nothing here can fail the installation: whatever is still missing, the app
 # reports when it starts. Each item has a short detail for the installer's
 # row and a hint: one or two sentences that say why and what to do. Everything is logged to
-# %LOCALAPPDATA%\E7LabHydrator\logs\prerequisites.log (on a Mac:
-# ~/Library/Application Support/E7LabHydrator/logs).
+# %LOCALAPPDATA%\ME7LabHydrator\logs\prerequisites.log (on a Mac:
+# ~/Library/Application Support/ME7LabHydrator/logs).
 #
 # Also run by `cli prereqs` (Windows and Mac). -CheckOnly installs nothing
 # and only reports. -StatusFile writes each item's state to an INI file as it
 # changes, which the installer's "Getting your PC ready" page shows live,
 # in the installer's language with -Lang ko or ja (prereqs-text.json next to
 # this script; the console, the log and the app's lines stay in English). The
-# last line is E7LAB-RESULT:{json} for the app.
+# last line is ME7LAB-RESULT:{json} for the app.
 param([switch]$SkipPowerShell, [switch]$CheckOnly, [string]$StatusFile, [string]$Lang = '')
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -47,7 +47,7 @@ if ($PSVersionTable.PSVersion.Major -ge 6) { try { [System.Net.Http.HttpClient]:
 
 $OnWindows = $env:OS -eq 'Windows_NT'
 $dataRoot = if ($env:LOCALAPPDATA) { $env:LOCALAPPDATA } elseif ($HOME) { Join-Path $HOME 'Library/Application Support' } else { [IO.Path]::GetTempPath() }
-$logDir = Join-Path $dataRoot 'E7LabHydrator/logs'
+$logDir = Join-Path $dataRoot 'ME7LabHydrator/logs'
 New-Item -ItemType Directory -Force -Path $logDir | Out-Null
 $log = Join-Path $logDir 'prerequisites.log'
 # Straight to the console, not the pipeline, so a function that reports
@@ -148,7 +148,7 @@ $Products = @{ 'Microsoft.Graph.Authentication' = 'Microsoft Graph'; ExchangeOnl
 $Attempt = @{}
 
 # The same change as a machine line for the app's ready check:
-# E7LAB-ITEM: {"id","label","state","detail","attempt","of"}, where state is
+# ME7LAB-ITEM: {"id","label","state","detail","attempt","of"}, where state is
 # checking, installing, verifying, ready, failed or skipped. The app has room
 # for the whole sentence, so it gets the hint when there is one.
 function Write-Item([string]$Key, [string]$State, [string]$Detail, [string]$Row = '') {
@@ -167,7 +167,7 @@ function Write-Item([string]$Key, [string]$State, [string]$Detail, [string]$Row 
     $id = if ($Key -in $Modules) { "module:$Key" } else { $Key }
     $try = if ($Attempt[$Key]) { $Attempt[$Key] } else { 1 }
     $json = [ordered]@{ id = $id; label = $Labels[$Key]; state = $item; detail = $Detail; attempt = $try; of = $Tries } | ConvertTo-Json -Compress
-    [Console]::Out.WriteLine("E7LAB-ITEM: $json")
+    [Console]::Out.WriteLine("ME7LAB-ITEM: $json")
 }
 
 function Set-Step([string]$Key, [string]$State, [string]$Detail, [string]$Hint = '', [string]$Retry = '') {
@@ -245,7 +245,7 @@ function Install-WebView2 {
         return
     }
     Say 'WebView2 is missing; installing it from Microsoft...'
-    $dir = Join-Path $env:TEMP ('e7lab-webview2-' + [guid]::NewGuid().ToString('N'))
+    $dir = Join-Path $env:TEMP ('me7lab-webview2-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
     $setup = Join-Path $dir 'MicrosoftEdgeWebview2Setup.exe'
     try {
@@ -353,7 +353,7 @@ function Get-LatestMsi {
     $name = "PowerShell-$version-win-$arch.msi"
     $sha = ''
     try {
-        $release = Invoke-RestMethod -Uri "https://api.github.com/repos/PowerShell/PowerShell/releases/tags/$tag" -Headers @{ 'User-Agent' = 'E7LabHydrator-installer' } -TimeoutSec 30
+        $release = Invoke-RestMethod -Uri "https://api.github.com/repos/PowerShell/PowerShell/releases/tags/$tag" -Headers @{ 'User-Agent' = 'ME7LabHydrator-installer' } -TimeoutSec 30
         $asset = $release.assets | Where-Object { $_.name -eq $name } | Select-Object -First 1
         if ($asset -and $asset.digest -like 'sha256:*') { $sha = $asset.digest.Substring(7).ToUpperInvariant() }
     } catch { Say "The GitHub release API did not answer ($($_.Exception.Message)); the Microsoft signature check alone guards the download." }
@@ -367,7 +367,7 @@ function Get-LatestMsi {
 
 function Get-LatestMsiFromApi {
     $arch = Get-Arch
-    $releases = Invoke-RestMethod -Uri 'https://api.github.com/repos/PowerShell/PowerShell/releases?per_page=30' -Headers @{ 'User-Agent' = 'E7LabHydrator-installer' } -TimeoutSec 30
+    $releases = Invoke-RestMethod -Uri 'https://api.github.com/repos/PowerShell/PowerShell/releases?per_page=30' -Headers @{ 'User-Agent' = 'ME7LabHydrator-installer' } -TimeoutSec 30
     foreach ($release in $releases) {
         if ($release.prerelease -or $release.draft) { continue }
         $asset = $release.assets | Where-Object { $_.name -match "-win-$arch\.msi$" } | Select-Object -First 1
@@ -403,7 +403,7 @@ function Install-WithWinget {
 }
 
 function Install-Msi($Latest) {
-    $dir = Join-Path $env:TEMP ('e7lab-pwsh-' + [guid]::NewGuid().ToString('N'))
+    $dir = Join-Path $env:TEMP ('me7lab-pwsh-' + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
     $msi = Join-Path $dir $Latest.Name
     try {
@@ -426,13 +426,13 @@ function Install-Msi($Latest) {
             # everything), so the approval prompt comes to the front. Where a
             # policy limits PowerShell to its own commands, Start-Process.
             $info = $null
-            if ($env:E7LAB_OWNER_HWND -match '^\d+$') {
+            if ($env:ME7LAB_OWNER_HWND -match '^\d+$') {
                 try {
                     $info = New-Object System.Diagnostics.ProcessStartInfo 'msiexec.exe', ($msiArgs -join ' ')
                     $info.Verb = 'runas'
                     $info.UseShellExecute = $true
                     $info.ErrorDialog = $true
-                    $info.ErrorDialogParentHandle = [IntPtr][long]$env:E7LAB_OWNER_HWND
+                    $info.ErrorDialogParentHandle = [IntPtr][long]$env:ME7LAB_OWNER_HWND
                 } catch { $info = $null }
             }
             try {
@@ -568,20 +568,20 @@ function Test-Module([string]$Shell, [string]$Name, [string]$Min = '', [string]$
     $out = Invoke-In $Shell -Fresh:$Fresh @"
 try {
     `$all = @(Get-Module -ListAvailable -Name '$Name' | Sort-Object Version -Descending)
-    if (-not `$all) { 'E7MOD MISSING'; return }
+    if (-not `$all) { 'ME7MOD MISSING'; return }
     `$ok = @(`$all | Where-Object { ('$Min' -eq '' -or `$_.Version -ge [version]'$Min') -and ('$Max' -eq '' -or `$_.Version -le [version]'$Max') })
     if (-not `$ok) {
-        if ('$Min' -ne '' -and `$all[0].Version -lt [version]'$Min') { 'E7MOD OLD ' + `$all[0].Version } else { 'E7MOD NEW ' + `$all[0].Version }
+        if ('$Min' -ne '' -and `$all[0].Version -lt [version]'$Min') { 'ME7MOD OLD ' + `$all[0].Version } else { 'ME7MOD NEW ' + `$all[0].Version }
         return
     }
     Import-Module -Name `$ok[0].Path -ErrorAction Stop -WarningAction SilentlyContinue
-    'E7MOD BASE ' + `$ok[0].ModuleBase
-    'E7MOD OK ' + `$ok[0].Version
-} catch { 'E7MOD BROKEN ' + `$_.Exception.Message }
+    'ME7MOD BASE ' + `$ok[0].ModuleBase
+    'ME7MOD OK ' + `$ok[0].Version
+} catch { 'ME7MOD BROKEN ' + `$_.Exception.Message }
 "@
-    $base = $out | Where-Object { $_ -like 'E7MOD BASE *' } | Select-Object -Last 1
+    $base = $out | Where-Object { $_ -like 'ME7MOD BASE *' } | Select-Object -Last 1
     $script:LastBase = if ($base) { $base.Substring(11) } else { '' }
-    $line = $out | Where-Object { $_ -like 'E7MOD *' -and $_ -notlike 'E7MOD BASE *' } | Select-Object -Last 1
+    $line = $out | Where-Object { $_ -like 'ME7MOD *' -and $_ -notlike 'ME7MOD BASE *' } | Select-Object -Last 1
     if (-not $line) {
         Add-Content -Path $log -Value ("  $Name check output: " + ($out -join ' | ')) -ErrorAction SilentlyContinue
         return 'BROKEN ' + 'PowerShell stopped while checking it (see the log)'
@@ -596,7 +596,7 @@ function Install-OneModule([string]$Shell, [string]$Name, [string]$Max = '', [sw
 try {
     if (`$PSVersionTable.PSVersion.Major -lt 6 -and -not (Get-PackageProvider -ListAvailable -Name NuGet -ErrorAction SilentlyContinue | Where-Object { `$_.Version -ge [version]'2.8.5.201' })) {
         try { Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Scope CurrentUser -Force | Out-Null }
-        catch { 'E7MOD ERROR the NuGet package provider could not be downloaded (' + `$_.Exception.Message + ')'; return }
+        catch { 'ME7MOD ERROR the NuGet package provider could not be downloaded (' + `$_.Exception.Message + ')'; return }
     }
     # The organisation's own package feed first: a company that blocks the
     # public PowerShell Gallery usually registers an approved feed instead,
@@ -607,30 +607,30 @@ try {
         foreach (`$repo in @(Get-PSResourceRepository -ErrorAction SilentlyContinue | Where-Object { `$_.Name -ne 'PSGallery' })) {
             try {
                 if (-not (Find-PSResource -Name '$Name' -Repository `$repo.Name$range -ErrorAction Stop)) { continue }
-                'E7MOD FROM ' + `$repo.Name
+                'ME7MOD FROM ' + `$repo.Name
                 Install-PSResource -Name '$Name' -Repository `$repo.Name$range -Scope CurrentUser -TrustRepository -Quiet -ErrorAction Stop
-                'E7MOD DONE'; return
+                'ME7MOD DONE'; return
             } catch { `$errors += "`$(`$repo.Name): `$(`$_.Exception.Message)" }
         }
     }
     `$repos = @(Get-PSRepository -ErrorAction SilentlyContinue)
-    if (-not `$repos -and -not `$errors) { 'E7MOD ERROR no package feed is registered on this PC (your organisation may have removed the PowerShell Gallery)'; return }
+    if (-not `$repos -and -not `$errors) { 'ME7MOD ERROR no package feed is registered on this PC (your organisation may have removed the PowerShell Gallery)'; return }
     `$ordered = @(`$repos | Where-Object { `$_.Name -ne 'PSGallery' } | Sort-Object { `$_.InstallationPolicy -ne 'Trusted' }) + @(`$repos | Where-Object { `$_.Name -eq 'PSGallery' })
     foreach (`$repo in `$ordered) {
         try {
             if (-not (Find-Module -Name '$Name' -Repository `$repo.Name$maxArg -ErrorAction Stop)) { continue }
-            'E7MOD FROM ' + `$repo.Name
+            'ME7MOD FROM ' + `$repo.Name
             Install-Module -Name '$Name' -Scope CurrentUser -Repository `$repo.Name$maxArg -Force -AllowClobber
-            'E7MOD DONE'; return
+            'ME7MOD DONE'; return
         } catch { `$errors += "`$(`$repo.Name): `$(`$_.Exception.Message)" }
     }
-    'E7MOD ERROR ' + `$(if (`$errors) { `$errors -join '; ' } else { 'no package feed on this PC has it' })
-} catch { 'E7MOD ERROR ' + `$_.Exception.Message }
+    'ME7MOD ERROR ' + `$(if (`$errors) { `$errors -join '; ' } else { 'no package feed on this PC has it' })
+} catch { 'ME7MOD ERROR ' + `$_.Exception.Message }
 "@
-    $from = $out | Where-Object { $_ -like 'E7MOD FROM *' } | Select-Object -Last 1
+    $from = $out | Where-Object { $_ -like 'ME7MOD FROM *' } | Select-Object -Last 1
     if ($from) { Say "  $Name comes from the package feed $($from.Substring(11))." }
-    $line = $out | Where-Object { $_ -like 'E7MOD *' -and $_ -notlike 'E7MOD FROM *' } | Select-Object -Last 1
-    if ($line -ne 'E7MOD DONE') {
+    $line = $out | Where-Object { $_ -like 'ME7MOD *' -and $_ -notlike 'ME7MOD FROM *' } | Select-Object -Last 1
+    if ($line -ne 'ME7MOD DONE') {
         if ($line) { $why = $line.Substring(12) }
         else {
             # Never a stray last line of output: the whole of it goes to the log.
@@ -770,7 +770,7 @@ function Install-Modules([string]$Shell, [string]$Label, [version]$ShellVersion,
 # policy limits PowerShell (constrained language): the check runs anyway.
 $script:Lock = $null
 try {
-    $script:Lock = New-Object System.Threading.Mutex($false, 'Local\E7LabHydratorPrereqs')
+    $script:Lock = New-Object System.Threading.Mutex($false, 'Local\ME7LabHydratorPrereqs')
     $mine = $false
     try { $mine = $script:Lock.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $mine = $true }
     if (-not $mine) {
@@ -783,7 +783,7 @@ try {
 } catch { $script:Lock = $null }
 
 try {
-    Say "E7 Lab Hydrator prerequisites check started."
+    Say "Microsoft ME7 Lab Hydrator prerequisites check started."
     Write-Status
     if ($OnWindows) { Install-WebView2 } else { Set-Step 'webview2' 'skipped' 'Not needed on a Mac' }
     if ($OnWindows -and -not $SkipPowerShell -and -not $CheckOnly) { Install-PowerShell7 }
@@ -833,6 +833,6 @@ try {
 # Anything still marked as running did not finish.
 foreach ($key in @($Steps.Keys)) { if ($Steps[$key].state -in 'waiting', 'working') { $Steps[$key] = @{ state = 'failed'; detail = 'Not finished'; hint = 'The check stopped before this item finished. Open the log to see why, or check again.'; retry = '1' } } }
 Write-Status 'done'
-Write-Output ('E7LAB-RESULT:' + ($Result | ConvertTo-Json -Compress -Depth 3))
+Write-Output ('ME7LAB-RESULT:' + ($Result | ConvertTo-Json -Compress -Depth 3))
 if ($script:Lock) { try { $script:Lock.ReleaseMutex() } catch { } }
 exit 0

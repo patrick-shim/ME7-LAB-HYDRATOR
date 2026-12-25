@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Prepares a Mac with Apple silicon to build and run E7 Lab Hydrator from source.
+# Prepares a Mac with Apple silicon to build and run Microsoft ME7 Lab Hydrator from source.
 # Installs what is missing: Xcode Command Line Tools, Homebrew, Node.js LTS,
 # Rust (rustup), PowerShell 7 (used by tenant setup). Then installs the npm
 # packages and builds the Rust side once. Safe to run again.

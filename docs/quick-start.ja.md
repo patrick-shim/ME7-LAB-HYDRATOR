@@ -1,4 +1,4 @@
-# E7 Lab Hydrator クイック スタート
+# Microsoft ME7 Lab Hydrator クイック スタート
 
 概要 ([README](../README.md))、詳しい使い方 ([Run a lab](guide.md)) とその他のガイドは英語のみで提供されています。
 
@@ -14,28 +14,28 @@
 
 このアプリは、Windows 10 または 11 (S モードを除く)、または Apple シリコンの Mac で使えます。さらに詳しい手順は、英語のインストール ガイドの「[Windows での初回起動](install-for-colleagues.md#first-run-on-windows)」と「[Mac](install-for-colleagues.md#on-a-mac)」をご覧ください。
 
-1. [E7-Lab-Hydrator-windows-setup.exe](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest/download/E7-Lab-Hydrator-windows-setup.exe) をダウンロードします。1 つのインストーラーで Intel、AMD、ARM の PC に対応しています。このリンクからは常に最新バージョンがダウンロードされます。
+1. [ME7-Lab-Hydrator-windows-setup.exe](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest/download/ME7-Lab-Hydrator-windows-setup.exe) をダウンロードします。1 つのインストーラーで Intel、AMD、ARM の PC に対応しています。このリンクからは常に最新バージョンがダウンロードされます。
 2. インストーラーにはまだコード署名がないため、Edge と Windows がそれぞれ 1 回ずつ警告を表示します。
    1. Edge のダウンロード一覧でファイルにマウス ポインターを合わせ、**…** (その他のアクション、More actions) を選んでから、**保存 (Keep)** を選びます。
    2. **削除 (Delete)** の横にある矢印を開き、**保持する (Keep anyway)** を選びます。
    3. インストーラーを開きます。**Windows によって PC が保護されました (Windows protected your PC)** と表示されたら、**詳細情報 (More info)** を選びます。
-   4. アプリが **E7-Lab-Hydrator-windows-setup.exe** であることを確認してから、**実行 (Run anyway)** を選びます。
+   4. アプリが **ME7-Lab-Hydrator-windows-setup.exe** であることを確認してから、**実行 (Run anyway)** を選びます。
    これらの警告は Edge と Windows の表示言語で表示されます。画面と照らし合わせられるよう、英語の名前も併記しています。
    **保持する (Keep anyway)** や **実行 (Run anyway)** が表示されない場合は、この PC のポリシーによって署名のないダウンロードがブロックされています。IT 部門にインストーラーの許可を依頼するか、別のコンピューターを使用してください。
 3. インストーラーの最初の画面で言語 (English、한국어、日本語) を選びます。インストーラーとアプリのウィンドウは、選んだ言語で表示されます。
 4. 画面に従ってインストーラーを進めます。アプリは自分のユーザー アカウントにのみインストールされます。続いて **PC の準備 (Getting your PC ready)** の画面で、アプリに必要なもの (WebView2。ない場合のみ) と、省略可能な追加機能 2 つ (PowerShell 7 と 2 つの PowerShell モジュール) が追加されます。Windows が管理者の承認を求めるのは PowerShell 7 の場合だけです。PowerShell 7 は省略可能なので、拒否してもかまいません。1 分ほどたつと、チェックが続いている間でも **次へ (Next)** を選べるようになります。
-5. スタート メニューから **E7 Lab Hydrator** を起動します。以降は、アプリが自動的に更新されます。
+5. スタート メニューから **Microsoft ME7 Lab Hydrator** を起動します。以降は、アプリが自動的に更新されます。
 
 ## Mac (Apple シリコン) へのインストール
 
-1. [E7-Lab-Hydrator-macos-apple-silicon.dmg](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest/download/E7-Lab-Hydrator-macos-apple-silicon.dmg) をダウンロードして開き、**E7 Lab Hydrator** を **アプリケーション (Applications)** にドラッグします。
+1. [ME7-Lab-Hydrator-macos-apple-silicon.dmg](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest/download/ME7-Lab-Hydrator-macos-apple-silicon.dmg) をダウンロードして開き、**Microsoft ME7 Lab Hydrator** を **アプリケーション (Applications)** にドラッグします。
 2. このアプリはまだ Apple の公証を受けていないため、ダウンロードの印を取り除くまで macOS がブロックします。**ターミナル (Terminal)** (アプリケーション > ユーティリティ) を開き、次の行を 1 回実行します。
 
    ```
-   xattr -cr "/Applications/E7 Lab Hydrator.app"
+   xattr -cr "/Applications/Microsoft ME7 Lab Hydrator.app"
    ```
 
-   アプリをホーム フォルダーの Applications フォルダーに入れた場合は、パスを `~/Applications/"E7 Lab Hydrator.app"` にしてください。
+   アプリをホーム フォルダーの Applications フォルダーに入れた場合は、パスを `~/Applications/"Microsoft ME7 Lab Hydrator.app"` にしてください。
 
    成功した場合は何も表示されません。その後、アプリを開きます。
    .dmg の代わりに、ターミナルで次の 1 行を実行してインストールすることもできます (`xattr` の手順は不要です)。
@@ -83,9 +83,9 @@ Perception のデモや学習に使うシグナルと対象を、アプリが用
 
 クラウドのみのテナントには、Defender for Identity が監視するドメイン コントローラーがありません。このオプションは、ラボ専用の小さな Active Directory ドメインを Azure に作成して Defender for Identity に監視させ、Perception の ID プレイブック (**Close identity attack paths used in your environment** など) が扱う対象を用意します。
 
-1. 新しいラボでは **ラボのオプション (Lab options)** の **Active Directory と Defender for Identity** がオンになっており、構築時に一緒に作成されます。オフにしていた場合は、オンにして保存し、**構築 (Hydrate)** で **構築を続ける (Continue hydrating)** を選択します。アプリは、パブリック アドレスのない Windows Server 2025 サーバー 2 台 (ドメイン コントローラー `e7dc-<月日-時刻>`、メンバー サーバー `e7ws-<月日-時刻>`。例: ラボ `20261221-1930` なら `e7dc-1221-1930`) を専用のリソース グループ `rg-e7lab-<id>-identity` に作成し、ドメイン `e7lab-<id>.internal` を構成して、意図的な弱点を 4 つ (パスワードが無期限の管理者、誰も使わない管理者、サービス プリンシパル名を持つ管理者のサービス アカウント、制約のない委任が設定されたメンバー サーバー) 設定します。コストは月約 US$288 で、サブスクリプションに小さいサイズが空いていない場合やサブスクリプションで Defender for Servers Plan 2 がオンの場合は最大で月約 US$337 です。アプリは作成前にコストを表示します。
+1. 新しいラボでは **ラボのオプション (Lab options)** の **Active Directory と Defender for Identity** がオンになっており、構築時に一緒に作成されます。オフにしていた場合は、オンにして保存し、**構築 (Hydrate)** で **構築を続ける (Continue hydrating)** を選択します。アプリは、パブリック アドレスのない Windows Server 2025 サーバー 2 台 (ドメイン コントローラー `me7dc-<月日-時刻>`、メンバー サーバー `me7ws-<月日-時刻>`。例: ラボ `261221-1930` なら `me7dc-1221-1930`) を専用のリソース グループ `rg-me7lab-<id>-identity` に作成し、ドメイン `me7lab-<id>.internal` を構成して、意図的な弱点を 4 つ (パスワードが無期限の管理者、誰も使わない管理者、サービス プリンシパル名を持つ管理者のサービス アカウント、制約のない委任が設定されたメンバー サーバー) 設定します。コストは月約 US$288 で、サブスクリプションに小さいサイズが空いていない場合やサブスクリプションで Defender for Servers Plan 2 がオンの場合は最大で月約 US$337 です。アプリは作成前にコストを表示します。
 2. Defender for Identity のセンサーは、ドメイン コントローラーの Defender for Endpoint の中で動作します。アプリがセンサーを有効化し、動作するまで待ちます。テナントで初めて有効化するときは最大 1 時間かかることがあります。センサーの権限がないという案内が表示された場合は、**接続 (Connect)** で **このテナントを再セットアップ (Set up this tenant again)** を全体管理者として一度実行してください。Microsoft がアプリによるセンサーの有効化を受け付けないテナントでは、ステップが Defender ポータルの **Settings > Identities > Sensors** でこのラボのドメイン コントローラーの **Activate** を選ぶよう案内し、その後センサーのアクティビティで動作を確認します。以前のラボのドメイン コントローラーが一覧に残っている場合があるので、このラボのものだけを有効化してください。
-3. センサーが動作すると、アプリはメンバー サーバーからラボの従業員アカウントで ID シグナル (アカウント列挙、SAMR、LDAP 検索、パスワード スプレー、おとりアカウントでのサインイン試行など) を送信します。Defender for Identity はほとんどのアラートを、ドメインを 1~4 週間学習した後に生成します。すぐに確認するには、Defender ポータルの **Settings > Identities > Adjust alert thresholds** で **Recommended test mode** をオンにし、おとりアカウント `e7lab-honeytoken` を **Entity tags** で honeytoken に指定してください。[Active Directory] ページに、2 つの設定を開くボタンがあります。
+3. センサーが動作すると、アプリはメンバー サーバーからラボの従業員アカウントで ID シグナル (アカウント列挙、SAMR、LDAP 検索、パスワード スプレー、おとりアカウントでのサインイン試行など) を送信します。Defender for Identity はほとんどのアラートを、ドメインを 1~4 週間学習した後に生成します。すぐに確認するには、Defender ポータルの **Settings > Identities > Adjust alert thresholds** で **Recommended test mode** をオンにし、おとりアカウント `me7lab-honeytoken` を **Entity tags** で honeytoken に指定してください。[Active Directory] ページに、2 つの設定を開くボタンがあります。
 4. デモの前には [Active Directory] ページの **シグナルを再送信 (Send the signals again)** で新しいシグナルを送信し、誰かが弱点を修正した場合は **弱点を再設定 (Set up the weak spots again)** を選択してください。**コスト節約 (Save cost)** と **撤去 (Dehydrate)** は、2 台のサーバーを含むリソース グループを削除します。ドメインだけを削除してラボの残りはそのままにするには、**撤去 (Dehydrate)** ページの **Active Directory を削除 (Remove Active Directory)** を選択してください。
 
 ## 言語
@@ -97,5 +97,5 @@ Perception のデモや学習に使うシグナルと対象を、アプリが用
 ## ヘルプ
 
 - **事前チェック (Readiness)** ページの **このコンピューターを確認 (Check this computer)** は、このコンピューターが Microsoft に接続できるかどうかと、アプリに必要なものがそろっているかどうかをチェックします。**すべて修正 (Fix everything)** を選ぶと、不足しているものが追加されます。Windows では、PowerShell 7 (省略可能) はその行の **インストール (Install)** ボタンで個別に追加します。
-- **構築 (Hydrate)** ページの下部にある **診断情報を保存 (Save diagnostics)** を選ぶと、パスワードとトークンを取り除いた zip ファイルが 1 つ保存されます。保存先は、Windows ではデスクトップ、Mac ではアプリのデータ フォルダー内の diagnostics フォルダー (`~/Library/Application Support/E7LabHydrator/diagnostics`) です。保存が終わると、ウィンドウに保存先が表示されます。質問するときに、このファイルを添えて送ってください。
+- **構築 (Hydrate)** ページの下部にある **診断情報を保存 (Save diagnostics)** を選ぶと、パスワードとトークンを取り除いた zip ファイルが 1 つ保存されます。保存先は、Windows ではデスクトップ、Mac ではアプリのデータ フォルダー内の diagnostics フォルダー (`~/Library/Application Support/ME7LabHydrator/diagnostics`) です。保存が終わると、ウィンドウに保存先が表示されます。質問するときに、このファイルを添えて送ってください。
 - 問題と解決方法: [support.md](support.md) (英語)

@@ -4,7 +4,7 @@
 # plain JSON replies, and has one tool, get_current_weather, which reads
 # Open-Meteo (no API key; weather data by Open-Meteo.com, CC BY 4.0).
 # Only the lab's Azure AI Gateway calls it: every request must carry the
-# header x-e7lab-key with the key the app gave both of them.
+# header x-me7lab-key with the key the app gave both of them.
 import hmac
 import importlib.util
 import json
@@ -17,9 +17,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 KEY = os.environ.get("MCP_KEY", "")
 PROTOCOLS = ("2025-06-18", "2025-03-26", "2024-11-05")
 LIMIT = 1_000_000  # bytes in one request
-# The E7 Lab Hydrator icon (64x64 PNG), so MCP clients that show icons
+# The Microsoft ME7 Lab Hydrator icon (64x64 PNG), so MCP clients that show icons
 # (MCP 2025-11-25 "icons") tell this server apart from others.
-ICON = {"src": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAADZ0lEQVR42u2bP1DTUBzHfy+tPXoqFhw4xAEOnMDSqyDFO2gd8M4t3R2cHfyzuIqrC+jiuTkwS1n8OzR1UDwRa2UTPAZBGCi5q1x73kl8LxZbIe+RNn02ycv3Lrk0TdO+z3vv+/sl6c8PhygUGY4A7MbxpkxegqZFwM5CKIvXKl5SAEfm1Oz8KvNwesOHEgDaHdzgBDhZCCl4dVfNLiimAYQi0SnQ4Ca4SQim1eziLSaAUCQRAiikbT/MLY2G40k1q6h7uyRhGk+kT+fCbPUuqbJZmHR146sghCLnpv+ZArrhabtpEElIukiMsTwCtCkQTjjCEQ56nNd+fQQRhQI9fpzkXAVh9VPGAAQwProwAA3i4rYfnfCDyMJhXwLB5QEQHUBdHnDt3nXLX/z+1Tt9afR5ieYePYG1lW/8APSGz1j+kSu5ZS7nJQoeDXpTwAPgAfAA8DNBmhYMnJ2m/Gb+wL6Htx+Y+uzAhTCMyQnD90o7RVjOfWkOANKoWr58v8x+9tKVy8zw2rQR8D/U3nGSGS5fzyruBjCeTDBzi/zmlrsB9I+eZQz/+eaaIG8R8yNTgGZ+S29z7gYwPDFCfW/pTQ6KP4rNBUDcmeXQ1eGu1mhBen5gNEw3v5QCTc8DmtX761/XTF/9ORbA0MR5RuhL2yMT5KU+HPcbbX6OAsDD/LgA2MapsFGOv1/FHfM/OHgsiIf/SMPNjwsAkoe/mHna4N6PMYHXa36OmQJjcpxb79seAMv86k19HQWAZX7k3oMV87M9AGJ+/YzMr9brfscBIGkvgUAzPys3XrgBaOtoxzcr+kyGzG3mtTvtllejzI8LADJnWfO2Wi9nnlFDZlfvaX3haX62ngLjjN5vlPnZGgDL/D5byPsdAYBMIZb5kdzf9QB4hz7LAIye7ELNzxC2DGM/+e8m7fw8AKDQYFQD8J4NegA8AMICQPBJ2NbjtvvLBUaiSpX+VFcJqxQGEBAYQCAl6XV1CDICzv8MaXs5CkiT4vW+Ty8L9JFVaWN9taXzVBvejInR++g+rhd6bFA3GFVcXz+gD/3FBCURapVd7Qd621plE6WzuK5O0264b9h/OFAO7DM6trTx/XlLZ1cGkNaDX3Y7vteRL7k3501Xj1dGQ6ybVFfB3/J5GLR7elspnw+kDiuf/w0EED2qPytVCQAAAABJRU5ErkJggg==", "mimeType": "image/png", "sizes": ["64x64"]}
+ICON = {"src": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAYAAACqaXHeAAAECklEQVR42u1bT08TURCf3dYGEsUCBwJ4AKknKDRYEEyUmohGT+WmkYPfQA0fQPwABvwGHpp4pF5E4UDhIBgQa8GTQDgIwkHcBA3ERNY3S/+s7Xuvu9sttH07CWV32ld2fm/mN79dMm7IY95ATwDgaIAchvEUVDUApWySFCevCvmJApx5rcQXNrkfZwceDAGoT0nAIShnk6QYeXmmxJdihgHwBrrHQIXHUEkmwbgSX37CBcAbCHkB9mdKPs0LyoZzQ0o8pqRcsjDBo2nlvD+hd8mZw/3Rig5eB4I3cHn8vxLQCE89mgGRTJJvIDEmM0AdA+GMdDjEQevz6t9PIKJJnlY3ETkPQVj7EyYACEB8bCMAqDAgbvzSeTeIbKTtyyC4OQA4ADgAOAAIbdw2eGv4To7vy/wKbK1/Y65pbrsA7f3+HP9UZDJ97Ou8BBc7fYYvciOxBmuJr9pxz+AVqG2oMxWkfr0pAG4P383x1TfUw6vnEeaa6+EQBMlF8gBoIwDQwGUZrs0A0EfW+0wBoF9fcAm093dC9dlq6nvox/crmgMwyA5GkB0ccCqKBHsoKc7zly0JsgxruI5wwd7uj7QPz9Fv1dYJUa0z6lTvX5xeYH6uqa2Zmp3667QFgNRuv4u8yZDfUKigncCg9N/HssXpD8z37o8MU/2r8wn7dUBwsDeLHP2nns40Al4igB38OrAfAEz5jqvHfxB/4/lpGmYkjYBXOLtfsBL0JxH3l0DrS22G3g5/H8Dq+4T9JJgpA+SBSarwMU+sPqY40osoM62Zxxe2AIB2b+SBLTuIHYTVRfIBgOrQLGFaLoFsRs2+6NU8NVcMC97szfFtb2xx71ksA5APVSOo22lIvngDZvU6zGcAIRUkF5oZIR27jaU/UDAVTQkiutfCIVt3n6cE+b3fTy1TXu8vGIC5iRgVAPQXWwlmP3ug6Q8zWWhJB6C2RpLJJh2e5i5K+lM2AcvQTCZaFkJzEzPc89OSvmY5yLIOwDrT9+eTbn+o/GjSdy4aOxkAkGTM1qxVJUh7pkd79vBzd89Q77dVCdoHAF8J6gFgSV+zu19SAJhKf8bNlxUNUpYA0Fow6ggrXajsAGBL3wWw/Zlgvrswq+tQ9ExFzIkkff3Tvt9qF5K8Xd0qgPO/QQcABwAHAAcABwAxAZDgs7DRk9jdyQEjUU2Rj6erhLUoAcAjMACeqKzN1UkwK2D9z2LsyS4gj4q3+y5tLNCFL4c725tVjU215LBPjN2XXpB5oZeUucHuWMXPD2ipvxxiCKGacEXzgRZbTdjA6CyZq1PVR5WX9h9zxoFdtM8e7nx/W9XYPAuS2kpOW8p+1yXXUKrmDU+PZ7KhrwWnqyA9Pg9dpS5vM+Pznmi+8fl/JX2LL5CjvlIAAAAASUVORK5CYII=", "mimeType": "image/png", "sizes": ["64x64"]}
 TOOL = {
     "name": "get_current_weather",
     "title": "Current weather",
@@ -106,7 +106,7 @@ TLS = tls_context()
 
 
 def fetch(url):
-    request = urllib.request.Request(url, headers={"User-Agent": "e7-lab-weather-mcp"})
+    request = urllib.request.Request(url, headers={"User-Agent": "me7-lab-weather-mcp"})
     with urllib.request.urlopen(request, timeout=10, context=TLS) as response:
         return json.load(response)
 
@@ -171,8 +171,8 @@ def answer(message):
             "protocolVersion": asked if asked in PROTOCOLS else PROTOCOLS[0],
             "capabilities": {"tools": {"listChanged": False}},
             "serverInfo": {
-                "name": "e7lab-weather",
-                "title": "E7 Lab weather",
+                "name": "me7lab-weather",
+                "title": "ME7 Lab weather",
                 "version": "1.0.0",
                 "icons": [ICON],
                 "websiteUrl": "https://github.com/patrick-shim/ME7-LAB-HYDRATOR",
@@ -249,7 +249,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if urllib.parse.urlsplit(self.path).path.rstrip("/") != "/mcp":
             return self.reply(404, {"error": "Not found"})
-        if not KEY or not hmac.compare_digest(self.headers.get("x-e7lab-key", ""), KEY):
+        if not KEY or not hmac.compare_digest(self.headers.get("x-me7lab-key", ""), KEY):
             return self.reply(401, {"error": "Unauthorized"})
         try:
             message = json.loads(self.body() or b"null")

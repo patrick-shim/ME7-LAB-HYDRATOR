@@ -1,14 +1,17 @@
+import { useState } from "react";
 import { PerceptionCostPanel } from "./components/PerceptionCost";
 import { StateChip } from "./components/Practice";
 import { Heading, NeedSignIn, BrandChip, ReadProblem } from "./components/PageParts";
 import { BrandIcon, type BrandName } from "./brand/icons";
 import { mark, t, tx } from "./i18n";
+import { hasEarlierNames, named } from "./naming";
 import { useLabStatus, useLabVm, useScenario } from "./lab-reads";
 import { DEFENDER_URL, ENTRA_URL, FOUNDRY_URL, INTUNE_URL, groupUrl } from "./lab-links";
 import { blockedReason, monthlyEstimate } from "./lab-view";
 import { PRACTICES, type Practice } from "./menu";
 import { powerWord } from "./practice/DesktopPage";
 import { practiceState, type PracticeState } from "./practice/states";
+import { recall, remember } from "./remembered";
 import { Icon, openLink, type IconName } from "./ui";
 import type { LabProfile, LabStatus, Operation } from "./types";
 import type { Page } from "./lab-view";
@@ -21,7 +24,7 @@ const PORTALS: { name: string; brand: BrandName | null; icon: IconName; url: (la
   { name: mark("Purview portal"), brand: "azure-information-protection", icon: "data", url: () => "https://purview.microsoft.com/", text: mark("DSPM for AI and captured interactions") },
   { name: mark("Global Secure Access"), brand: "entra-global-secure-access", icon: "globe", url: () => "https://entra.microsoft.com/#view/Microsoft_Azure_Network_Access/ForwardingProfile.ReactView", text: mark("Traffic forwarding profiles") },
   { name: mark("Foundry"), brand: "foundry", icon: "agents", url: () => FOUNDRY_URL, text: mark("The lab project, model and agent") },
-  { name: mark("Lab resource group"), brand: "resource-groups", icon: "layers", url: lab => groupUrl(lab, `rg-e7lab-${lab.labId}`), text: mark("VM, workspace, Foundry and budget") },
+  { name: mark("Lab resource group"), brand: "resource-groups", icon: "layers", url: lab => groupUrl(lab, named(lab.labId, `rg-me7lab-${lab.labId}`)), text: mark("VM, workspace, Foundry and budget") },
 ];
 
 /** What the last run left for you: steps that wait for you, are blocked or failed. */
@@ -46,6 +49,7 @@ export function OverviewPage({ lab, signedIn, stepCount, operation, onGo, onErro
     {failed && <ReadProblem text={tx(failed)} onAgain={() => { void read(); void readView(); void readVm(); }} />}
 
     {status && <Glance lab={lab} status={status} vmPower={vm?.power} stepCount={stepCount} running={!!operation} onGo={onGo} />}
+    {status && !operation && <RebuildAdvice key={lab.labId} lab={lab} status={status} onGo={onGo} />}
     <PracticeCards state={practice => practiceState(practice, lab, status, view, vm)} onGo={onGo} />
 
     <h2 className="section-title">{t("Microsoft portals")}</h2>
@@ -80,6 +84,20 @@ export function Glance({ lab, status, vmPower, stepCount, running, onGo }: { lab
       <div className="summary-stat" title={t("Everything the lab creates is tagged and recorded, so Dehydrate can take it all back.")}><Icon name="history" size={18} /><span><strong>{status.openChanges}</strong>{t("Recorded changes")}</span></div>
     </div>
   </>;
+}
+
+/** A lab built before 1.0.62 goes on as it is; building it again is only advice, said until you hide it. */
+export function RebuildAdvice({ lab, status, onGo }: { lab: LabProfile; status: LabStatus; onGo: (page: Page) => void }) {
+  const seen = `rebuildSeen.${lab.labId}` as const;
+  const [hidden, setHidden] = useState(() => recall(seen) !== null);
+  if (hidden || !hasEarlierNames(lab.labId) || !status.steps.some(step => step.state === "done")) return null;
+  return <div className="notice" role="status"><Icon name="info" size={17} /><div>
+    {t("This lab was built with an earlier version. It keeps working, so you do not have to do anything. If you want the ME7 names and the newest setup, remove the lab with Dehydrate and then build it again with Hydrate. That takes a few hours, and Hydrate may ask you again for approvals and DNS records.")}
+    <div className="form-actions">
+      <button className="button small" onClick={() => onGo("dehydrate")}>{t("Open Dehydrate")}</button>
+      <button className="button small" onClick={() => { remember(seen, "yes"); setHidden(true); }}>{t("Hide")}</button>
+    </div>
+  </div></div>;
 }
 
 /** One card for each practice page, with whether it can be tried now. */

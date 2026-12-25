@@ -112,7 +112,7 @@ pub struct DesktopAccess {
 }
 
 fn session_host_url(lab: &crate::engine::LabContext, vm_name: &str) -> String {
-    format!("{}/providers/Microsoft.DesktopVirtualization/hostPools/hp-e7lab-{}/sessionHosts/{vm_name}?api-version=2024-04-03", lab.rg_url(), lab.lab_id)
+    format!("{}/providers/Microsoft.DesktopVirtualization/hostPools/{}/sessionHosts/{vm_name}?api-version=2024-04-03", lab.rg_url(), session_host::host_pool_name(&lab.lab_id))
 }
 
 /// The VM's instance view says Azure is deleting it.
@@ -176,7 +176,7 @@ pub async fn lab_vm_name(api: &dyn Api, lab: &crate::engine::LabContext, journal
     if let Some(name) = journal.output(&lab.lab_id, "vmName")? {
         return Ok(name);
     }
-    let url = format!("{}/providers/Microsoft.Resources/deployments/e7lab-session-host?api-version=2021-04-01", lab.rg_url());
+    let url = format!("{}/providers/Microsoft.Resources/deployments/{}?api-version=2021-04-01", lab.rg_url(), crate::engine::naming::named(&lab.lab_id, "me7lab-session-host"));
     // A name that could not be read is not the default name: the VM would
     // read as not built while it bills.
     if let Some(deployment) = api.get_opt(&url).await? {

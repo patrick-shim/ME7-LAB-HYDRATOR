@@ -19,7 +19,7 @@ fn expect_agents_script(api: &FakeApi) {
     api.expect(Method::Get, "deviceManagementScripts?$select=id,displayName", 200, json!({"value": []}))
         .expect(Method::Post, "deviceManagementScripts", 201, json!({"id": "sc9"}))
         .expect(Method::Post, "deviceManagementScripts/sc9/assign", 200, json!({}))
-        .expect(Method::Get, "deviceManagementScripts/sc9", 200, json!({"scriptContent": base64::engine::general_purpose::STANDARD.encode(super::vm_agents::INSTALL_SCRIPT)}))
+        .expect(Method::Get, "deviceManagementScripts/sc9", 200, json!({"scriptContent": base64::engine::general_purpose::STANDARD.encode(super::naming::named("abc123", super::vm_agents::INSTALL_SCRIPT))}))
         .expect(Method::Get, "virtualMachines/e7lab-abc123/instanceView", 200, json!({"statuses": [{"code": "ProvisioningState/succeeded"}, {"code": "PowerState/running"}], "vmAgent": {"statuses": [{"displayStatus": "Ready"}]}}));
 }
 

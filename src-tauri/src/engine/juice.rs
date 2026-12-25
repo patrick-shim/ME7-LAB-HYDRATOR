@@ -2,7 +2,7 @@
 //! as the target of the Web App Pen Test Agent in Microsoft Perception.
 //!
 //! - Juice Shop runs in its own Azure Container Apps environment, the Juice
-//!   Shop home (resource group rg-e7lab-shared), under a fixed name: always
+//!   Shop home (see [`Home`]), under a fixed name: always
 //!   one replica, public HTTPS, no Azure identity and no secrets, the image
 //!   pinned by digest. Dehydrate and Save cost remove Juice Shop; Dehydrate
 //!   keeps the home unless you choose Remove, so the next Hydrate brings
@@ -14,6 +14,7 @@
 //!   free managed certificate once Azure accepts it.
 
 use super::journal::Change;
+use super::naming::{self, named, Names};
 use super::mcp::{needs_put, not_chosen, state, text, wait_ready};
 use super::secops::register_provider;
 use super::{Inspection, LabOptions, Reversibility, Step, StepCtx, StepInfo, StepMode};
@@ -45,16 +46,195 @@ const NO_HOST: &str = "Not chosen in Lab options: no host name, so Juice Shop an
 /// between labs, so Juice Shop comes back at the same address. An empty
 /// environment costs nothing; Azure deletes one that stays empty for 90 days,
 /// and the next Hydrate then makes a new home (and says the address changed).
-pub const HOME_RG: &str = "rg-e7lab-shared";
-pub const HOME_ENV: &str = "cae-e7lab-juice-home";
-/// One fixed name: in the same home it always gets the same address.
-pub const APP_NAME: &str = "e7lab-juice-shop";
-/// Marks the home as the app's. Deliberately not `e7lab`, which marks one
-/// lab's objects for the leftover search and the other-labs check.
-pub const HOME_TAG: &str = "e7lab-home";
+///
+/// Its names are fixed: in the same home, Juice Shop always gets the same
+/// address. A home made before 1.0.62 keeps the names it was made with, and
+/// so its address and your DNS records, also for the labs of today.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Home {
+    names: Names,
+    subscription_id: String,
+}
+
+impl Home {
+    /// The homes a subscription can have, of the names of today first.
+    pub fn all(subscription_id: &str) -> Vec<Home> {
+        [Names::Today, Names::Earlier].map(|names| Home { names, subscription_id: subscription_id.to_owned() }).into()
+    }
+
+    /// The homes lab `lab_id` may use in a subscription, the preferred one
+    /// first: a lab made before 1.0.62 knows only the one of its time.
+    pub fn open_to(lab_id: &str, subscription_id: &str) -> Vec<Home> {
+        let mut homes = Home::all(subscription_id);
+        homes.retain(|home| super::is_me7(lab_id) || home.names == Names::Earlier);
+        homes
+    }
+
+    /// The home a lab uses: the first one there is, or else the one its
+    /// Hydrate makes.
+    pub(super) async fn of(ctx: &StepCtx<'_>) -> Result<Home, String> {
+        let mut homes = Home::open_to(&ctx.lab.lab_id, &ctx.lab.subscription_id);
+        let there = first_group(ctx.api, homes.iter().map(Home::group_url)).await?;
+        Ok(homes.swap_remove(there))
+    }
+
+    pub fn group(&self) -> String {
+        self.names.name("rg-me7lab-shared")
+    }
+
+    pub fn environment(&self) -> String {
+        self.names.name("cae-me7lab-juice-home")
+    }
+
+    /// Juice Shop itself.
+    pub fn app(&self) -> String {
+        self.names.name("me7lab-juice-shop")
+    }
+
+    /// The second Juice Shop, the one behind Front Door's WAF.
+    pub fn waf_app(&self) -> String {
+        self.names.name("me7lab-juice-waf")
+    }
+
+    fn base(&self) -> String {
+        format!("{ARM}/subscriptions/{}/resourceGroups/{}", self.subscription_id, self.group())
+    }
+
+    pub fn group_url(&self) -> String {
+        format!("{}?{RG_API}", self.base())
+    }
+
+    pub fn environment_url(&self) -> String {
+        format!("{}/providers/Microsoft.App/managedEnvironments/{}?{APP_API}", self.base(), self.environment())
+    }
+
+    fn app_base(&self) -> String {
+        format!("{}/providers/Microsoft.App/containerApps/{}", self.base(), self.app())
+    }
+
+    /// Juice Shop, as a lab's record names it: its tag names the lab that
+    /// runs it.
+    pub fn app_url(&self) -> String {
+        format!("{}?{APP_API}", self.app_base())
+    }
+
+    /// The second Juice Shop: its tag names the lab Front Door serves.
+    pub fn waf_app_url(&self) -> String {
+        format!("{}/providers/Microsoft.App/containerApps/{}?{APP_API}", self.base(), self.waf_app())
+    }
+
+    fn certificates_url(&self) -> String {
+        format!("{}/providers/Microsoft.App/managedEnvironments/{}/managedCertificates", self.base(), self.environment())
+    }
+
+    fn certificate_url(&self, host: &str) -> String {
+        format!("{}/{}?{APP_API}", self.certificates_url(), self.certificate(host))
+    }
+
+    /// The managed certificate's name for a host name (names allow letters,
+    /// digits and hyphens).
+    pub fn certificate(&self, host: &str) -> String {
+        let mut name = self.names.name(format!("me7lab-{}", host.replace('.', "-")));
+        name.truncate(60);
+        name.trim_end_matches('-').to_owned()
+    }
+
+    pub fn label(&self) -> String {
+        format!("Juice Shop home {} (resource group {})", self.environment(), self.group())
+    }
+
+    pub fn app_label(&self) -> String {
+        format!("OWASP Juice Shop {}", self.app())
+    }
+
+    pub fn waf_app_label(&self) -> String {
+        format!("OWASP Juice Shop {}", self.waf_app())
+    }
+
+    fn tags(&self) -> Value {
+        home_tags(self.names, "juice-shop")
+    }
+
+    /// The home's Container Apps environment.
+    pub fn environment_body(&self, region: &str) -> Value {
+        json!({
+            "location": region,
+            "tags": self.tags(),
+            "properties": { "workloadProfiles": [{ "name": "Consumption", "workloadProfileType": "Consumption" }] }
+        })
+    }
+
+    /// The certificate belongs to the home, not to a lab: it is free, stays with
+    /// the home so the custom domain keeps working, and goes when the home goes.
+    pub fn certificate_body(&self, region: &str, host: &str) -> Value {
+        json!({
+            "location": region,
+            "tags": self.tags(),
+            "properties": { "subjectName": host, "domainControlValidation": "CNAME" }
+        })
+    }
+
+    /// The address Juice Shop has in this home, and the home's verification
+    /// ID, from its environment.
+    pub fn address(&self, env: &Value) -> (String, String) {
+        let domain = text(env, "/properties/defaultDomain");
+        let fqdn = if domain.is_empty() { String::new() } else { format!("{}.{domain}", self.app()) };
+        (fqdn, text(env, "/properties/customDomainConfiguration/customDomainVerificationId"))
+    }
+}
+
+/// The address (`url`) of a Juice Shop on the lab's record, in whichever home
+/// it is, or the one it would have in the home of today.
+pub(super) fn recorded_or_first(ctx: &StepCtx<'_>, url: fn(&Home) -> String) -> Result<String, String> {
+    let urls: Vec<String> = Home::open_to(&ctx.lab.lab_id, &ctx.lab.subscription_id).iter().map(url).collect();
+    for url in &urls {
+        if ctx.recorded(url)? {
+            return Ok(url.clone());
+        }
+    }
+    Ok(urls.into_iter().next().unwrap_or_default())
+}
+
+/// Marks a home (Juice Shop's or Front Door's) as the app's. Deliberately
+/// not the tag that marks one lab's objects for the leftover search and the
+/// other-labs check.
+const HOME_TAG: &str = "me7lab-home";
+
 /// On the home's resource group: Juice Shop's last address, so a new home can
 /// say the address changed.
-pub const ADDRESS_TAG: &str = "e7lab-juice-address";
+const ADDRESS_TAG: &str = "me7lab-juice-address";
+
+/// The tags of a home of `kind`, with the names it is made with.
+pub(super) fn home_tags(names: Names, kind: &str) -> Value {
+    json!({ (names.name(HOME_TAG)): kind, "managed-by": names.name("Microsoft ME7 Lab Hydrator") })
+}
+
+/// The value of a home's tag, of either time.
+fn home_tag(group: &Value, tag: &str) -> String {
+    [Names::Today, Names::Earlier].iter().map(|names| text(group, &format!("/tags/{}", names.name(tag)))).find(|v| !v.is_empty()).unwrap_or_default()
+}
+
+/// The kind of home a resource group is ("juice-shop", "juice-waf"), empty
+/// when the app did not make it.
+pub(super) fn home_kind(group: &Value) -> String {
+    home_tag(group, HOME_TAG)
+}
+
+/// Which of a lab's homes to use, by their resource groups in order of
+/// preference: the first one the app made that is not being deleted, or 0.
+/// A lab with one home to use needs no look.
+pub(super) async fn first_group(api: &dyn super::Api, groups: impl ExactSizeIterator<Item = String>) -> Result<usize, String> {
+    if groups.len() > 1 {
+        for (i, url) in groups.enumerate() {
+            let group = api.get_opt(&url).await.map_err(|e| e.to_string())?;
+            if group.is_some_and(|g| !home_kind(&g).is_empty() && text(&g, "/properties/provisioningState") != "Deleting") {
+                return Ok(i);
+            }
+        }
+    }
+    Ok(0)
+}
+
 /// The lab's record notes the home under this id. Dehydrate offers Remove or
 /// Keep for next time, and keeps it unless you choose Remove.
 pub const HOME_STEP: &str = "juice-home";
@@ -64,27 +244,11 @@ const RG_API: &str = "api-version=2021-04-01";
 /// Where 1.0.20 to 1.0.22 ran Juice Shop: its own environment in the lab
 /// resource group. The first Hydrate after the update moves it to the home.
 pub fn old_environment_name(lab_id: &str) -> String {
-    format!("cae-e7lab-{lab_id}-juice")
+    named(lab_id, format!("cae-me7lab-{lab_id}-juice"))
 }
 
 pub fn old_app_name(lab_id: &str) -> String {
-    format!("e7lab-{lab_id}-juice")
-}
-
-pub fn home_environment_body(region: &str) -> Value {
-    json!({
-        "location": region,
-        "tags": { "e7lab-home": "juice-shop", "managed-by": "E7 Lab Hydrator" },
-        "properties": { "workloadProfiles": [{ "name": "Consumption", "workloadProfileType": "Consumption" }] }
-    })
-}
-
-/// The managed certificate's name for a host name (names allow letters,
-/// digits and hyphens).
-pub fn certificate_name(host: &str) -> String {
-    let mut name = format!("e7lab-{}", host.replace('.', "-"));
-    name.truncate(60);
-    name.trim_end_matches('-').to_owned()
+    named(lab_id, format!("me7lab-{lab_id}-juice"))
 }
 
 /// The full host name to test, such as juice.contoso.com, when both fields are set.
@@ -126,38 +290,12 @@ fn chosen(ctx: &StepCtx<'_>) -> bool {
     ctx.lab.options.juice_shop
 }
 
-pub(super) fn home_rg_url(ctx: &StepCtx<'_>) -> String {
-    format!("{ARM}/subscriptions/{}/resourceGroups/{HOME_RG}", ctx.lab.subscription_id)
-}
-
-pub(super) fn environment_url(ctx: &StepCtx<'_>) -> String {
-    format!("{}/providers/Microsoft.App/managedEnvironments/{HOME_ENV}?{APP_API}", home_rg_url(ctx))
-}
-
-fn app_base(ctx: &StepCtx<'_>) -> String {
-    format!("{}/providers/Microsoft.App/containerApps/{APP_NAME}", home_rg_url(ctx))
-}
-
 fn old_app_url(ctx: &StepCtx<'_>) -> String {
     format!("{}/providers/Microsoft.App/containerApps/{}?{APP_API}", ctx.lab.rg_url(), old_app_name(&ctx.lab.lab_id))
 }
 
 fn old_environment_url(ctx: &StepCtx<'_>) -> String {
     format!("{}/providers/Microsoft.App/managedEnvironments/{}?{APP_API}", ctx.lab.rg_url(), old_environment_name(&ctx.lab.lab_id))
-}
-
-fn app_url(ctx: &StepCtx<'_>) -> String {
-    format!("{}?{APP_API}", app_base(ctx))
-}
-
-/// The shared Juice Shop in subscription `subscription_id`, as a lab's
-/// record names it: its tag names the lab that runs it.
-pub fn shop_url(subscription_id: &str) -> String {
-    format!("{ARM}/subscriptions/{subscription_id}/resourceGroups/{HOME_RG}/providers/Microsoft.App/containerApps/{APP_NAME}?{APP_API}")
-}
-
-pub fn shop_label() -> String {
-    format!("OWASP Juice Shop {APP_NAME}")
 }
 
 /// The other lab that still runs the shared Juice Shop app, if any: the lab
@@ -170,7 +308,7 @@ async fn live_owner(ctx: &StepCtx<'_>, app: &Value) -> Result<Option<String>, St
 /// The other lab that still uses a shared app this lab's `step` runs (see
 /// `live_owner`).
 pub(super) async fn owner_of(ctx: &StepCtx<'_>, app: &Value, step: &str) -> Result<Option<String>, String> {
-    let owner = text(app, "/tags/e7lab");
+    let owner = naming::lab_of(app).to_owned();
     if owner == ctx.lab.lab_id || !super::is_lab_id(&owner) {
         return Ok(None);
     }
@@ -184,27 +322,19 @@ pub(super) async fn owner_of(ctx: &StepCtx<'_>, app: &Value, step: &str) -> Resu
 
 /// Whether a lab still has its resource group in this subscription.
 pub(super) async fn lab_group_there(api: &dyn super::Api, subscription: &str, lab_id: &str) -> Result<bool, String> {
-    let group = api.get_opt(&format!("{ARM}/subscriptions/{subscription}/resourcegroups/rg-e7lab-{lab_id}?{RG_API}")).await?;
+    let group = api.get_opt(&format!("{ARM}/subscriptions/{subscription}/resourcegroups/{}?{RG_API}", named(lab_id, format!("rg-me7lab-{lab_id}")))).await?;
     Ok(group.is_some_and(|g| text(&g, "/properties/provisioningState") != "Deleting"))
 }
 
 /// Why this lab cannot take the shared Juice Shop app.
-fn in_use_by(owner: &str) -> String {
-    format!("Juice Shop {APP_NAME} is still used by lab {owner}, and one Juice Shop serves one lab. Dehydrate lab {owner} first, or turn Juice Shop off in this lab's options.")
-}
-
-fn certificates_url(ctx: &StepCtx<'_>) -> String {
-    format!("{}/providers/Microsoft.App/managedEnvironments/{HOME_ENV}/managedCertificates", home_rg_url(ctx))
-}
-
-fn certificate_url(ctx: &StepCtx<'_>, host: &str) -> String {
-    format!("{}/{}?{APP_API}", certificates_url(ctx), certificate_name(host))
+fn in_use_by(app: &str, owner: &str) -> String {
+    format!("Juice Shop {app} is still used by lab {owner}, and one Juice Shop serves one lab. Dehydrate lab {owner} first, or turn Juice Shop off in this lab's options.")
 }
 
 pub fn app_body(lab_id: &str, region: &str, environment_id: &str, custom_domains: &[Value]) -> Value {
     json!({
         "location": region,
-        "tags": { "e7lab": lab_id },
+        "tags": { (naming::tag(lab_id)): lab_id },
         "properties": {
             "environmentId": environment_id,
             "configuration": {
@@ -216,16 +346,6 @@ pub fn app_body(lab_id: &str, region: &str, environment_id: &str, custom_domains
                 "scale": { "minReplicas": 1, "maxReplicas": 1 }
             }
         }
-    })
-}
-
-/// The certificate belongs to the home, not to a lab: it is free, stays with
-/// the home so the custom domain keeps working, and goes when the home goes.
-pub fn certificate_body(region: &str, host: &str) -> Value {
-    json!({
-        "location": region,
-        "tags": { "e7lab-home": "juice-shop", "managed-by": "E7 Lab Hydrator" },
-        "properties": { "subjectName": host, "domainControlValidation": "CNAME" }
     })
 }
 
@@ -493,23 +613,17 @@ pub(super) async fn caa_check(host: &str, domain: &str) -> Option<DnsRecord> {
 /// app's name on the home's domain) and the ID is the same. So a Hydrate
 /// after Dehydrate reads the records as they are before Juice Shop is back.
 async fn address(ctx: &StepCtx<'_>) -> Result<(String, String), String> {
-    if let Some(app) = ctx.api.get_opt(&app_url(ctx)).await? {
+    let home = Home::of(ctx).await?;
+    if let Some(app) = ctx.api.get_opt(&home.app_url()).await? {
         let fqdn = text(&app, "/properties/configuration/ingress/fqdn");
         if !fqdn.is_empty() {
             return Ok((fqdn, text(&app, "/properties/customDomainVerificationId")));
         }
     }
-    Ok(match ctx.api.get_opt(&environment_url(ctx)).await? {
-        Some(env) if state(&env) == "Succeeded" => home_address(&env),
+    Ok(match ctx.api.get_opt(&home.environment_url()).await? {
+        Some(env) if state(&env) == "Succeeded" => home.address(&env),
         _ => (String::new(), String::new()),
     })
-}
-
-/// The address Juice Shop has in a home, and the home's verification ID.
-pub fn home_address(env: &Value) -> (String, String) {
-    let domain = text(env, "/properties/defaultDomain");
-    let fqdn = if domain.is_empty() { String::new() } else { format!("{APP_NAME}.{domain}") };
-    (fqdn, text(env, "/properties/customDomainConfiguration/customDomainVerificationId"))
 }
 
 /// The lab's records and their state now; empty when Juice Shop has no host name.
@@ -544,8 +658,8 @@ pub fn analysis(body: &Value) -> Analysis {
     Analysis { accepted: text(body, "/customDomainVerificationTest") == "Passed" && !conflict, conflict, why }
 }
 
-async fn azure_accepts(ctx: &StepCtx<'_>, host: &str) -> Result<Analysis, String> {
-    let url = format!("{}/listCustomHostNameAnalysis?customHostname={host}&{APP_API}", app_base(ctx));
+async fn azure_accepts(ctx: &StepCtx<'_>, home: &Home, host: &str) -> Result<Analysis, String> {
+    let url = format!("{}/listCustomHostNameAnalysis?customHostname={host}&{APP_API}", home.app_base());
     let body = ctx.api.call(Method::Post, &url, None).await.map_err(|e| e.to_string())?;
     Ok(analysis(&body))
 }
@@ -555,10 +669,10 @@ async fn azure_accepts(ctx: &StepCtx<'_>, host: &str) -> Result<Analysis, String
 const ACCEPT_TRIES: u32 = 20;
 
 /// Waits until Azure accepts the host name, up to about 10 minutes.
-async fn wait_accepted(ctx: &StepCtx<'_>, host: &str) -> Result<(), String> {
+async fn wait_accepted(ctx: &StepCtx<'_>, home: &Home, host: &str) -> Result<(), String> {
     let mut why = String::new();
     for attempt in 0..ACCEPT_TRIES {
-        let check = azure_accepts(ctx, host).await?;
+        let check = azure_accepts(ctx, home, host).await?;
         if check.accepted {
             return Ok(());
         }
@@ -579,8 +693,8 @@ async fn wait_accepted(ctx: &StepCtx<'_>, host: &str) -> Result<(), String> {
 }
 
 /// Whether the home keeps a certificate for `host` that Azure issued.
-async fn kept_certificate(ctx: &StepCtx<'_>, host: &str) -> Result<bool, String> {
-    Ok(ctx.api.get_opt(&certificate_url(ctx, host)).await?.is_some_and(|c| state(&c) == "Succeeded"))
+async fn kept_certificate(ctx: &StepCtx<'_>, home: &Home, host: &str) -> Result<bool, String> {
+    Ok(ctx.api.get_opt(&home.certificate_url(host)).await?.is_some_and(|c| state(&c) == "Succeeded"))
 }
 
 // ------------------------------------------------------------ helpers
@@ -666,50 +780,52 @@ async fn wait_for_version(ctx: &StepCtx<'_>, origin: &str, tries: u32, waiting: 
 /// Your Juice Shop home, made when it is not there: (the environment, made
 /// now, Juice Shop's address before). The lab's record notes it so Dehydrate
 /// can offer Remove; it keeps it unless you choose so.
-async fn home(ctx: &StepCtx<'_>) -> Result<(Value, bool, Option<String>), String> {
-    let rg_url = format!("{}?{RG_API}", home_rg_url(ctx));
+async fn open_home(ctx: &StepCtx<'_>, home: &Home) -> Result<(Value, bool, Option<String>), String> {
+    let (group, environment) = (home.group(), home.environment());
+    let rg_url = home.group_url();
     let rg = ctx.api.get_opt(&rg_url).await?;
-    let previous = rg.as_ref().map(|g| text(g, &format!("/tags/{ADDRESS_TAG}"))).filter(|a| !a.is_empty());
+    let previous = rg.as_ref().map(|g| home_tag(g, ADDRESS_TAG)).filter(|a| !a.is_empty());
     match &rg {
         Some(g) if text(g, "/properties/provisioningState") == "Deleting" => {
-            return Err(format!("Your Juice Shop home's resource group {HOME_RG} is being deleted. Choose Continue hydrating in a few minutes: the app then makes a new home."));
+            return Err(format!("Your Juice Shop home's resource group {group} is being deleted. Choose Continue hydrating in a few minutes: the app then makes a new home."));
         }
-        Some(g) if text(g, &format!("/tags/{HOME_TAG}")).is_empty() => {
-            return Err(format!("A resource group named {HOME_RG} exists, but E7 Lab Hydrator did not make it, so the app leaves it alone. Rename or delete it in the Azure portal, then choose Continue hydrating."));
+        Some(g) if home_kind(g).is_empty() => {
+            return Err(format!("A resource group named {group} exists, but Microsoft ME7 Lab Hydrator did not make it, so the app leaves it alone. Rename or delete it in the Azure portal, then choose Continue hydrating."));
         }
         Some(_) => {}
         None => {
-            let body = json!({ "location": ctx.lab.options.region, "tags": { "e7lab-home": "juice-shop", "managed-by": "E7 Lab Hydrator" } });
+            let body = json!({ "location": ctx.lab.options.region, "tags": home.tags() });
             ctx.api.call(Method::Put, &rg_url, Some(body)).await.map_err(|e| e.to_string())?;
         }
     }
-    let env_url = environment_url(ctx);
+    let env_url = home.environment_url();
     let existing = ctx.api.get_opt(&env_url).await?;
     let made = existing.is_none();
     let env = match existing {
         Some(env) if state(&env) == "Succeeded" => env,
         Some(env) if super::mcp::deleting(&env) => {
-            return Err(format!("Your Juice Shop home {HOME_ENV} is being deleted. Choose Continue hydrating in a few minutes: the app then makes a new home."));
+            return Err(format!("Your Juice Shop home {environment} is being deleted. Choose Continue hydrating in a few minutes: the app then makes a new home."));
         }
         existing => {
             if needs_put(existing.as_ref()) {
                 let region = existing.as_ref().map(|e| text(e, "/location")).filter(|l| !l.is_empty()).unwrap_or_else(|| ctx.lab.options.region.clone());
-                ctx.api.call(Method::Put, &env_url, Some(home_environment_body(&region))).await.map_err(|e| e.to_string())?;
+                ctx.api.call(Method::Put, &env_url, Some(home.environment_body(&region))).await.map_err(|e| e.to_string())?;
                 // On the record before the wait, which can be stopped.
                 if made {
-                    record_home(ctx, &env_url)?;
+                    record_home(ctx, home)?;
                 }
             }
             wait_ready(ctx, &env_url, "Your Juice Shop home", 20).await?
         }
     };
-    record_home(ctx, &env_url)?;
+    record_home(ctx, home)?;
     Ok((env, made, previous))
 }
 
-fn record_home(ctx: &StepCtx<'_>, env_url: &str) -> Result<(), String> {
-    if !ctx.recorded(env_url)? {
-        ctx.journal.record(&ctx.lab.lab_id, HOME_STEP, &Change::Created { label: home_label(), delete_url: env_url.to_owned(), purge_url: None })?;
+fn record_home(ctx: &StepCtx<'_>, home: &Home) -> Result<(), String> {
+    let env_url = home.environment_url();
+    if !ctx.recorded(&env_url)? {
+        ctx.journal.record(&ctx.lab.lab_id, HOME_STEP, &Change::Created { label: home.label(), delete_url: env_url, purge_url: None })?;
     }
     Ok(())
 }
@@ -730,32 +846,27 @@ pub fn dns_remove_hint(label: &str) -> String {
 /// with nothing in it: delete the group too, but only when the app made it
 /// (its tag) and it holds nothing but the home. True when it is gone or
 /// going.
-pub async fn remove_empty_home_group(api: &dyn crate::api::Api, subscription_id: &str) -> Result<bool, String> {
-    let group_url = format!("{ARM}/subscriptions/{subscription_id}/resourceGroups/{HOME_RG}");
-    let Some(group) = api.get_opt(&format!("{group_url}?{RG_API}")).await.map_err(|e| e.to_string())? else {
+pub async fn remove_empty_home_group(api: &dyn crate::api::Api, home: &Home) -> Result<bool, String> {
+    let Some(group) = api.get_opt(&home.group_url()).await.map_err(|e| e.to_string())? else {
         return Ok(true);
     };
-    if text(&group, &format!("/tags/{HOME_TAG}")).is_empty() {
+    if home_kind(&group).is_empty() {
         return Ok(false);
     }
     if text(&group, "/properties/provisioningState") == "Deleting" {
         return Ok(true);
     }
-    let inside = api.list(&format!("{group_url}/resources?{RG_API}")).await.map_err(|e| e.to_string())?;
+    let inside = api.list(&format!("{}/resources?{RG_API}", home.base())).await.map_err(|e| e.to_string())?;
     // Azure may still list the home for a moment after deleting it.
     let only_home = inside.iter().all(|r| {
         let id = text(r, "/id").to_ascii_lowercase();
-        id.contains(&format!("/managedenvironments/{}", HOME_ENV.to_ascii_lowercase()))
+        id.contains(&format!("/managedenvironments/{}", home.environment()))
     });
     if !only_home {
         return Ok(false);
     }
-    api.delete(&format!("{group_url}?{RG_API}")).await.map_err(|e| e.to_string())?;
+    api.delete(&home.group_url()).await.map_err(|e| e.to_string())?;
     Ok(true)
-}
-
-pub fn home_label() -> String {
-    format!("Juice Shop home {HOME_ENV} (resource group {HOME_RG})")
 }
 
 /// Takes Juice Shop out of the lab resource group, where 1.0.20 to 1.0.22
@@ -814,35 +925,37 @@ impl Step for JuiceShop {
 
     async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
         if !chosen(ctx) {
-            let url = if ctx.recorded(&old_app_url(ctx))? { old_app_url(ctx) } else { app_url(ctx) };
+            let url = if ctx.recorded(&old_app_url(ctx))? { old_app_url(ctx) } else { recorded_or_first(ctx, Home::app_url)? };
             return not_chosen(ctx, &url, "Juice Shop");
         }
-        let env = ctx.get_opt_registered(&environment_url(ctx)).await?;
+        let home = Home::of(ctx).await?;
+        let (group, environment, name) = (home.group(), home.environment(), home.app());
+        let env = ctx.get_opt_registered(&home.environment_url()).await?;
         let old = ctx.get_opt_registered(&old_app_url(ctx)).await?;
-        let app = if env.is_some() { ctx.get_opt_registered(&app_url(ctx)).await? } else { None };
+        let app = if env.is_some() { ctx.get_opt_registered(&home.app_url()).await? } else { None };
         let mut changes = Vec::new();
         match &env {
             None => changes.push(format!(
-                "Create your Juice Shop home {HOME_ENV} in resource group {HOME_RG} ({}): Dehydrate keeps it, free while empty, so Juice Shop comes back at the same address and your DNS records keep working",
+                "Create your Juice Shop home {environment} in resource group {group} ({}): Dehydrate keeps it, free while empty, so Juice Shop comes back at the same address and your DNS records keep working",
                 ctx.lab.options.region
             )),
-            Some(e) if super::mcp::deleting(e) => changes.push(format!("Wait for the Juice Shop home {HOME_ENV} to finish deleting, then make a new one (Juice Shop then gets a new address)")),
-            Some(e) if state(e) != "Succeeded" => changes.push(super::mcp::finish_or_again(&format!("Juice Shop home {HOME_ENV}"), e)),
-            Some(_) if app.is_none() => changes.push(format!("Use your Juice Shop home {HOME_ENV} from earlier: Juice Shop comes back at the same address, so your DNS records keep working")),
+            Some(e) if super::mcp::deleting(e) => changes.push(format!("Wait for the Juice Shop home {environment} to finish deleting, then make a new one (Juice Shop then gets a new address)")),
+            Some(e) if state(e) != "Succeeded" => changes.push(super::mcp::finish_or_again(&format!("Juice Shop home {environment}"), e)),
+            Some(_) if app.is_none() => changes.push(format!("Use your Juice Shop home {environment} from earlier: Juice Shop comes back at the same address, so your DNS records keep working")),
             Some(_) => {}
         }
         if old.is_some() {
             changes.push(format!("Move Juice Shop out of {} into the home: its address changes one last time, so update the CNAME once", ctx.lab.resource_group()));
         }
         match &app {
-            Some(app) if state(app) == "Succeeded" && text(app, "/tags/e7lab") != ctx.lab.lab_id => {
+            Some(app) if state(app) == "Succeeded" && naming::lab_of(app) != ctx.lab.lab_id => {
                 if let Some(owner) = live_owner(ctx, app).await? {
-                    return Ok(Inspection::Blocked { reason: in_use_by(&owner) });
+                    return Ok(Inspection::Blocked { reason: in_use_by(&name, &owner) });
                 }
-                changes.push(format!("Take over Juice Shop {APP_NAME}, left by an earlier lab, for this lab"));
+                changes.push(format!("Take over Juice Shop {name}, left by an earlier lab, for this lab"));
             }
             Some(app) if state(app) == "Succeeded" && text(app, "/properties/template/containers/0/image") != IMAGE => {
-                changes.push(format!("Update Juice Shop {APP_NAME} to version {VERSION}"));
+                changes.push(format!("Update Juice Shop {name} to version {VERSION}"));
             }
             Some(app) if state(app) == "Succeeded" && !text(app, "/properties/configuration/ingress/fqdn").is_empty() => {
                 if changes.is_empty() {
@@ -851,8 +964,8 @@ impl Step for JuiceShop {
                     });
                 }
             }
-            Some(app) => changes.push(super::mcp::finish_or_again(&format!("Juice Shop {APP_NAME}"), app)),
-            None => changes.push(format!("Run OWASP Juice Shop {VERSION} there as {APP_NAME}: public, always on, about US${MONTHLY_USD} a month while the lab runs")),
+            Some(app) => changes.push(super::mcp::finish_or_again(&format!("Juice Shop {name}"), app)),
+            None => changes.push(format!("Run OWASP Juice Shop {VERSION} there as {name}: public, always on, about US${MONTHLY_USD} a month while the lab runs")),
         }
         Ok(Inspection::Needed { changes })
     }
@@ -860,20 +973,21 @@ impl Step for JuiceShop {
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
         let id = ctx.lab.lab_id.clone();
         register_provider(ctx, "Microsoft.App").await?;
-        let (env, made, previous) = home(ctx).await?;
+        let home = Home::of(ctx).await?;
+        let (env, made, previous) = open_home(ctx, &home).await?;
         let env_id = text(&env, "/id");
         // Juice Shop runs where its home is, whatever this lab's region.
         let region = Some(text(&env, "/location")).filter(|l| !l.is_empty()).unwrap_or_else(|| ctx.lab.options.region.clone());
 
-        let url = app_url(ctx);
+        let url = home.app_url();
         let existing = ctx.api.get_opt(&url).await?;
         if let Some(app) = &existing {
             if let Some(owner) = live_owner(ctx, app).await? {
-                return Err(in_use_by(&owner));
+                return Err(in_use_by(&home.app(), &owner));
             }
         }
         let current = existing.as_ref().is_some_and(|app| {
-            state(app) == "Succeeded" && text(app, "/properties/template/containers/0/image") == IMAGE && text(app, "/tags/e7lab") == id
+            state(app) == "Succeeded" && text(app, "/properties/template/containers/0/image") == IMAGE && naming::lab_of(app) == id
         });
         let app = if current && ctx.recorded(&url)? {
             existing.expect("checked above")
@@ -881,7 +995,7 @@ impl Step for JuiceShop {
             // Recorded for this lab even when an earlier lab made it: this
             // lab's Dehydrate removes it.
             let entry = if !ctx.recorded(&url)? {
-                Some(ctx.record_first(&Change::Created { label: shop_label(), delete_url: url.clone(), purge_url: None })?)
+                Some(ctx.record_first(&Change::Created { label: home.app_label(), delete_url: url.clone(), purge_url: None })?)
             } else {
                 None
             };
@@ -918,8 +1032,8 @@ impl Step for JuiceShop {
         ctx.set_output("juiceShopUrl", &origin)?;
         wait_for_version(ctx, &origin, 18, "Waiting for Juice Shop to start…").await?;
         // Kept on the home, so a later new home can say the address changed.
-        let tags = json!({ "operation": "Merge", "properties": { "tags": { "e7lab-juice-address": fqdn } } });
-        if let Err(e) = ctx.api.call(Method::Patch, &format!("{}/providers/Microsoft.Resources/tags/default?{RG_API}", home_rg_url(ctx)), Some(tags)).await {
+        let tags = json!({ "operation": "Merge", "properties": { "tags": { (home.names.name(ADDRESS_TAG)): fqdn } } });
+        if let Err(e) = ctx.api.call(Method::Patch, &format!("{}/providers/Microsoft.Resources/tags/default?{RG_API}", home.base()), Some(tags)).await {
             ctx.note(format!("Could not note Juice Shop's address on its home ({e}); nothing else depends on it."));
         }
         // Two texts: where it runs is one of several sentences of its own.
@@ -970,7 +1084,8 @@ impl Step for JuiceDns {
             return Ok(Inspection::Done { evidence: format!("Public DNS has the records for {host}.{}", what_next(ctx, &host).await) });
         }
         // Public DNS can't be asked from here: Azure's own check decides.
-        if missing.iter().all(|r| r.status == RecordStatus::Unchecked) && ctx.api.get_opt(&app_url(ctx)).await?.is_some() && azure_accepts(ctx, &host).await?.accepted {
+        let home = Home::of(ctx).await?;
+        if missing.iter().all(|r| r.status == RecordStatus::Unchecked) && ctx.api.get_opt(&home.app_url()).await?.is_some() && azure_accepts(ctx, &home, &host).await?.accepted {
             return Ok(Inspection::Done { evidence: format!("Azure sees the records for {host}.{}", what_next(ctx, &host).await) });
         }
         Ok(Inspection::Needed {
@@ -1023,7 +1138,8 @@ impl Step for JuiceDomain {
             return Ok(Inspection::Done { evidence: "Not chosen in Lab options.".into() });
         }
         let Some(host) = host_name(&ctx.lab.options) else { return Ok(Inspection::Done { evidence: NO_HOST.into() }) };
-        let app = ctx.api.get_opt(&app_url(ctx)).await?;
+        let home = Home::of(ctx).await?;
+        let app = ctx.api.get_opt(&home.app_url()).await?;
         let others: Vec<String> = app.iter().flat_map(custom_domains).map(|d| text(&d, "/name")).filter(|n| !n.eq_ignore_ascii_case(&host)).collect();
         let bound = app.as_ref().is_some_and(|a| host_bound(a, &host));
         if bound && others.is_empty() {
@@ -1031,7 +1147,7 @@ impl Step for JuiceDomain {
         }
         let mut changes: Vec<String> = others.iter().map(|o| format!("Disconnect the earlier host name {o}")).collect();
         if !bound {
-            changes.push(if kept_certificate(ctx, &host).await? {
+            changes.push(if kept_certificate(ctx, &home, &host).await? {
                 format!("Connect {host} to Juice Shop again, with the certificate kept in your Juice Shop home (about a minute)")
             } else {
                 format!("Connect {host} to Juice Shop and get Azure's free certificate (usually 5 to 15 minutes, at most about 20; until then https://{host} does not open in a browser)")
@@ -1043,7 +1159,8 @@ impl Step for JuiceDomain {
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
         let host = host_name(&ctx.lab.options).ok_or("No host name in Lab options.")?;
         let id = ctx.lab.lab_id.clone();
-        let url = app_url(ctx);
+        let home = Home::of(ctx).await?;
+        let url = home.app_url();
         let app = ctx.api.get_opt(&url).await?.ok_or("Juice Shop is not running yet. Choose Continue hydrating.")?;
         let env_id = text(&app, "/properties/environmentId");
         // Juice Shop and its certificate live where its home is.
@@ -1057,7 +1174,7 @@ impl Step for JuiceDomain {
             ctx.api.call(Method::Put, &url, Some(app_body(&id, &region, &env_id, &domains))).await.map_err(|e| e.to_string())?;
             wait_ready(ctx, &url, "Juice Shop", 10).await?;
             for old in &earlier {
-                ctx.api.delete(&certificate_url(ctx, old)).await.map_err(|e| e.to_string())?;
+                ctx.api.delete(&home.certificate_url(old)).await.map_err(|e| e.to_string())?;
                 ctx.note(format!("Disconnected the earlier host name {old}."));
             }
         }
@@ -1067,7 +1184,7 @@ impl Step for JuiceDomain {
             // 1. The host name, without a certificate yet, once Azure sees the records.
             if domains.is_empty() {
                 ctx.note(format!("Checking that Azure sees the DNS records for {host}…"));
-                wait_accepted(ctx, &host).await?;
+                wait_accepted(ctx, &home, &host).await?;
                 ctx.note(format!("Azure sees the records. Connecting {host} to Juice Shop…"));
                 domains = vec![json!({ "name": host, "bindingType": "Disabled" })];
                 ctx.api.call(Method::Put, &url, Some(app_body(&id, &region, &env_id, &domains))).await.map_err(|e| e.to_string())?;
@@ -1077,11 +1194,11 @@ impl Step for JuiceDomain {
             // Juice Shop's home and stays there for the next Hydrate, so it is
             // not recorded on its own (Azure also refuses to delete a
             // certificate an app still uses).
-            let cert_url = certificate_url(ctx, &host);
+            let cert_url = home.certificate_url(&host);
             let existing = ctx.api.get_opt(&cert_url).await?;
             if needs_put(existing.as_ref()) {
                 ctx.note(issuing_note(&host));
-                ctx.api.call(Method::Put, &cert_url, Some(certificate_body(&region, &host))).await.map_err(|e| e.to_string())?;
+                ctx.api.call(Method::Put, &cert_url, Some(home.certificate_body(&region, &host))).await.map_err(|e| e.to_string())?;
                 issued = true;
             } else if existing.as_ref().is_some_and(|c| state(c) == "Succeeded") {
                 ctx.note(format!("Using the certificate for {host} kept in your Juice Shop home."));
@@ -1102,11 +1219,11 @@ impl Step for JuiceDomain {
             if let Err(e) = version_at(&origin).await {
                 if e.to_ascii_lowercase().contains("certificate") {
                     ctx.note(format!("The certificate for {host} is not accepted ({e}). Asking Azure for a new one…"));
-                    renew_certificate(ctx, &url, &id, &region, &env_id, &host).await?;
+                    renew_certificate(ctx, &home, &region, &env_id, &host).await?;
                 }
             }
         }
-        remove_unused_certificates(ctx, &host).await;
+        remove_unused_certificates(ctx, &home, &host).await;
         ctx.set_output("juiceShopHostUrl", &origin)?;
         wait_for_version(ctx, &origin, 30, &format!("Waiting for {origin} to answer…")).await?;
         Ok(format!("{origin} serves OWASP Juice Shop {VERSION} with Azure's free certificate. Next, in Perception > Approved targets, use the Verify button on {host}, then start the pen test."))
@@ -1115,11 +1232,12 @@ impl Step for JuiceDomain {
 
 /// Swaps a run-out certificate for a new one: the host name stays connected
 /// without a certificate while Azure issues the new one.
-async fn renew_certificate(ctx: &StepCtx<'_>, url: &str, id: &str, region: &str, env_id: &str, host: &str) -> Result<(), String> {
+async fn renew_certificate(ctx: &StepCtx<'_>, home: &Home, region: &str, env_id: &str, host: &str) -> Result<(), String> {
+    let (url, id) = (&home.app_url(), &ctx.lab.lab_id);
     let unbound = vec![json!({ "name": host, "bindingType": "Disabled" })];
     ctx.api.call(Method::Put, url, Some(app_body(id, region, env_id, &unbound))).await.map_err(|e| e.to_string())?;
     wait_ready(ctx, url, "Juice Shop", 10).await?;
-    let cert_url = certificate_url(ctx, host);
+    let cert_url = home.certificate_url(host);
     ctx.api.delete(&cert_url).await.map_err(|e| e.to_string())?;
     for _ in 0..12 {
         if ctx.api.get_opt(&cert_url).await?.is_none() {
@@ -1127,7 +1245,7 @@ async fn renew_certificate(ctx: &StepCtx<'_>, url: &str, id: &str, region: &str,
         }
         super::stop::pause(&ctx.lab.lab_id, std::time::Duration::from_secs(5)).await?;
     }
-    ctx.api.call(Method::Put, &cert_url, Some(certificate_body(region, host))).await.map_err(|e| e.to_string())?;
+    ctx.api.call(Method::Put, &cert_url, Some(home.certificate_body(region, host))).await.map_err(|e| e.to_string())?;
     let cert = wait_certificate(ctx, &cert_url, host).await?;
     let bound = vec![json!({ "name": host, "bindingType": "SniEnabled", "certificateId": text(&cert, "/id") })];
     ctx.api.call(Method::Put, url, Some(app_body(id, region, env_id, &bound))).await.map_err(|e| e.to_string())?;
@@ -1136,14 +1254,14 @@ async fn renew_certificate(ctx: &StepCtx<'_>, url: &str, id: &str, region: &str,
 }
 
 /// Removes the home's certificates for host names no longer chosen (from an
-/// earlier lab). Only the app's own (named e7lab-…); a failure is only noted.
-async fn remove_unused_certificates(ctx: &StepCtx<'_>, host: &str) {
-    let keep = certificate_name(host);
-    let Ok(certificates) = ctx.api.list(&format!("{}?{APP_API}", certificates_url(ctx))).await else { return };
+/// earlier lab). Only the app's own (named me7lab-…); a failure is only noted.
+async fn remove_unused_certificates(ctx: &StepCtx<'_>, home: &Home, host: &str) {
+    let keep = home.certificate(host);
+    let Ok(certificates) = ctx.api.list(&format!("{}?{APP_API}", home.certificates_url())).await else { return };
     for cert in certificates {
         let name = text(&cert, "/name");
-        if name.starts_with("e7lab-") && !name.eq_ignore_ascii_case(&keep) {
-            match ctx.api.delete(&format!("{}/{name}?{APP_API}", certificates_url(ctx))).await {
+        if name.starts_with(&home.names.name("me7lab-")) && !name.eq_ignore_ascii_case(&keep) {
+            match ctx.api.delete(&format!("{}/{name}?{APP_API}", home.certificates_url())).await {
                 Ok(()) => ctx.note(format!("Removed the unused certificate for {} from the Juice Shop home.", text(&cert, "/properties/subjectName"))),
                 Err(e) => ctx.note(format!("Could not remove the unused certificate {name} ({e}); it costs nothing.")),
             }
@@ -1212,7 +1330,11 @@ pub const DNS_WAITING: &str = concat!(
 /// What happens after the DNS records are there, when the host name is not
 /// connected yet (empty once it is).
 async fn what_next(ctx: &StepCtx<'_>, host: &str) -> String {
-    match ctx.api.get_opt(&app_url(ctx)).await {
+    let app = match Home::of(ctx).await {
+        Ok(home) => ctx.api.get_opt(&home.app_url()).await.map_err(|e| e.to_string()),
+        Err(e) => Err(e),
+    };
+    match app {
         Ok(Some(app)) if host_bound(&app, host) => String::new(),
         _ => format!(" The next step connects {host} and gets its free certificate (usually 5 to 15 minutes); https://{host} opens only once that step is done."),
     }
@@ -1221,6 +1343,10 @@ async fn what_next(ctx: &StepCtx<'_>, host: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn home() -> Home {
+        Home::open_to("abc123", "s").remove(0)
+    }
 
     fn options(domain: &str, host: &str, token: &str) -> LabOptions {
         LabOptions { juice_shop: true, juice_domain: domain.into(), juice_host: host.into(), juice_token: token.into(), ..crate::initial_options() }
@@ -1238,16 +1364,17 @@ mod tests {
         assert!(body.get("identity").is_none());
         assert!(body["properties"]["configuration"].get("secrets").is_none());
         assert!(body["properties"]["template"]["containers"][0].get("env").is_none());
-        assert_ne!(HOME_ENV, super::super::mcp::environment_name("abc123"), "Juice Shop has its own environment");
-        let home = home_environment_body("eastus2");
-        assert_eq!(home["tags"][HOME_TAG], "juice-shop", "the home carries its own tag");
-        assert!(home["tags"].get("e7lab").is_none(), "not a lab's tag: the leftover search and the other-labs check must not count the home");
-        assert_eq!(home["properties"]["workloadProfiles"][0]["workloadProfileType"], "Consumption", "no dedicated profile: an empty home costs nothing");
-        let cert = certificate_body("eastus2", "juice.contoso.com");
+        let home = home();
+        assert_ne!(home.environment(), super::super::mcp::environment_name("abc123"), "Juice Shop has its own environment");
+        let body = home.environment_body("eastus2");
+        assert_eq!(body["tags"]["e7lab-home"], "juice-shop", "the home carries its own tag");
+        assert!(body["tags"].get("e7lab").is_none(), "not a lab's tag: the leftover search and the other-labs check must not count the home");
+        assert_eq!(body["properties"]["workloadProfiles"][0]["workloadProfileType"], "Consumption", "no dedicated profile: an empty home costs nothing");
+        let cert = home.certificate_body("eastus2", "juice.contoso.com");
         assert_eq!(cert["properties"]["domainControlValidation"], "CNAME");
         assert!(cert["tags"].get("e7lab").is_none(), "the home's, not a lab's: kept with the home, never a lab's leftover");
-        assert_eq!(cert["tags"][HOME_TAG], "juice-shop");
-        assert_eq!(certificate_name("juice.contoso.com"), "e7lab-juice-contoso-com");
+        assert_eq!(cert["tags"]["e7lab-home"], "juice-shop");
+        assert_eq!(home.certificate("juice.contoso.com"), "e7lab-juice-contoso-com");
     }
 
     #[test]
@@ -1355,8 +1482,8 @@ mod tests {
     #[test]
     fn juice_shop_keeps_the_address_and_verification_id_of_its_home() {
         let env = json!({ "properties": { "provisioningState": "Succeeded", "defaultDomain": "happy-sky.eastus2.azurecontainerapps.io", "customDomainConfiguration": { "customDomainVerificationId": "ABC" } } });
-        assert_eq!(home_address(&env), ("e7lab-juice-shop.happy-sky.eastus2.azurecontainerapps.io".to_owned(), "ABC".to_owned()));
-        assert_eq!(home_address(&json!({})), (String::new(), String::new()));
+        assert_eq!(home().address(&env), ("e7lab-juice-shop.happy-sky.eastus2.azurecontainerapps.io".to_owned(), "ABC".to_owned()));
+        assert_eq!(home().address(&json!({})), (String::new(), String::new()));
     }
 
     #[test]

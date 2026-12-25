@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds the Mac disk image people install from: the app and an Applications
 # shortcut on a background that says to drag one onto the other.
-#   scripts/make-dmg.sh <path to E7 Lab Hydrator.app> <output .dmg>
+#   scripts/make-dmg.sh <path to Microsoft ME7 Lab Hydrator.app> <output .dmg>
 # Runs on macOS (hdiutil). Needs Python 3.11 or later for dmgbuild.
 set -euo pipefail
 
@@ -9,7 +9,7 @@ app=${1:?path to the .app}
 out=${2:?output .dmg}
 here=$(cd "$(dirname "$0")/.." && pwd)
 settings="$here/src-tauri/dmg/settings.py"
-volume="E7 Lab Hydrator"
+volume="Microsoft ME7 Lab Hydrator"
 
 [ -d "$app" ] || { echo "No app at $app" >&2; exit 1; }
 python3 -m pip install --quiet --disable-pip-version-check "dmgbuild==2.0.0"

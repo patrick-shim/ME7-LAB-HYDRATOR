@@ -1,5 +1,5 @@
 #!/bin/bash
-# Installs or updates E7 Lab Hydrator on a Mac with Apple silicon, in one
+# Installs or updates Microsoft ME7 Lab Hydrator on a Mac with Apple silicon, in one
 # Terminal line:
 #
 #   curl -fsSL https://raw.githubusercontent.com/patrick-shim/ME7-LAB-HYDRATOR/main/scripts/install-mac.sh | bash
@@ -10,47 +10,48 @@
 # mark what it downloads, so macOS shows no "cannot be verified" warning and
 # no xattr step is needed. Nothing else on the Mac is changed.
 #
-# E7LAB_VERSION=1.2.3 installs that published version instead of the newest.
-# E7LAB_NO_OPEN=1 does not open the app at the end (for tests and scripts).
-# E7LAB_ARCHIVE=<file> installs that .app.tar.gz instead of downloading one
+# ME7LAB_VERSION=1.2.3 installs that published version instead of the newest.
+# ME7LAB_NO_OPEN=1 does not open the app at the end (for tests and scripts).
+# ME7LAB_ARCHIVE=<file> installs that .app.tar.gz instead of downloading one
 # (the release build tries an unpublished build this way).
 set -euo pipefail
 
 repo="https://github.com/patrick-shim/ME7-LAB-HYDRATOR"
-name="E7 Lab Hydrator.app"
+name="Microsoft ME7 Lab Hydrator.app"
+earlier="E7 Lab Hydrator.app" # its name up to 1.0.61
 
 say() { printf '%s\n' "$*"; }
 fail() { printf 'Not installed: %s\n' "$*" >&2; exit 1; }
 
-[ "$(uname -s)" = "Darwin" ] || fail "this script is for a Mac. On Windows, download E7-Lab-Hydrator-windows-setup.exe from $repo/releases/latest"
+[ "$(uname -s)" = "Darwin" ] || fail "this script is for a Mac. On Windows, download ME7-Lab-Hydrator-windows-setup.exe from $repo/releases/latest"
 [ "$(uname -m)" = "arm64" ] || fail "this Mac has an Intel processor. The app is built for Apple silicon (M1 and later) only."
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
-version=${E7LAB_VERSION:-}
-archive=${E7LAB_ARCHIVE:-}
+version=${ME7LAB_VERSION:-}
+archive=${ME7LAB_ARCHIVE:-}
 if [ -n "$archive" ]; then
   [ -f "$archive" ] || fail "there is no file $archive."
-  version=$(basename "$archive" | sed -n 's/^E7-Lab-Hydrator-\([0-9][0-9.]*[0-9]\)-macos-apple-silicon\.app\.tar\.gz$/\1/p')
+  version=$(basename "$archive" | sed -n 's/^ME7-Lab-Hydrator-\([0-9][0-9.]*[0-9]\)-macos-apple-silicon\.app\.tar\.gz$/\1/p')
 elif [ -z "$version" ]; then
   say "Looking up the newest version..."
   curl -fsSL --retry 3 --retry-delay 2 -o "$work/latest.json" "$repo/releases/latest/download/latest.json" \
     || fail "could not reach github.com. Check the network, VPN or proxy, then run the line again."
   version=$(plutil -extract version raw -o - "$work/latest.json" 2>/dev/null) || fail "the release information could not be read."
 fi
-[ -z "$archive" ] || [ -n "$version" ] || fail "$archive is not named E7-Lab-Hydrator-<version>-macos-apple-silicon.app.tar.gz."
+[ -z "$archive" ] || [ -n "$version" ] || fail "$archive is not named ME7-Lab-Hydrator-<version>-macos-apple-silicon.app.tar.gz."
 case "$version" in
   [0-9]*.[0-9]*.[0-9]*) ;;
   *) fail "the release information names no version." ;;
 esac
-file="E7-Lab-Hydrator-$version-macos-apple-silicon.app.tar.gz"
+file="ME7-Lab-Hydrator-$version-macos-apple-silicon.app.tar.gz"
 
 if [ -n "$archive" ]; then
-  say "Installing E7 Lab Hydrator $version from $archive..."
+  say "Installing Microsoft ME7 Lab Hydrator $version from $archive..."
   cp "$archive" "$work/$file"
 else
-  say "Downloading E7 Lab Hydrator $version..."
+  say "Downloading Microsoft ME7 Lab Hydrator $version..."
   curl -fSL --retry 3 --retry-delay 2 --progress-bar -o "$work/$file" "$repo/releases/download/v$version/$file" \
     || fail "the download stopped. Check the network, then run the line again."
   curl -fsSL --retry 3 --retry-delay 2 -o "$work/SHA256SUMS" "$repo/releases/download/v$version/SHA256SUMS" \
@@ -79,25 +80,29 @@ fi
 # command-line run uses the same program, so it is told apart below.
 window_open() { [ "$(osascript -e 'application id "com.me7labs.hydrator" is running' 2>/dev/null)" = "true" ]; }
 if window_open; then
-  say "E7 Lab Hydrator is open. Quitting it (a run in progress continues from where it stopped when you open the app again)..."
+  say "Microsoft ME7 Lab Hydrator is open. Quitting it (a run in progress continues from where it stopped when you open the app again)..."
   osascript -e 'tell application id "com.me7labs.hydrator" to quit' >/dev/null 2>&1 || true
   for _ in 1 2 3 4 5 6 7 8 9 10; do window_open || break; sleep 1; done
-  window_open && fail "E7 Lab Hydrator is still open. Quit it (Command-Q), then run the line again."
+  window_open && fail "Microsoft ME7 Lab Hydrator is still open. Quit it (Command-Q), then run the line again."
 fi
-if pgrep -xq "e7-lab-hydrator"; then
-  fail "A command-line command (e7lab ...) is still running in Terminal: let it finish, or press Control-C there, then run the line again."
+if pgrep -xq "me7-lab-hydrator" || pgrep -xq "e7-lab-hydrator"; then
+  fail "A command-line command (me7lab ...) is still running in Terminal: let it finish, or press Control-C there, then run the line again."
 fi
 
 # Replace in one move, so a failed copy never leaves half an app behind.
 ditto "$work/app/$name" "$target/.$name.new"
 rm -rf "$target/$name"
 mv "$target/.$name.new" "$target/$name"
+# The copy under the earlier name goes: two copies would share one set of data.
+for old in "/Applications/$earlier" "$HOME/Applications/$earlier"; do
+  [ ! -e "$old" ] || rm -rf "$old" 2>/dev/null || left="An older copy, $old, could not be removed: drag it to the Trash (an administrator may need to confirm) so you always open the new one."
+done
 xattr -cr "$target/$name" 2>/dev/null || true
 
-say "Installed E7 Lab Hydrator $version in $target."
+say "Installed Microsoft ME7 Lab Hydrator $version in $target."
 if [ "$target" != "/Applications" ]; then
   say "Your account cannot write to /Applications, so the app is in the Applications folder in your home folder. Updates install there without a password."
-  [ -n "$left" ] && say "$left"
 fi
-say "Command line: \"$target/$name/Contents/MacOS/e7-lab-hydrator\" cli <command> (docs/cli.md shows an e7lab shortcut for Terminal)."
-[ -n "${E7LAB_NO_OPEN:-}" ] || open "$target/$name"
+[ -z "$left" ] || say "$left"
+say "Command line: \"$target/$name/Contents/MacOS/me7-lab-hydrator\" cli <command> (docs/cli.md shows an me7lab shortcut for Terminal)."
+[ -n "${ME7LAB_NO_OPEN:-}" ] || open "$target/$name"

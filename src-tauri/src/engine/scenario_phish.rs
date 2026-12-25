@@ -36,7 +36,7 @@ pub fn message(to: &str, subject: &str) -> serde_json::Value {
          confirm your bank details before Friday 17:00. Accounts that are not confirmed are paused.</p>\
          <p><a href=\"{LINK}\">Confirm my payroll details</a></p>\
          <p>Payroll Services</p>\
-         <hr><p style=\"color:#888;font-size:11px\">E7 lab test message, sent by E7 Lab Hydrator to your own mailbox for \
+         <hr><p style=\"color:#888;font-size:11px\">ME7 Lab test message, sent by Microsoft ME7 Lab Hydrator to your own mailbox for \
          the Perception triage demo. It is harmless: the link opens example.com. Report it with Report &gt; Report phishing.</p>"
     );
     json!({

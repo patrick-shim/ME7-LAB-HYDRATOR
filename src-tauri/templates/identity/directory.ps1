@@ -1,4 +1,4 @@
-# E7 Lab Hydrator: sets up the lab's domain on its domain controller: names
+# Microsoft ME7 Lab Hydrator: sets up the lab's domain on its domain controller: names
 # outside the domain resolved through Azure, an OU with the lab's users and
 # groups, and the Windows auditing Defender for Identity reads. Safe to run
 # again: what is there already is kept. Every password is random and kept
@@ -25,7 +25,7 @@ if ($forwarders -notcontains '168.63.129.16') {
 }
 'FORWARDER=168.63.129.16'
 
-$ouName = 'E7 Lab'
+$ouName = 'ME7 Lab'
 $ou = "OU=$ouName,$dn"
 if (-not (Get-ADOrganizationalUnit -LDAPFilter "(ou=$ouName)" -SearchBase $dn -SearchScope OneLevel)) {
     New-ADOrganizationalUnit -Name $ouName -Path $dn -ProtectedFromAccidentalDeletion $false
@@ -45,20 +45,20 @@ function Set-LabUser([string]$Sam, [string]$Name, [string]$Description, [secures
 
 $made = 0
 $join = ConvertTo-SecureString $JoinPassword -AsPlainText -Force
-$made += Set-LabUser 'e7lab-join' 'E7 Lab domain join' 'Joins the lab member server to the domain. Its password is new each time the lab uses it.' $join
+$made += Set-LabUser 'me7lab-join' 'ME7 Lab domain join' 'Joins the lab member server to the domain. Its password is new each time the lab uses it.' $join
 # A new password each time: the app forgets it once the member server has joined.
-Set-ADAccountPassword -Identity 'e7lab-join' -Reset -NewPassword $join
-$made += Set-LabUser 'e7lab-employee' 'E7 Lab Employee' 'The employee whose account the lab signals use, as an attacker who took it over would.' (New-LabSecret)
-$made += Set-LabUser 'e7lab-honeytoken' 'E7 Lab Honeytoken' 'A decoy account nobody uses: any sign-in with it is suspicious.' (New-LabSecret)
+Set-ADAccountPassword -Identity 'me7lab-join' -Reset -NewPassword $join
+$made += Set-LabUser 'me7lab-employee' 'ME7 Lab Employee' 'The employee whose account the lab signals use, as an attacker who took it over would.' (New-LabSecret)
+$made += Set-LabUser 'me7lab-honeytoken' 'ME7 Lab Honeytoken' 'A decoy account nobody uses: any sign-in with it is suspicious.' (New-LabSecret)
 foreach ($n in 1..10) {
-    $sam = 'e7lab-user{0:D2}' -f $n
-    $made += Set-LabUser $sam ('E7 Lab User {0:D2}' -f $n) 'A lab user.' (New-LabSecret)
+    $sam = 'me7lab-user{0:D2}' -f $n
+    $made += Set-LabUser $sam ('ME7 Lab User {0:D2}' -f $n) 'A lab user.' (New-LabSecret)
 }
-if (-not (Get-ADGroup -LDAPFilter '(sAMAccountName=E7 Lab Staff)')) {
-    New-ADGroup -Name 'E7 Lab Staff' -SamAccountName 'E7 Lab Staff' -GroupScope Global -GroupCategory Security -Path $ou -Description 'The lab users.'
+if (-not (Get-ADGroup -LDAPFilter '(sAMAccountName=ME7 Lab Staff)')) {
+    New-ADGroup -Name 'ME7 Lab Staff' -SamAccountName 'ME7 Lab Staff' -GroupScope Global -GroupCategory Security -Path $ou -Description 'The lab users.'
 }
-$staff = @('e7lab-employee') + (1..10 | ForEach-Object { 'e7lab-user{0:D2}' -f $_ })
-Add-ADGroupMember -Identity 'E7 Lab Staff' -Members $staff
+$staff = @('me7lab-employee') + (1..10 | ForEach-Object { 'me7lab-user{0:D2}' -f $_ })
+Add-ADGroupMember -Identity 'ME7 Lab Staff' -Members $staff
 "USERS=$made new"
 
 # Advanced audit policy Defender for Identity reads on domain controllers

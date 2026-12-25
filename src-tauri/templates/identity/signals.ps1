@@ -1,4 +1,4 @@
-# E7 Lab Hydrator: the identity signals. Run on the lab's member server as
+# Microsoft ME7 Lab Hydrator: the identity signals. Run on the lab's member server as
 # the lab employee's account, as an attacker who took that account over
 # would, only inside the lab's own domain, with Windows' own commands:
 # account enumeration, SAMR, LDAP and SMB session reconnaissance, a DNS zone
@@ -31,7 +31,7 @@ $connected = $false
 if ($named) {
     try {
         $credential = New-Object System.Management.Automation.PSCredential($Employee, (ConvertTo-SecureString $EmployeePassword -AsPlainText -Force))
-        [void](New-PSDrive -Name E7LabDc -PSProvider FileSystem -Root "\\$DcName\NETLOGON" -Credential $credential -ErrorAction Stop)
+        [void](New-PSDrive -Name ME7LabDc -PSProvider FileSystem -Root "\\$DcName\NETLOGON" -Credential $credential -ErrorAction Stop)
         $connected = $true
     } catch {
         "NOTE=smb-connection: $(Reason $_)"
@@ -140,4 +140,4 @@ if ($threshold -eq 1 -or $threshold -eq -1) {
 try { [void]$context.ValidateCredentials($Honeytoken, (Wrong-Password), $negotiate) } catch { }
 "DONE=honeytoken-sign-in"
 
-if ($connected) { Remove-PSDrive -Name E7LabDc -Force -ErrorAction SilentlyContinue }
+if ($connected) { Remove-PSDrive -Name ME7LabDc -Force -ErrorAction SilentlyContinue }

@@ -1,4 +1,4 @@
-# E7 Lab Hydrator: the weak spots Defender for Identity's posture assessments
+# Microsoft ME7 Lab Hydrator: the weak spots Defender for Identity's posture assessments
 # find in the lab's domain, set up wrong on purpose: an admin whose password
 # never expires, an admin nobody uses, an admin service account with a
 # service principal name, and unconstrained delegation on the member server.
@@ -9,7 +9,7 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 Import-Module ActiveDirectory
 $dn = (Get-ADDomain).DistinguishedName
-$ou = "OU=E7 Lab,$dn"
+$ou = "OU=ME7 Lab,$dn"
 $admins = (Get-ADGroup -Identity "$((Get-ADDomain).DomainSID)-512").DistinguishedName
 
 function New-LabSecret {
@@ -31,17 +31,17 @@ function Set-LabAdmin([string]$Sam, [string]$Name, [string]$Description) {
     Add-ADGroupMember -Identity $admins -Members $Sam
 }
 
-Set-LabAdmin 'e7lab-admin-noexpire' 'E7 Lab Admin (password never expires)' 'Lab weakness: a Domain Admin whose password never expires.'
-Set-ADUser -Identity 'e7lab-admin-noexpire' -PasswordNeverExpires $true
+Set-LabAdmin 'me7lab-adm-noexpire' 'ME7 Lab Admin (password never expires)' 'Lab weakness: a Domain Admin whose password never expires.'
+Set-ADUser -Identity 'me7lab-adm-noexpire' -PasswordNeverExpires $true
 'WEAKNESS=admin-password-never-expires'
 
-Set-LabAdmin 'e7lab-admin-unused' 'E7 Lab Admin (unused)' 'Lab weakness: a Domain Admin nobody signs in with.'
+Set-LabAdmin 'me7lab-admin-unused' 'ME7 Lab Admin (unused)' 'Lab weakness: a Domain Admin nobody signs in with.'
 'WEAKNESS=unused-admin'
 
 $member = Get-ADComputer -LDAPFilter "(sAMAccountName=$MemberComputer$)" -Properties DNSHostName
 $spnHost = if ($member -and $member.DNSHostName) { $member.DNSHostName } else { "$MemberComputer.$DomainName" }
-Set-LabAdmin 'e7lab-svc-sql' 'E7 Lab SQL service' 'Lab weakness: a service account in Domain Admins with a service principal name, open to Kerberoasting.'
-Set-ADUser -Identity 'e7lab-svc-sql' -PasswordNeverExpires $true -ServicePrincipalNames @{ Replace = "MSSQLSvc/$($spnHost):1433" }
+Set-LabAdmin 'me7lab-svc-sql' 'ME7 Lab SQL service' 'Lab weakness: a service account in Domain Admins with a service principal name, open to Kerberoasting.'
+Set-ADUser -Identity 'me7lab-svc-sql' -PasswordNeverExpires $true -ServicePrincipalNames @{ Replace = "MSSQLSvc/$($spnHost):1433" }
 'WEAKNESS=admin-service-account-spn'
 
 if ($member) {

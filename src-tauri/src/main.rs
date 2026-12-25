@@ -28,7 +28,7 @@ fn main() {
     if args.nth(1).as_deref() == Some("cli") {
         #[cfg(windows)]
         use_parent_console();
-        std::process::exit(e7_lab_hydrator_lib::cli::main(args.collect()));
+        std::process::exit(me7_lab_hydrator_lib::cli::main(args.collect()));
     }
-    e7_lab_hydrator_lib::run();
+    me7_lab_hydrator_lib::run();
 }

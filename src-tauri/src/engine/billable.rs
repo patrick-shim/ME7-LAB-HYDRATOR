@@ -326,12 +326,12 @@ where
         let url = identity::group_url(&lab.subscription_id, id);
         let label = identity::group_label(id);
         match api.get_opt(&url).await {
-            Ok(Some(group)) if group.pointer("/tags/e7lab").and_then(serde_json::Value::as_str) == Some(id.as_str()) => {
+            Ok(Some(group)) if super::naming::lab_of(&group) == id => {
                 journal.record(id, identity::SERVERS_STEP, &Change::Created { label, delete_url: url, purge_url: None })?;
             }
             Ok(Some(_)) => report.residuals.push(Residual {
                 label,
-                reason: format!("Left as is: it was not made by lab {id} (its e7lab tag says otherwise). Delete it in the Azure portal if it is yours to delete."),
+                reason: format!("Left as is: it was not made by lab {id} (its tags say otherwise). Delete it in the Azure portal if it is yours to delete."),
                 portal_url: None,
             }),
             Ok(None) => {}

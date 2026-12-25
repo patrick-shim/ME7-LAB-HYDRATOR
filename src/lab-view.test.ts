@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { checkNote, followSavedOptions, groupByStage, optionProblems, optionsForm, landingPage, reachablePages, summarizePlan, fillGuide, runLooksBack, runStatus, minutesText, remainingCost, runHeadline, settleInterrupted, operationOutcome, notificationTitle, monthlyUsdText, keepNewer, blockedReason, shownMessage, isLeftBehind, leftBehind, operationTarget, keepUnchanged, gapsUnread, stepsUnderWay, withDefaultOptions, withRecommendedLicense, withSavedOptions, INTERRUPTED_MESSAGE, type OptionsForm, type RunningStep, monthlyEstimate, needsDomain, optionProblems as allProblems, withoutDomainOptions } from "./lab-view";
+import { checkNote, followSavedOptions, groupByStage, optionProblems, optionsForm, landingPage, reachablePages, summarizePlan, fillGuide, fillValue, runLooksBack, runStatus, minutesText, remainingCost, runHeadline, settleInterrupted, operationOutcome, notificationTitle, monthlyUsdText, keepNewer, blockedReason, shownMessage, isLeftBehind, leftBehind, operationTarget, keepUnchanged, gapsUnread, stepsUnderWay, withDefaultOptions, withRecommendedLicense, withSavedOptions, INTERRUPTED_MESSAGE, type OptionsForm, type RunningStep, monthlyEstimate, needsDomain, optionProblems as allProblems, withoutDomainOptions } from "./lab-view";
 import type { Inspection, LabOptions, LabProfile, Operation, PlannedStep, StepState } from "./types";
 import { setLang, t, tx } from "./i18n";
 import { MENU } from "./menu";
 import { engineError, errorText } from "./ui";
+import guides from "../src-tauri/src/engine/guides.rs?raw";
 
 function step(id: string, stage: string, status: "done" | "needed" | "blocked", cost = 0): PlannedStep {
   const inspection: Inspection = status === "done" ? { status, evidence: "ok" } : status === "blocked" ? { status, reason: "no" } : { status, changes: ["x"] };
@@ -71,8 +72,13 @@ describe("lab view", () => {
 
 it("portal guides use this lab's names", () => {
   const lab = { labId: "bdc805", defaultDomain: "contoso.onmicrosoft.com" };
-  expect(fillGuide("{group} · {workspace} · E7 Lab {lab} · lab-user1@{domain}", lab))
-    .toBe("LAB-E7-bdc805 · law-e7lab-bdc805 · E7 Lab bdc805 · lab-user1@contoso.onmicrosoft.com");
+  const text = "{group} · {workspace} · {title} {lab} · {slug}-{lab}-helpdesk · lab-user1@{domain}";
+  expect(fillGuide(text, lab)).toBe("LAB-E7-bdc805 · law-e7lab-bdc805 · E7 Lab bdc805 · e7lab-bdc805-helpdesk · lab-user1@contoso.onmicrosoft.com");
+  expect(fillGuide(text, { ...lab, labId: "261226-0930" }))
+    .toBe("LAB-ME7-261226-0930 · law-me7lab-261226-0930 · ME7 Lab 261226-0930 · me7lab-261226-0930-helpdesk · lab-user1@contoso.onmicrosoft.com");
+  // Every placeholder the engine's guides use has a value here.
+  const used = new Set((guides as string).match(/\{[a-z]+\}/g));
+  expect([...used].filter(name => fillValue(name, lab) === name)).toEqual([]);
 });
 
 describe("run status", () => {

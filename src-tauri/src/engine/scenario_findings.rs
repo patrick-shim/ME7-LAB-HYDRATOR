@@ -225,7 +225,7 @@ pub async fn observe(ctx: &StepCtx<'_>, names: &Names<'_>) -> Result<Observed, S
     };
     let storage = ctx.api.get_opt(&in_rg(ctx, &format!("Microsoft.Storage/storageAccounts/{}?api-version=2023-05-01", names.storage))).await?;
     let vault = ctx.api.get_opt(&in_rg(ctx, &format!("Microsoft.KeyVault/vaults/{}?api-version=2023-07-01", names.vault))).await?;
-    let nsg = ctx.api.get_opt(&in_rg(ctx, &format!("Microsoft.Network/networkSecurityGroups/nsg-e7lab-{id}-web?api-version=2023-09-01"))).await?;
+    let nsg = ctx.api.get_opt(&in_rg(ctx, &super::naming::named(id, format!("Microsoft.Network/networkSecurityGroups/nsg-me7lab-{id}-web?api-version=2023-09-01")))).await?;
     let vm = ctx.api.get_opt(&in_rg(ctx, &format!("Microsoft.Compute/virtualMachines/{}?api-version=2024-03-01", vm_name(id)))).await?;
     if let Some(account) = &storage {
         found(Finding::StorageHttp, flag(account, "/properties/supportsHttpsTrafficOnly") == Some(false));
@@ -279,7 +279,7 @@ pub async fn observe(ctx: &StepCtx<'_>, names: &Names<'_>) -> Result<Observed, S
     missing(format!("storage account {}", names.storage), storage.is_none());
     missing(format!("key vault {}", names.vault), vault.is_none());
     missing(format!("the made-up secret {SECRET} in key vault {}", names.vault), vault.is_some() && secret.is_none());
-    missing(format!("network security group nsg-e7lab-{id}-web"), nsg.is_none());
+    missing(super::naming::named(id, format!("network security group nsg-me7lab-{id}-web")), nsg.is_none());
     missing(format!("web server {}", vm_name(id)), vm.is_none());
     Ok(seen)
 }

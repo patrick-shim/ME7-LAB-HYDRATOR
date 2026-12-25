@@ -12,7 +12,11 @@ use serde_json::{json, Value};
 use std::sync::Arc;
 use std::time::Duration;
 
-pub const TAG: &str = "e7-lab-hydrator";
+/// Marks the registration tenant setup made.
+pub const TAG: &str = "me7-lab-hydrator";
+/// The mark before 1.0.62. Setup reuses such a registration and gives it
+/// today's name and mark.
+const EARLIER_TAG: &str = "e7-lab-hydrator";
 const GRAPH_APP: &str = "00000003-0000-0000-c000-000000000000";
 const ARM_APP: &str = "797f4846-ba00-4fd7-ba43-dac1f8f63013";
 const FOUNDRY_APP: &str = "18a66f5f-dbdf-4c17-9dd7-1634712a9cbe";
@@ -70,7 +74,7 @@ where
     let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(15))
         .timeout(Duration::from_secs(120))
-        .user_agent(concat!("E7LabHydrator/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("ME7LabHydrator/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|_| "Could not start a secure connection for tenant setup.".to_string())?;
     let api = HttpApi::new(client, Arc::new(SetupToken(token)), "");
@@ -127,6 +131,16 @@ async fn owner_ids(api: &dyn Api, object_id: &str) -> Result<Vec<String>, ApiErr
     Ok(api.list(&url(&format!("applications/{object_id}/owners?$select=id"))).await?.iter().map(|o| text(o, "id")).collect())
 }
 
+/// Whether tenant setup made this app registration, by its mark.
+fn is_ours(app: &Value) -> bool {
+    array(app, "tags").iter().any(|t| matches!(t.as_str(), Some(TAG | EARLIER_TAG)))
+}
+
+/// Every app registration in the tenant with setup's mark.
+async fn ours(api: &dyn Api) -> Result<Vec<Value>, ApiError> {
+    api.list(&url(&format!("applications?$filter=tags/any(t:t eq '{TAG}') or tags/any(t:t eq '{EARLIER_TAG}')&$select={APP_SELECT}"))).await
+}
+
 /// Why an existing app registration may not be reused (empty: it may). The
 /// tag is public: anyone who can register apps can carry it. So an app is
 /// reused only when nobody but the signed-in admin owns it, it has no
@@ -136,8 +150,8 @@ async fn owner_ids(api: &dyn Api, object_id: &str) -> Result<Vec<String>, ApiErr
 /// 2026-12-18: eight such registrations in one tenant, one per setup).
 /// Same rules as Select-LabApp in the script.
 pub fn reuse_refusal(app: &Value, owners: &[String], federated: usize, me: &str) -> &'static str {
-    if !array(app, "tags").iter().any(|t| t.as_str() == Some(TAG)) {
-        return "tenant setup did not create it (it has no e7-lab-hydrator tag)";
+    if !is_ours(app) {
+        return "tenant setup did not create it (it has no me7-lab-hydrator tag)";
     }
     if !owners.is_empty() && !owners.iter().any(|o| o == me) {
         return "you are not an owner";
@@ -256,7 +270,7 @@ where
 {
     let app = first(api.get(&url(&format!("applications?$filter=appId eq '{app_id}'&$select=id,appId,displayName,tags"))).await?);
     let mut kept = String::new();
-    let app = app.filter(|a| array(a, "tags").iter().any(|t| t.as_str() == Some(TAG)));
+    let app = app.filter(is_ours);
     if let Some(app) = app.as_ref().filter(|_| keep.iter().any(|k| k.eq_ignore_ascii_case(app_id))) {
         // Setup reuses the tenant's registration, so another lab saved here
         // may sign in with it, with your consent: both stay.
@@ -320,9 +334,9 @@ where
     if me.is_empty() {
         return;
     }
-    let tagged = match api.list(&url(&format!("applications?$filter=tags/any(t:t eq '{TAG}')&$select={APP_SELECT}"))).await {
+    let tagged = match ours(api).await {
         Ok(apps) => apps,
-        Err(e) => return progress(format!("Could not look for earlier lab app registrations ({e}). Delete any named E7 Lab Hydrator under App registrations in the Entra admin center.")),
+        Err(e) => return progress(format!("Could not look for earlier lab app registrations ({e}). Delete any named Microsoft ME7 Lab Hydrator or E7 Lab Hydrator under App registrations in the Entra admin center.")),
     };
     let mut deleted = Vec::new();
     let kept_here = |a: &Value| keep.iter().any(|k| k.eq_ignore_ascii_case(&text(a, "appId")));
@@ -465,7 +479,7 @@ where
     if why.is_empty() {
         return Ok((Some(app.clone()), Some(app)));
     }
-    let tagged = array(&app, "tags").iter().any(|t| t.as_str() == Some(TAG));
+    let tagged = is_ours(&app);
     if tagged && why != "you are not an owner" {
         // The lab's own registration, changed since: a second one would
         // leave this one (and your consent to it) behind.
@@ -487,7 +501,7 @@ where
 {
     let mut passed: Vec<Candidate> = Vec::new();
     let mut refused: Vec<(String, String, &'static str)> = Vec::new();
-    for candidate in api.list(&url(&format!("applications?$filter=tags/any(t:t eq '{TAG}')&$select={APP_SELECT}"))).await? {
+    for candidate in ours(api).await? {
         if not.is_some_and(|k| text(k, "id") == text(&candidate, "id")) {
             continue;
         }
@@ -562,7 +576,7 @@ where
     services.extend(optional_services(api, pause, progress).await?);
 
     let body = json!({
-        "displayName": "E7 Lab Hydrator",
+        "displayName": "Microsoft ME7 Lab Hydrator",
         "signInAudience": "AzureADMyOrg",
         "isFallbackPublicClient": true,
         "tags": [TAG],
@@ -748,7 +762,7 @@ mod tests {
     async fn the_labs_own_app_changed_by_someone_else_stops_setup_with_what_to_undo() {
         let api = FakeApi::lenient();
         tenant(&api);
-        api.expect(Method::Get, "appId eq 'lab-app'", 200, json!({ "value": [{ "id": "obj-lab", "appId": "lab-app", "displayName": "E7 Lab Hydrator", "tags": [TAG] }] }))
+        api.expect(Method::Get, "appId eq 'lab-app'", 200, json!({ "value": [{ "id": "obj-lab", "appId": "lab-app", "displayName": "Microsoft ME7 Lab Hydrator", "tags": [TAG] }] }))
             .expect(Method::Get, "obj-lab/owners", 200, json!({ "value": [{ "id": ME }, { "id": "other" }] }));
         defaults(&api);
         let error = set_up(&api, &admin(), &["User.Read"], Some("lab-app"), Duration::ZERO, &mut |_| {}).await.unwrap_err().to_string();
@@ -766,7 +780,7 @@ mod tests {
             200,
             json!({ "value": [
                 { "id": "obj-a", "appId": "app-a", "displayName": "Someone's", "tags": [TAG], "passwordCredentials": [{ "keyId": "k" }] },
-                { "id": "obj-b", "appId": "22222222-2222-3333-4444-555555555555", "displayName": "E7 Lab Hydrator", "tags": [TAG], "publicClient": { "redirectUris": ["http://localhost"] } }
+                { "id": "obj-b", "appId": "22222222-2222-3333-4444-555555555555", "displayName": "Microsoft ME7 Lab Hydrator", "tags": [TAG], "publicClient": { "redirectUris": ["http://localhost"] } }
             ] }),
         )
         .expect(Method::Get, "obj-a/owners", 200, json!({ "value": [{ "id": ME }] }))
@@ -788,7 +802,7 @@ mod tests {
     async fn one_nobody_owns_that_another_admin_signs_in_with_stays_theirs() {
         let api = FakeApi::lenient();
         tenant(&api);
-        api.expect(Method::Get, "tags/any", 200, json!({ "value": [{ "id": "obj-c", "appId": "app-c", "displayName": "E7 Lab Hydrator", "tags": [TAG], "publicClient": { "redirectUris": ["http://localhost"] } }] }))
+        api.expect(Method::Get, "tags/any", 200, json!({ "value": [{ "id": "obj-c", "appId": "app-c", "displayName": "Microsoft ME7 Lab Hydrator", "tags": [TAG], "publicClient": { "redirectUris": ["http://localhost"] } }] }))
             .expect(Method::Get, "obj-c/owners", 200, json!({ "value": [] }))
             .expect(Method::Get, "obj-c/federatedIdentityCredentials", 200, json!({ "value": [] }))
             .expect(Method::Get, "appId eq 'app-c'", 200, json!({ "value": [{ "id": "sp-c" }] }))
@@ -812,7 +826,7 @@ mod tests {
         let api = FakeApi::lenient();
         tenant(&api);
         let lab_app = "33333333-2222-3333-4444-555555555555";
-        api.expect(Method::Get, &format!("applications?$filter=appId eq '{lab_app}'"), 200, json!({ "value": [{ "id": "obj-lab", "appId": lab_app, "displayName": "E7 Lab Hydrator", "tags": [TAG], "publicClient": { "redirectUris": ["http://localhost"] } }] }))
+        api.expect(Method::Get, &format!("applications?$filter=appId eq '{lab_app}'"), 200, json!({ "value": [{ "id": "obj-lab", "appId": lab_app, "displayName": "Microsoft ME7 Lab Hydrator", "tags": [TAG], "publicClient": { "redirectUris": ["http://localhost"] } }] }))
             .expect(Method::Get, "obj-lab/owners", 200, json!({ "value": [] }))
             .expect(Method::Patch, "applications/obj-lab", 204, Value::Null)
             .expect(Method::Get, "obj-lab/owners", 200, json!({ "value": [] }))
@@ -833,7 +847,7 @@ mod tests {
     const FOUND: &str = "55555555-2222-3333-4444-555555555555";
 
     fn tagged(object: &str, app_id: &str, created: &str) -> Value {
-        json!({ "id": object, "appId": app_id, "displayName": "E7 Lab Hydrator", "createdDateTime": created, "tags": [TAG], "publicClient": { "redirectUris": ["http://localhost"] } })
+        json!({ "id": object, "appId": app_id, "displayName": "Microsoft ME7 Lab Hydrator", "createdDateTime": created, "tags": [TAG], "publicClient": { "redirectUris": ["http://localhost"] } })
     }
 
     /// The registration this computer had saved was removed (Remove tenant
@@ -976,7 +990,7 @@ mod tests {
         assert_eq!(result.app_id, FOUND, "{steps:?}");
         assert!(api.calls_matching(Method::Patch, "applications/obj-newest").is_empty() && api.calls_matching(Method::Patch, "applications/obj-theirs").is_empty());
         // One was found, so the refusal does not say a new one is created.
-        assert!(steps.contains(&format!("Not reusing the app registration {theirs} (E7 Lab Hydrator): {OTHERS_SIGNED_IN}.")), "{steps:?}");
+        assert!(steps.contains(&format!("Not reusing the app registration {theirs} (Microsoft ME7 Lab Hydrator): {OTHERS_SIGNED_IN}.")), "{steps:?}");
         assert!(!steps.iter().any(|s| s.contains("A new one is created")), "{steps:?}");
     }
 
@@ -1013,7 +1027,7 @@ mod tests {
     #[tokio::test]
     async fn remove_deletes_only_an_app_the_admin_alone_owns() {
         let api = FakeApi::lenient();
-        api.expect(Method::Get, "appId eq 'lab-app'", 200, json!({ "value": [{ "id": "obj-lab", "appId": "lab-app", "displayName": "E7 Lab Hydrator", "tags": [TAG] }] }))
+        api.expect(Method::Get, "appId eq 'lab-app'", 200, json!({ "value": [{ "id": "obj-lab", "appId": "lab-app", "displayName": "Microsoft ME7 Lab Hydrator", "tags": [TAG] }] }))
             .expect(Method::Get, "obj-lab/owners", 200, json!({ "value": [{ "id": ME }] }))
             .expect(Method::Delete, "applications/obj-lab", 204, Value::Null);
         let result = remove(&api, &admin(), "lab-app", &[], Duration::ZERO, &mut |_| {}).await.unwrap();
@@ -1022,7 +1036,7 @@ mod tests {
 
         let shared = FakeApi::lenient();
         shared
-            .expect(Method::Get, "appId eq 'lab-app'", 200, json!({ "value": [{ "id": "obj-lab", "appId": "lab-app", "displayName": "E7 Lab Hydrator", "tags": [TAG] }] }))
+            .expect(Method::Get, "appId eq 'lab-app'", 200, json!({ "value": [{ "id": "obj-lab", "appId": "lab-app", "displayName": "Microsoft ME7 Lab Hydrator", "tags": [TAG] }] }))
             .expect(Method::Get, "obj-lab/owners", 200, json!({ "value": [{ "id": ME }, { "id": "other" }] }))
             .expect(Method::Get, "servicePrincipals", 200, json!({ "value": [{ "id": "lab-sp" }] }))
             .expect(Method::Get, "oauth2PermissionGrants", 200, json!({ "value": [{ "id": "grant-1" }] }))
@@ -1034,7 +1048,7 @@ mod tests {
         // Another lab saved on this computer signs in with the same
         // registration (setup reuses it), with your consent: all of it stays.
         let here = FakeApi::lenient();
-        here.expect(Method::Get, "appId eq 'lab-app'", 200, json!({ "value": [{ "id": "obj-lab", "appId": "lab-app", "displayName": "E7 Lab Hydrator", "tags": [TAG] }] }))
+        here.expect(Method::Get, "appId eq 'lab-app'", 200, json!({ "value": [{ "id": "obj-lab", "appId": "lab-app", "displayName": "Microsoft ME7 Lab Hydrator", "tags": [TAG] }] }))
             .expect(Method::Get, "tags/any", 200, json!({ "value": [] }));
         let result = remove(&here, &admin(), "lab-app", &["LAB-APP".into()], Duration::ZERO, &mut |_| {}).await.unwrap();
         assert!(result.kept.contains("another lab on this computer uses it"), "{}", result.kept);
@@ -1045,7 +1059,7 @@ mod tests {
     async fn remove_also_deletes_earlier_registrations_setup_could_have_reused() {
         let api = FakeApi::lenient();
         let app = |id: &str, extra: Value| {
-            let mut app = json!({ "id": format!("obj-{id}"), "appId": id, "displayName": "E7 Lab Hydrator", "tags": [TAG], "publicClient": { "redirectUris": ["http://localhost"] } });
+            let mut app = json!({ "id": format!("obj-{id}"), "appId": id, "displayName": "Microsoft ME7 Lab Hydrator", "tags": [TAG], "publicClient": { "redirectUris": ["http://localhost"] } });
             app.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
             app
         };
@@ -1087,7 +1101,7 @@ mod tests {
     fn the_app_and_the_script_give_the_same_reasons() {
         let script = crate::bootstrap::SCRIPT;
         for reason in [
-            "tenant setup did not create it (it has no e7-lab-hydrator tag)",
+            "tenant setup did not create it (it has no me7-lab-hydrator tag)",
             "you are not an owner",
             "other accounts also own it",
             "it has secrets or certificates",
@@ -1112,5 +1126,6 @@ mod tests {
         assert_eq!(reuse_refusal(&app, &[ME.into()], 0, ME), "it has other redirect addresses");
         assert_eq!(reuse_refusal(&json!({ "tags": [TAG] }), &[ME.into()], 1, ME), "it has federated credentials");
         assert_eq!(reuse_refusal(&json!({ "tags": [TAG] }), &[ME.into()], 0, ME), "");
+        assert_eq!(reuse_refusal(&json!({ "tags": [EARLIER_TAG] }), &[ME.into()], 0, ME), "", "made before 1.0.62");
     }
 }

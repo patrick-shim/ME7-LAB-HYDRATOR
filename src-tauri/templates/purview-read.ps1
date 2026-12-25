@@ -26,7 +26,7 @@ function Get-UsableExo {
 
 # An install is tried at most once a day: a blocked feed or a slow network
 # then costs one slow read, not every read (the read has four minutes in all).
-$stateDir = if ($env:E7LAB_STATE_DIR) { $env:E7LAB_STATE_DIR } else { Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'E7LabHydrator' }
+$stateDir = if ($env:ME7LAB_STATE_DIR) { $env:ME7LAB_STATE_DIR } else { Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'ME7LabHydrator' }
 $marker = Join-Path $stateDir 'exo-install-tried.txt'
 $triedToday = (Test-Path -LiteralPath $marker) -and (((Get-Date) - (Get-Item -LiteralPath $marker).LastWriteTime).TotalHours -lt 24)
 
@@ -136,18 +136,18 @@ function Read-Direct {
     $out.via = 'direct'
     foreach ($key in 'audit', 'auditError', 'policies', 'complianceError', 'featureError') { $out.Remove($key) }
     try {
-        $tenant = Get-TokenTenant $env:E7LAB_EXCHANGE_TOKEN
-        $exchange = Resolve-AdminApi 'outlook.office365.com' $env:E7LAB_EXCHANGE_TOKEN $tenant
-        $config = Invoke-AdminCmdlet $exchange $env:E7LAB_EXCHANGE_TOKEN 'Get-AdminAuditLogConfig' | Select-Object -First 1
+        $tenant = Get-TokenTenant $env:ME7LAB_EXCHANGE_TOKEN
+        $exchange = Resolve-AdminApi 'outlook.office365.com' $env:ME7LAB_EXCHANGE_TOKEN $tenant
+        $config = Invoke-AdminCmdlet $exchange $env:ME7LAB_EXCHANGE_TOKEN 'Get-AdminAuditLogConfig' | Select-Object -First 1
         if ($null -eq $config -or $null -eq $config.UnifiedAuditLogIngestionEnabled) { throw 'Get-AdminAuditLogConfig gave no audit setting.' }
         $out.audit = [bool]$config.UnifiedAuditLogIngestionEnabled
     } catch { $out.auditError = [string]$_.Exception.Message }
     try {
-        $tenant = Get-TokenTenant $env:E7LAB_COMPLIANCE_TOKEN
-        $compliance = Resolve-AdminApi 'ps.compliance.protection.outlook.com' $env:E7LAB_COMPLIANCE_TOKEN $tenant
-        $out.policies = @(Invoke-AdminCmdlet $compliance $env:E7LAB_COMPLIANCE_TOKEN 'Get-DlpCompliancePolicy' | ForEach-Object { [ordered]@{ name = [string]$_.Name; mode = [string]$_.Mode; enabled = [bool]$_.Enabled } })
+        $tenant = Get-TokenTenant $env:ME7LAB_COMPLIANCE_TOKEN
+        $compliance = Resolve-AdminApi 'ps.compliance.protection.outlook.com' $env:ME7LAB_COMPLIANCE_TOKEN $tenant
+        $out.policies = @(Invoke-AdminCmdlet $compliance $env:ME7LAB_COMPLIANCE_TOKEN 'Get-DlpCompliancePolicy' | ForEach-Object { [ordered]@{ name = [string]$_.Name; mode = [string]$_.Mode; enabled = [bool]$_.Enabled } })
         try {
-            $out.policies += @(Invoke-AdminCmdlet $compliance $env:E7LAB_COMPLIANCE_TOKEN 'Get-FeatureConfiguration' @{ FeatureScenario = 'KnowYourData' } | ForEach-Object { [ordered]@{ name = [string]$_.Name; mode = [string]$_.Mode; enabled = ([string]$_.Mode -ne 'Disable') } })
+            $out.policies += @(Invoke-AdminCmdlet $compliance $env:ME7LAB_COMPLIANCE_TOKEN 'Get-FeatureConfiguration' @{ FeatureScenario = 'KnowYourData' } | ForEach-Object { [ordered]@{ name = [string]$_.Name; mode = [string]$_.Mode; enabled = ([string]$_.Mode -ne 'Disable') } })
         } catch { $out.featureError = [string]$_.Exception.Message }
     } catch { $out.complianceError = [string]$_.Exception.Message }
 }
@@ -166,12 +166,12 @@ foreach ($exo in Get-UsableExo) {
 if ($useModule) {
     $out.via = 'module'
     try {
-        Connect-ExchangeOnline -AccessToken $env:E7LAB_EXCHANGE_TOKEN -Organization $Organization -ShowBanner:$false -CommandName Get-AdminAuditLogConfig -WarningAction SilentlyContinue | Out-Null
+        Connect-ExchangeOnline -AccessToken $env:ME7LAB_EXCHANGE_TOKEN -Organization $Organization -ShowBanner:$false -CommandName Get-AdminAuditLogConfig -WarningAction SilentlyContinue | Out-Null
         $out.audit = [bool](Get-AdminAuditLogConfig).UnifiedAuditLogIngestionEnabled
     } catch { $out.auditError = [string]$_.Exception.Message }
     try { Disconnect-ExchangeOnline -Confirm:$false -WarningAction SilentlyContinue | Out-Null } catch {}
     try {
-        Connect-IPPSSession -AccessToken $env:E7LAB_COMPLIANCE_TOKEN -Organization $Organization -ShowBanner:$false -CommandName Get-DlpCompliancePolicy, Get-FeatureConfiguration -WarningAction SilentlyContinue | Out-Null
+        Connect-IPPSSession -AccessToken $env:ME7LAB_COMPLIANCE_TOKEN -Organization $Organization -ShowBanner:$false -CommandName Get-DlpCompliancePolicy, Get-FeatureConfiguration -WarningAction SilentlyContinue | Out-Null
         $out.policies = @(Get-DlpCompliancePolicy | ForEach-Object { [ordered]@{ name = [string]$_.Name; mode = [string]$_.Mode; enabled = [bool]$_.Enabled } })
         try {
             $out.policies += @(Get-FeatureConfiguration -FeatureScenario KnowYourData | ForEach-Object { [ordered]@{ name = [string]$_.Name; mode = [string]$_.Mode; enabled = ([string]$_.Mode -ne 'Disable') } })
@@ -187,4 +187,4 @@ if ($useModule) {
 } else {
     Read-Direct
 }
-Write-Output ('E7LAB-RESULT:' + ($out | ConvertTo-Json -Compress -Depth 4))
+Write-Output ('ME7LAB-RESULT:' + ($out | ConvertTo-Json -Compress -Depth 4))

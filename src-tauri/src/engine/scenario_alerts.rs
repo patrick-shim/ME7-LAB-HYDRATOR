@@ -35,6 +35,10 @@ pub struct KindAlerts {
     pub count: u64,
     /// The newest one's time, as Defender gives it (UTC).
     pub last: Option<String>,
+    /// With none since the set: alerts an earlier set raised, which are there
+    /// to work on. `last` is then the newest of those.
+    #[serde(default)]
+    pub earlier: u64,
 }
 
 /// The query: the set's alerts since it was sent, counted by kind. The
@@ -43,7 +47,8 @@ pub struct KindAlerts {
 /// for the endpoint. Defender adds a test repeated on the same VM to the
 /// alert the first one raised instead of raising another (seen 2026-12-19),
 /// so an endpoint alert counts by its evidence on the VM since the set, not
-/// by when the alert was made.
+/// by when the alert was made. It may not even add new evidence (seen
+/// 2026-12-25: the alert still held only the first test's processes), so the alerts an earlier test raised are counted apart.
 pub fn query(since_utc: &str, vm_prefix: &str) -> String {
     format!(
         "let Since = datetime({since_utc});
@@ -56,10 +61,10 @@ union
     | where Title has \"test alert\" or Title has \"sample alert\" or ServiceSource == \"Microsoft Defender for Cloud\" or Title == \"{phish}\"
     | project AlertId, At = Timestamp, Kind = case(Title == \"{phish}\", \"phish\", ServiceSource == \"Microsoft Defender for Cloud\" or Title has \"sample alert\", \"cloud\", \"endpoint\")),
     (AlertEvidence
-    | where Timestamp > Since and DeviceName startswith \"{vm_prefix}\" and AlertId in (Endpoint)
+    | where Timestamp > ago(30d) and DeviceName startswith \"{vm_prefix}\" and AlertId in (Endpoint)
     | project AlertId, At = Timestamp, Kind = \"endpoint\")
 | summarize At = max(At) by AlertId, Kind
-| summarize Alerts = count(), Last = max(At) by Kind",
+| summarize Alerts = countif(At > Since), Earlier = countif(At <= Since), Last = max(At) by Kind",
         phish = scenario_phish::ALERT
     )
 }
@@ -100,9 +105,9 @@ pub fn by_kind(result: &Value, sent: &[String]) -> Vec<KindAlerts> {
         .filter(|kind| sent.iter().any(|s| s == *kind))
         .map(|kind| {
             let row = rows.iter().find(|r| r.get("Kind").and_then(Value::as_str) == Some(kind));
-            let count = row.and_then(|r| r.get("Alerts")).and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok()))).unwrap_or(0);
+            let number = |column: &str| row.and_then(|r| r.get(column)).and_then(|v| v.as_u64().or_else(|| v.as_str().and_then(|s| s.parse().ok()))).unwrap_or(0);
             let last = row.and_then(|r| r.get("Last")).and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
-            KindAlerts { kind: (*kind).to_owned(), count, last }
+            KindAlerts { kind: (*kind).to_owned(), count: number("Alerts"), last, earlier: number("Earlier") }
         })
         .collect()
 }
@@ -118,6 +123,7 @@ pub fn lines(alerts: &SignalAlerts) -> Vec<String> {
         };
         out.push(match (&kind.last, kind.count) {
             (Some(last), count) if count > 0 => format!("ALERTS {} {count} | {what}, newest {last}", kind.kind),
+            (Some(last), _) if kind.earlier > 0 => format!("ALERTS {} 0 | {what}: none since this set, {} from an earlier one, newest {last}. Defender often raises no second alert for the same test on the same VM: use that one", kind.kind, kind.earlier),
             _ => format!("ALERTS {} 0 | {what}: none yet", kind.kind),
         });
     }
@@ -125,7 +131,7 @@ pub fn lines(alerts: &SignalAlerts) -> Vec<String> {
     let waits: Vec<&str> = alerts
         .kinds
         .iter()
-        .filter(|k| k.count == 0)
+        .filter(|k| k.count == 0 && k.earlier == 0)
         .map(|k| match k.kind.as_str() {
             "endpoint" => "the endpoint test's alert comes in about 10 minutes",
             "cloud" => "Defender for Cloud's sample alerts come within minutes",
@@ -148,11 +154,11 @@ mod tests {
         assert!(q.starts_with("let Since = datetime(2026-12-18T16:05:00Z);") && q.contains("| where Timestamp > Since\n"), "{q}");
         // The detection test's alert has no fixed title: any Defender for Endpoint alert on the lab VM counts,
         // by its evidence since the set (a repeated test is added to the first test's alert).
-        assert!(q.contains("where Timestamp > Since and DeviceName startswith \"e7lab-abc123\" and AlertId in (Endpoint)"), "{q}");
+        assert!(q.contains("where Timestamp > ago(30d) and DeviceName startswith \"e7lab-abc123\" and AlertId in (Endpoint)"), "{q}");
         assert!(q.contains("ServiceSource == \"Microsoft Defender for Endpoint\""), "{q}");
         assert!(q.contains("summarize At = max(At) by AlertId, Kind"), "an alert counts once");
         assert!(q.contains("Title == \"Email reported by user as malware or phish\""), "{q}");
-        assert!(q.ends_with("summarize Alerts = count(), Last = max(At) by Kind"), "{q}");
+        assert!(q.ends_with("summarize Alerts = countif(At > Since), Earlier = countif(At <= Since), Last = max(At) by Kind"), "{q}");
     }
 
     #[test]
@@ -177,6 +183,11 @@ mod tests {
         assert_eq!(lines[1], "ALERTS endpoint 0 | the endpoint detection test: none yet");
         assert_eq!(lines[2], "ALERTS cloud 104 | Defender for Cloud's sample alerts, newest 2026-12-18T16:15:59Z");
         assert!(lines[4].starts_with("NOTE "));
+        // The test was repeated: the first one's alert is the one to use, not something to wait for.
+        let repeated = by_kind(&json!({ "results": [{ "Kind": "endpoint", "Alerts": 0, "Earlier": 1, "Last": "2026-12-25T07:44:59Z" }] }), &["endpoint".into()]);
+        assert_eq!((repeated[0].count, repeated[0].earlier), (0, 1));
+        let said = super::lines(&SignalAlerts { signals_at: "2026-12-25 18:41".into(), kinds: repeated });
+        assert!(said.len() == 2 && said[1].contains("1 from an earlier one, newest 2026-12-25T07:44:59Z"), "{said:?}");
         // A kind the set did not send is not asked about.
         assert_eq!(by_kind(&result, &["phish".into()]).len(), 1);
     }

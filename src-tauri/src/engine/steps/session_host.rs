@@ -5,6 +5,7 @@
 use super::personas::random_password;
 use super::{enc, s};
 use crate::api::{ApiError, Method, ARM, GRAPH};
+use crate::engine::naming::named;
 use crate::engine::{Inspection, Reversibility, Step, StepCtx, StepInfo, StepMode};
 use async_trait::async_trait;
 use base64::Engine as _;
@@ -22,7 +23,7 @@ fn describe_resource(name: &str) -> String {
         n if n.starts_with("hp-") => "creating the host pool".into(),
         n if n.starts_with("ws-") => "creating the AVD workspace".into(),
         n if n.starts_with("shutdown-") => "setting the daily shutdown".into(),
-        n if n.starts_with("e7lab-") => format!("creating the VM {n}"),
+        n if ["me7-", "e7-", "e7lab-"].iter().any(|start| n.starts_with(start)) => format!("creating the VM {n}"),
         n => format!("creating {n}"),
     }
 }
@@ -30,6 +31,11 @@ fn describe_resource(name: &str) -> String {
 pub const AVD_TEMPLATE: &str = include_str!("../../../templates/avd-session-host.json");
 
 const AVD_AGENT_SCRIPT: &str = include_str!("../../../templates/install-avd-agent.ps1");
+
+/// The Azure Virtual Desktop host pool of a lab.
+pub fn host_pool_name(lab_id: &str) -> String {
+    named(lab_id, format!("hp-me7lab-{lab_id}"))
+}
 
 pub struct SessionHost;
 
@@ -123,11 +129,11 @@ pub fn usable_size(name: &str, skus: &[Value], usages: &[Value]) -> Option<VmSiz
 
 impl SessionHost {
     fn deployment_url(ctx: &StepCtx<'_>) -> String {
-        format!("{}/providers/Microsoft.Resources/deployments/e7lab-session-host?api-version=2021-04-01", ctx.lab.rg_url())
+        format!("{}/providers/Microsoft.Resources/deployments/{}?api-version=2021-04-01", ctx.lab.rg_url(), named(&ctx.lab.lab_id, "me7lab-session-host"))
     }
 
     fn host_pool_url(ctx: &StepCtx<'_>) -> String {
-        format!("{}/providers/Microsoft.DesktopVirtualization/hostPools/hp-e7lab-{}", ctx.lab.rg_url(), ctx.lab.lab_id)
+        format!("{}/providers/Microsoft.DesktopVirtualization/hostPools/{}", ctx.lab.rg_url(), host_pool_name(&ctx.lab.lab_id))
     }
 
     /// What Azure is working on in the deployment right now, in plain words.
@@ -165,7 +171,7 @@ impl SessionHost {
             }
             Self::delete_vm(ctx, &current).await?;
         }
-        let base: String = ctx.lab.vm_name().chars().take(12).collect();
+        let base = crate::engine::vm_name_base(&ctx.lab.lab_id);
         let mut candidates = vec![current.clone(), base.clone()];
         candidates.extend((2..=9).map(|n| format!("{base}-{n}")));
         candidates.dedup();
@@ -240,8 +246,8 @@ impl SessionHost {
             }
         }
         for url in [
-            format!("{avd}/workspaces/ws-e7lab-{}?api-version=2024-04-03", ctx.lab.lab_id),
-            format!("{avd}/applicationGroups/dag-e7lab-{}?api-version=2024-04-03", ctx.lab.lab_id),
+            format!("{avd}/workspaces/{}?api-version=2024-04-03", named(&ctx.lab.lab_id, format!("ws-me7lab-{}", ctx.lab.lab_id))),
+            format!("{avd}/applicationGroups/{}?api-version=2024-04-03", named(&ctx.lab.lab_id, format!("dag-me7lab-{}", ctx.lab.lab_id))),
             format!("{pool}?force=true&api-version=2024-04-03"),
         ] {
             ctx.api.delete(&url).await?;
@@ -453,7 +459,7 @@ impl SessionHost {
             "registrationExpiry": { "value": expiry },
             "shutdownTime": { "value": ctx.lab.options.shutdown_time },
             "timeZone": { "value": ctx.lab.options.time_zone },
-            "agentScript": { "value": base64::engine::general_purpose::STANDARD.encode(AVD_AGENT_SCRIPT) },
+            "agentScript": { "value": base64::engine::general_purpose::STANDARD.encode(named(&ctx.lab.lab_id, AVD_AGENT_SCRIPT)) },
             "imageSku": { "value": ctx.lab.options.image_sku() },
             "maxSessionLimit": { "value": ctx.lab.options.max_sessions() }
         })
@@ -540,7 +546,7 @@ impl SessionHost {
 
     /// Sends the deployment. What Azure said when it has no room for the size.
     async fn send_deployment(ctx: &StepCtx<'_>, size: &VmSize, tried: &Tried) -> Result<Option<String>, String> {
-        let template: Value = serde_json::from_str(AVD_TEMPLATE).map_err(|e| format!("Bad embedded template: {e}"))?;
+        let template: Value = serde_json::from_str(&named(&ctx.lab.lab_id, AVD_TEMPLATE)).map_err(|e| format!("Bad embedded template: {e}"))?;
         if let Some(last) = tried.sizes.last() {
             ctx.note(format!("Azure has no room for {last} in {} right now: building the VM as {} instead.", ctx.lab.options.region, size.name));
         }
@@ -588,7 +594,7 @@ impl SessionHost {
                         return Err("The VM could not join Entra: Entra still holds a device with its name from an earlier build. Choose Continue hydrating: the app replaces the VM under a new name.".into());
                     }
                     let Some((code, message)) = deployment.pointer("/properties/error").and_then(deployment_error) else {
-                        return Err("VM deployment failed and Azure gave no reason. Open the lab resource group > Deployments > e7lab-session-host in the Azure portal to read it, then choose Continue hydrating.".into());
+                        return Err(format!("VM deployment failed and Azure gave no reason. Open the lab resource group > Deployments > {} in the Azure portal to read it, then choose Continue hydrating.", named(&ctx.lab.lab_id, "me7lab-session-host")));
                     };
                     // Two texts joined: what Azure said, closed as a sentence, and the next step.
                     let failed = format!("VM deployment failed ({code}): {}", crate::engine::closed(&message));

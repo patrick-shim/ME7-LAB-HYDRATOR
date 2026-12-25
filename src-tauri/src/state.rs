@@ -108,7 +108,7 @@ impl AppState {
                 // safe to send again, instead of using the whole minute.
                 .connect_timeout(Duration::from_secs(15))
                 .redirect(reqwest::redirect::Policy::none())
-                .user_agent(concat!("E7LabHydrator/", env!("CARGO_PKG_VERSION")))
+                .user_agent(concat!("ME7LabHydrator/", env!("CARGO_PKG_VERSION")))
                 .build()
                 .map_err(|e| format!("The secure HTTP client could not start: {e}"))?,
             profiles: ProfileStore::new(&dir),

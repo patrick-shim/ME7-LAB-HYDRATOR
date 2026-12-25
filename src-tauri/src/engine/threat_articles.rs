@@ -74,7 +74,7 @@ pub struct Look {
 /// The newest article Microsoft published.
 pub async fn newest_article() -> Result<Article, String> {
     let read = async {
-        let client = reqwest::Client::builder().https_only(true).timeout(Duration::from_secs(30)).user_agent(concat!("E7LabHydrator/", env!("CARGO_PKG_VERSION"))).build()?;
+        let client = reqwest::Client::builder().https_only(true).timeout(Duration::from_secs(30)).user_agent(concat!("ME7LabHydrator/", env!("CARGO_PKG_VERSION"))).build()?;
         client.get(FEED).send().await?.error_for_status()?.text().await
     };
     let feed = read.await.map_err(|e| format!("The Microsoft Security Blog could not be read: {}.", e.without_url()))?;

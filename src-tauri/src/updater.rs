@@ -83,7 +83,7 @@ pub struct JustUpdated {
     pub notes: String,
 }
 
-/// Stored next to the labs: `%LOCALAPPDATA%\E7LabHydrator\updates.json`.
+/// Stored next to the labs: `%LOCALAPPDATA%\ME7LabHydrator\updates.json`.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 struct Stored {
@@ -285,7 +285,7 @@ fn mac_bundle() -> Option<PathBuf> {
 
 /// Said when the Mac app runs from the disk image, or from the read-only
 /// copy macOS makes of an app opened where it was downloaded.
-pub const FROM_IMAGE: &str = "E7 Lab Hydrator is running from the disk image or a temporary copy, not from your Applications folder. It cannot update itself there, and it disappears when the disk image closes. Quit it (Command-Q), drag E7 Lab Hydrator onto Applications, run the Terminal line from the install guide, then open it from Applications.";
+pub const FROM_IMAGE: &str = "Microsoft ME7 Lab Hydrator is running from the disk image or a temporary copy, not from your Applications folder. It cannot update itself there, and it disappears when the disk image closes. Quit it (Command-Q), drag Microsoft ME7 Lab Hydrator onto Applications, run the Terminal line from the install guide, then open it from Applications.";
 
 pub(crate) fn location_problem_of(bundle: &str) -> Option<&'static str> {
     (bundle.starts_with("/Volumes/") || bundle.contains("/AppTranslocation/")).then_some(FROM_IMAGE)
@@ -311,7 +311,7 @@ pub fn mac_update_needs_admin() -> bool {
 }
 
 pub(crate) fn needs_admin_message(version: &str) -> String {
-    format!("Version {version} is ready, but replacing the app in Applications needs an administrator on this Mac. Choose Check for updates and an administrator types their name and password, or move E7 Lab Hydrator once to the Applications folder in your home folder (Finder > Go > Home; make a folder named Applications if there is none): from then on updates install without a password.")
+    format!("Version {version} is ready, but replacing the app in Applications needs an administrator on this Mac. Choose Check for updates and an administrator types their name and password, or move Microsoft ME7 Lab Hydrator once to the Applications folder in your home folder (Finder > Go > Home; make a folder named Applications if there is none): from then on updates install without a password.")
 }
 
 /// The updater for this app: endpoints and key from tauri.conf.json, plus
@@ -735,7 +735,7 @@ pub async fn install_headless(client: &reqwest::Client, latest: &Latest) -> Resu
     let bytes = client.get(&platform.url).send().await.and_then(|r| r.error_for_status()).map_err(|e| format!("Download failed: {e}"))?.bytes().await.map_err(|e| format!("Download failed: {e}"))?;
     verify(&bytes, &platform.signature, &pubkey)?;
     signed_for(&platform.signature, &latest.version)?;
-    let path = std::env::temp_dir().join(format!("E7-Lab-Hydrator-{}-setup.exe", latest.version));
+    let path = std::env::temp_dir().join(format!("ME7-Lab-Hydrator-{}-setup.exe", latest.version));
     std::fs::write(&path, &bytes).map_err(|e| format!("Could not save the installer: {e}"))?;
     keep_pending(Some(JustUpdated { from: env!("CARGO_PKG_VERSION").into(), to: latest.version.clone(), notes: latest.notes.clone() }));
     // /P passive (progress only), /UPDATE keeps settings; no /R: the user starts the app.
@@ -753,16 +753,16 @@ mod tests {
 
     #[test]
     fn a_mac_app_run_from_the_disk_image_says_how_to_install_it() {
-        assert_eq!(location_problem_of("/Volumes/E7 Lab Hydrator/E7 Lab Hydrator.app"), Some(FROM_IMAGE));
-        assert_eq!(location_problem_of("/private/var/folders/x/T/AppTranslocation/ABC/d/E7 Lab Hydrator.app"), Some(FROM_IMAGE));
-        assert_eq!(location_problem_of("/Applications/E7 Lab Hydrator.app"), None);
-        assert_eq!(location_problem_of("/Users/a/Applications/E7 Lab Hydrator.app"), None);
+        assert_eq!(location_problem_of("/Volumes/Microsoft ME7 Lab Hydrator/Microsoft ME7 Lab Hydrator.app"), Some(FROM_IMAGE));
+        assert_eq!(location_problem_of("/private/var/folders/x/T/AppTranslocation/ABC/d/Microsoft ME7 Lab Hydrator.app"), Some(FROM_IMAGE));
+        assert_eq!(location_problem_of("/Applications/Microsoft ME7 Lab Hydrator.app"), None);
+        assert_eq!(location_problem_of("/Users/a/Applications/Microsoft ME7 Lab Hydrator.app"), None);
         assert!(needs_admin_message("1.2.3").contains("Applications folder in your home folder"));
     }
 
     #[test]
     fn only_this_repositorys_release_for_the_announced_version_is_accepted() {
-        let good = format!("{REPO}/releases/download/v0.3.34/E7-Lab-Hydrator-0.3.34-windows-x64-setup.exe");
+        let good = format!("{REPO}/releases/download/v0.3.34/ME7-Lab-Hydrator-0.3.34-windows-x64-setup.exe");
         assert!(url_matches(&good, "0.3.34"));
         assert!(url_matches(&good, "v0.3.34"));
         assert!(!url_matches(&good, "0.3.35"), "an old build offered as a newer version");

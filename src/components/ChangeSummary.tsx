@@ -2,6 +2,7 @@ import { useMemo, useState, type CSSProperties } from "react";
 import { BrandIcon, type BrandName } from "../brand/icons";
 import { changeFollowUp, changeHeadline, optionFacts, summarizeChanges, type ChangeLine, type PlaceSummary } from "../change-summary";
 import { T, mark, t, useLang } from "../i18n";
+import { named } from "../naming";
 import { minutesText, monthlyUsdText } from "../lab-view";
 import { Icon } from "../ui";
 import type { LabProfile, PlannedStep, StepEffect, StepState } from "../types";
@@ -66,7 +67,7 @@ export function ChangeSummary({ plan, states, lab, cost, minutes, readAt, now, o
       <Place title={t("Microsoft 365 tenant")} brand="entra-product-family" who={tenant} data={summary.tenant} open={open} onJump={onJump}
         after={summary.tenantWide > 0 ? t("Each tenant setting the run changes is listed under Dehydrate, which asks whether to undo it or keep it.") : t("The run changes no setting of the whole tenant.")} />
       <Place title={t("Azure subscription")} brand="resource-groups" who={subscription} data={summary.azure} open={open} onJump={onJump}
-        after={t("The lab's Azure resources go in the resource group {group}. Dehydrate deletes that group with all that is in it.", { group: `rg-e7lab-${lab.labId}` })} />
+        after={t("The lab's Azure resources go in resource groups of their own. Dehydrate deletes those groups with all that is in them.")} />
     </div>
 
     {facts.length > 0 && <div className="cs-options" aria-label={t("From your Lab options")}>

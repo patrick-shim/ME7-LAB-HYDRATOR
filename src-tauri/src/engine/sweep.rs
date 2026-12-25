@@ -3,11 +3,13 @@
 //! journal was kept), so nothing keeps costing money or blocks a name.
 //!
 //! It only reads unless asked to remove, and it only ever deletes objects
-//! named for this lab (rg-e7lab-<id> that also carries the tag e7lab=<id>,
-//! LAB-E7-<id>, "E7 Lab <id> …", e7lab-<id>) or users the lab marked as its
+//! named for this lab (rg-me7lab-<id> that also carries the tag me7lab=<id>,
+//! LAB-ME7-<id>, "ME7 Lab <id> …", me7lab-<id>) or users the lab marked as its
 //! own. A source it could not read is named, never taken as clean.
 
 use super::journal::{Change, Journal};
+use super::juice::Home;
+use super::juice_waf::FrontDoor;
 use super::LabContext;
 use crate::api::{Api, ApiError, Method, ARM, GRAPH};
 use serde::Serialize;
@@ -73,13 +75,13 @@ pub struct Findings {
 /// The lab group's description, set when the app creates it: a group with
 /// the lab's name but not this description is someone else's.
 pub fn group_marker(lab_id: &str) -> String {
-    format!("E7 lab {lab_id} personas and devices. Managed by E7 Lab Hydrator.")
+    super::naming::named(lab_id, format!("ME7 lab {lab_id} personas and devices. Managed by Microsoft ME7 Lab Hydrator."))
 }
 
 /// The users the lab creates carry this, so a sweep can tell them from
 /// anyone else's accounts with the same name.
 pub fn user_marker(lab_id: &str) -> String {
-    format!("E7 Lab {lab_id}")
+    super::naming::named(lab_id, format!("ME7 Lab {lab_id}"))
 }
 
 /// Journal output set while the undo of an entry has failed: that object is
@@ -126,7 +128,7 @@ fn known(journal: &Journal, lab_id: &str) -> Result<Known, String> {
                 }
             }
             Change::Manual { .. } if entry.step_id == "mde-onboarding" => {
-                known.names.insert(format!("E7 Lab {lab_id} EDR onboarding"));
+                known.names.insert(super::steps::edr_policy_name(lab_id));
             }
             _ => {}
         }
@@ -147,11 +149,12 @@ pub async fn find(lab: &LabContext, api: &dyn Api, journal: &Journal) -> Result<
     search(lab, api, journal, true).await
 }
 
-/// A managed certificate of the Juice Shop home (see `juice::certificate_body`).
-fn home_certificate(row: &Value) -> bool {
+/// A managed certificate of a Juice Shop home (see `Home::certificate_body`).
+fn home_certificate(homes: &[Home], row: &Value) -> bool {
     s(row, "type").eq_ignore_ascii_case("microsoft.app/managedenvironments/managedcertificates")
-        && s(row, "resourceGroup").eq_ignore_ascii_case(super::juice::HOME_RG)
-        && s(row, "id").to_ascii_lowercase().contains(&format!("/managedenvironments/{}/", super::juice::HOME_ENV.to_ascii_lowercase()))
+        && homes.iter().any(|home| {
+            s(row, "resourceGroup").eq_ignore_ascii_case(&home.group()) && s(row, "id").to_ascii_lowercase().contains(&format!("/managedenvironments/{}/", home.environment()))
+        })
 }
 
 /// A search for what the lab left: a place that could not be read is named
@@ -222,10 +225,11 @@ impl Search<'_> {
         let query = json!({
             "subscriptions": [self.lab.subscription_id],
             "query": format!(
-                "resourcecontainers | where type =~ 'microsoft.resources/subscriptions/resourcegroups' and (name =~ '{rg}' or tags['e7lab'] =~ '{id}') | project id, name, type, resourceGroup = name, state = tostring(properties.provisioningState), lab = tostring(tags['e7lab']) \
-                 | union (resources | where tags['e7lab'] =~ '{id}' or resourceGroup =~ '{rg}' | project id, name, type, resourceGroup, state = tostring(properties.provisioningState), lab = tostring(tags['e7lab'])) | limit 500",
+                "resourcecontainers | where type =~ 'microsoft.resources/subscriptions/resourcegroups' and (name =~ '{rg}' or tags['{tag}'] =~ '{id}') | project id, name, type, resourceGroup = name, state = tostring(properties.provisioningState), lab = tostring(tags['{tag}']) \
+                 | union (resources | where tags['{tag}'] =~ '{id}' or resourceGroup =~ '{rg}' | project id, name, type, resourceGroup, state = tostring(properties.provisioningState), lab = tostring(tags['{tag}'])) | limit 500",
                 rg = quote(&rg),
-                id = quote(id)
+                id = quote(id),
+                tag = super::naming::tag(id)
             )
         });
         let answer = match self.api.call(Method::Post, &format!("{ARM}/providers/Microsoft.ResourceGraph/resources?api-version=2022-10-01"), Some(query)).await {
@@ -239,12 +243,13 @@ impl Search<'_> {
         for group in &groups {
             self.azure_group(group);
         }
+        let homes = Home::open_to(&self.lab.lab_id, &self.lab.subscription_id);
         for resource in resources {
             // What is in a listed group goes with it. The Juice Shop home's
             // certificate (tagged for the lab before 1.0.30) is free and stays
             // with the home, so the custom domain keeps working.
             let in_group = groups.iter().any(|g| s(g, "name").eq_ignore_ascii_case(&s(resource, "resourceGroup")));
-            if !in_group && !home_certificate(resource) {
+            if !in_group && !home_certificate(&homes, resource) {
                 self.azure_resource(resource);
             }
         }
@@ -282,8 +287,9 @@ impl Search<'_> {
         let (kind, name) = (s(row, "type"), s(row, "name"));
         let deleting = s(row, "state").eq_ignore_ascii_case("deleting");
         let juice = kind.eq_ignore_ascii_case("microsoft.app/containerapps")
-            && [super::juice::APP_NAME, super::juice_waf::APP_NAME].iter().any(|app| name.eq_ignore_ascii_case(app))
-            && s(row, "resourceGroup").eq_ignore_ascii_case(super::juice::HOME_RG)
+            && Home::open_to(&self.lab.lab_id, &self.lab.subscription_id).iter().any(|home| {
+                s(row, "resourceGroup").eq_ignore_ascii_case(&home.group()) && [home.app(), home.waf_app()].iter().any(|app| name.eq_ignore_ascii_case(app))
+            })
             && s(row, "lab").eq_ignore_ascii_case(&self.lab.lab_id);
         self.add(Leftover {
             kind: if deleting { format!("Azure resource ({kind}, being deleted)") } else { format!("Azure resource ({kind})") },
@@ -302,15 +308,15 @@ impl Search<'_> {
             self.api.list(&format!("{ARM}/subscriptions/{}/providers/Microsoft.CognitiveServices/deletedAccounts?api-version=2024-10-01", self.lab.subscription_id)).await,
             "Deleted Foundry accounts",
         );
-        for account in deleted.iter().filter(|a| s(a, "name").to_ascii_lowercase().contains(&format!("e7lab-{}", id.to_ascii_lowercase()))) {
+        for account in deleted.iter().filter(|a| s(a, "name").to_ascii_lowercase().contains(&super::naming::named(id, format!("me7lab-{}", id.to_ascii_lowercase())))) {
             // A purge cannot be undone, so only the lab's own account is
             // purged: its exact name, in the lab's resource group, and not
             // tagged for anything else. A look-alike is listed for the portal.
             let path = s(account, "id");
             let own = s(account, "name") == super::foundry::account_name(id, &self.lab.tenant_id)
-                && path.to_ascii_lowercase().contains(&format!("/resourcegroups/rg-e7lab-{}/deletedaccounts/", id.to_ascii_lowercase()))
+                && path.to_ascii_lowercase().contains(&format!("/resourcegroups/{}/deletedaccounts/", self.lab.resource_group().to_ascii_lowercase()))
                 && path.starts_with(&format!("/subscriptions/{}/", self.lab.subscription_id))
-                && account.pointer("/tags/e7lab").and_then(Value::as_str).is_none_or(|tag| tag == id);
+                && ["", id].contains(&super::naming::lab_of(account));
             self.add(Leftover {
                 kind: if own { "Deleted Foundry account (recycle bin; purged so the name is free)".into() } else { "Deleted Foundry account (recycle bin; purge it in the portal if it is the lab's)".into() },
                 name: s(account, "name"),
@@ -326,9 +332,10 @@ impl Search<'_> {
     /// workspace: named for the lab, outside any resource group.
     async fn entra_diagnostics(&mut self) {
         let id = self.lab.lab_id.as_str();
-        let diagnostics = format!("{ARM}/providers/microsoft.aadiam/diagnosticSettings/e7lab-{id}?api-version=2017-04-01");
+        let name = super::naming::named(id, format!("me7lab-{id}"));
+        let diagnostics = format!("{ARM}/providers/microsoft.aadiam/diagnosticSettings/{name}?api-version=2017-04-01");
         if self.read(self.api.get_opt(&diagnostics).await, "Entra diagnostic settings").is_some() {
-            self.add(Leftover { kind: "Entra ID diagnostic setting".into(), name: format!("e7lab-{id}"), delete_url: Some(diagnostics), purge_url: None, billable: false, held: false });
+            self.add(Leftover { kind: "Entra ID diagnostic setting".into(), name, delete_url: Some(diagnostics), purge_url: None, billable: false, held: false });
         }
     }
 
@@ -405,7 +412,7 @@ impl Search<'_> {
     /// The lab's scripts and policies.
     async fn intune(&mut self) {
         let id = self.lab.lab_id.as_str();
-        let prefix = format!("E7 Lab {id} ");
+        let prefix = super::naming::named(id, format!("ME7 Lab {id} "));
         let scripts = self.read(self.api.list(&format!("{GRAPH}/beta/deviceManagement/deviceManagementScripts?$select=id,displayName")).await, "Intune scripts");
         for x in scripts.iter().filter(|x| s(x, "displayName").starts_with(&prefix)) {
             self.add(Leftover {
@@ -436,7 +443,7 @@ impl Search<'_> {
         // SessionHost::choose_vm_name): Entra is searched by the name's
         // start, and only those names count.
         let vm = self.lab.vm_name();
-        let base: String = vm.chars().take(12).collect();
+        let base = super::vm_name_base(&self.lab.lab_id);
         let mut candidates = vec![vm.clone(), base.clone()];
         candidates.extend((2..=9).map(|n| format!("{base}-{n}")));
         let entra = self.read(self.api.list(&format!("{GRAPH}/v1.0/devices?$filter=startswith(displayName,'{}')&$select=id,displayName", quote(&base))).await, "Entra devices");
@@ -577,22 +584,22 @@ async fn front_door_bill(lab: &LabContext, api: &dyn Api, journal: &Journal, bil
     }
     let on_record = !recorded.is_empty();
     let subscriptions = if on_record { recorded } else { vec![lab.subscription_id.clone()] };
-    let label = super::juice_waf::home_label();
-    for subscription in subscriptions.iter().filter(|s| !s.is_empty()) {
-        match front_door_in(api, subscription).await {
+    for door in subscriptions.iter().filter(|s| !s.is_empty()).flat_map(|subscription| FrontDoor::open_to(&lab.lab_id, subscription)) {
+        let label = door.label();
+        match front_door_in(api, &door).await {
             Ok(true) if on_record => bill.leftovers.push(Leftover {
                 kind: FRONT_DOOR.into(),
-                name: label.clone(),
+                name: label,
                 delete_url: None,
                 purge_url: None,
                 billable: true,
                 held: false,
             }),
             Ok(true) => bill.notes.push((
-                label.clone(),
+                label,
                 format!(
                     "Left as is: it is not on this lab's record (another lab's Juice Shop is behind it, or this lab's options leave Juice Shop behind Azure WAF out). Front Door bills its base fee while it stays; if no lab uses it, delete resource group {} in the Azure portal.",
-                    super::juice_waf::RG
+                    door.group()
                 ),
             )),
             Ok(false) => {}
@@ -604,10 +611,10 @@ async fn front_door_bill(lab: &LabContext, api: &dyn Api, journal: &Journal, bil
     Ok(())
 }
 
-/// Whether the app's Front Door is in a subscription, and not being deleted.
-async fn front_door_in(api: &dyn Api, subscription: &str) -> Result<bool, ApiError> {
-    match api.get_opt(&super::juice_waf::home_group_url(subscription)).await? {
-        Some(group) if super::juice_waf::is_home_group(&group) && !super::undo::is_deleting(&group) => Ok(api.get_opt(&super::juice_waf::home_profile_url(subscription)).await?.is_some()),
+/// Whether one of the app's Front Doors is there, and not being deleted.
+async fn front_door_in(api: &dyn Api, door: &FrontDoor) -> Result<bool, ApiError> {
+    match api.get_opt(&door.group_url()).await? {
+        Some(group) if super::juice_waf::is_home_group(&group) && !super::undo::is_deleting(&group) => Ok(api.get_opt(&door.profile_url()).await?.is_some()),
         _ => Ok(false),
     }
 }

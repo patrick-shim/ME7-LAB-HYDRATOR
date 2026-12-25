@@ -5,7 +5,7 @@ param([Parameter(Mandatory = $true)][string]$Token)
 # https://learn.microsoft.com/azure/virtual-desktop/add-session-hosts-host-pool
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-$dir = 'C:\E7Lab\avd'
+$dir = 'C:\ME7Lab\avd'
 New-Item -ItemType Directory -Force -Path $dir | Out-Null
 $agent = Join-Path $dir 'RDAgent.msi'
 $boot = Join-Path $dir 'RDAgentBootLoader.msi'

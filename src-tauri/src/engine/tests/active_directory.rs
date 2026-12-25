@@ -368,7 +368,7 @@ async fn a_domain_made_from_another_computer_is_seen_as_made() {
     // No mark, no record: to make.
     see(built_vm("vm-dc-id", "Standard_D2as_v6"), ws());
     assert!(matches!(IdentityDomain.inspect(&ctx).await.unwrap(), Inspection::Needed { .. }));
-    assert!(identity::marked_domain(&marked_dc("|unused-admin"), "").is_none(), "never by an empty id");
+    assert!(identity::marked_domain("abc123", &marked_dc("|unused-admin"), "").is_none(), "never by an empty id");
 }
 
 /// A domain made before the mark existed gets it the next time its own
@@ -734,6 +734,30 @@ async fn servers_the_app_onboards_itself_get_the_subscriptions_package() {
     assert!(sent.contains("UEsDBA=="), "{sent}");
 }
 
+/// A server whose Defender service is still starting refuses the onboarding
+/// script (exit code 15): the step tries again instead of ending the run, and
+/// a run that continues it does not wait for Defender for Servers again.
+#[tokio::test]
+async fn an_onboarding_script_that_fails_is_tried_again() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_output("abc123", identity::MDE_KEY, "subscription:Plan 2").unwrap();
+    journal.set_output("abc123", identity::MDE_OWN_KEY, "1").unwrap();
+    expect_running(&api, 1);
+    api.expect(Method::Get, "mdeOnboardings/default", 200, json!({ "properties": { "onboardingPackageWindows": "UEsDBA==" } }));
+    expect_run(&api, "checking", "ONBOARDED=1");
+    expect_run(&api, "checking", "ONBOARDED=0");
+    expect_run(&api, "onboarding", "SCRIPT=15\nSENSE=StartPending\nONBOARDED=0");
+    expect_run(&api, "checking", "ONBOARDED=1");
+    expect_run(&api, "checking", "ONBOARDED=1");
+    api.expect(Method::Get, SENSORS, 200, json!({ "value": [sensor("s-new", "e7dc-abc123", "e7lab-abc123.internal", "running", "2026-12-21T00:00:00Z")] }));
+    let lab = ad_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: identity::SENSOR_STEP };
+    let message = IdentitySensor.apply(&ctx).await.unwrap();
+    assert!(message.contains("Defender for Endpoint covers e7dc-abc123 and e7ws-abc123"), "{message}");
+    assert_eq!(run_bodies(&api, "onboarding").len(), 1);
+}
+
 /// Without the sensor permission, the step asks for Set up this tenant again
 /// (or the portal) instead of failing.
 #[tokio::test]
@@ -891,7 +915,7 @@ async fn the_signals_run_as_the_employee_with_a_password_used_once() {
     assert_eq!(named(&sending["protectedParameters"], "EmployeePassword"), Some(passwords[0].as_str()));
 
     let output = |key: &str| journal.output("abc123", key).unwrap();
-    assert!(output(identity::SIGNALS_SENT).is_some_and(|s| s.contains("decoy account e7lab-honeytoken")));
+    assert!(output(identity::SIGNALS_SENT).is_some_and(|s| s.contains("decoy account (a honeytoken)")));
     assert_eq!(output(identity::SIGNALS_PROBLEMS).as_deref(), Some("The password spray was skipped: the domain's account lockout threshold could not be read as safe."));
     assert!(output(identity::SIGNALS_AT).is_some() && output(identity::SEND_AGAIN).is_none());
     for key in [identity::SIGNALS_SENT, identity::SIGNALS_PROBLEMS] {
@@ -1325,7 +1349,7 @@ async fn the_sweep_deletes_the_lab_domains_group_built_elsewhere() {
 fn record_home(journal: &Journal) {
     let base = format!("https://management.azure.com/subscriptions/{SUB}/");
     journal
-        .record("abc123", juice::HOME_STEP, &Change::Created { label: juice::home_label(), delete_url: format!("{base}resourceGroups/rg-e7lab-shared/providers/Microsoft.App/managedEnvironments/cae-e7lab-juice-home?api-version=2024-03-01"), purge_url: None })
+        .record("abc123", juice::HOME_STEP, &Change::Created { label: juice::Home::open_to("abc123", "")[0].label(), delete_url: format!("{base}resourceGroups/rg-e7lab-shared/providers/Microsoft.App/managedEnvironments/cae-e7lab-juice-home?api-version=2024-03-01"), purge_url: None })
         .unwrap();
 }
 

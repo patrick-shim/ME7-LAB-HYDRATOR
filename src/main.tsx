@@ -9,10 +9,11 @@ import { invoke } from "@tauri-apps/api/core";
 import App from "./App";
 import { Boundary } from "./components/Boundary";
 import { pickLang, setLang } from "./i18n";
+import { recall } from "./remembered";
 import "./styles.css";
 
 // Apply the saved theme before the first paint, so the window never flashes the wrong one.
-try { if (localStorage.getItem("e7lab.theme") === "light") document.documentElement.dataset.theme = "light"; } catch { /* private mode */ }
+if (recall("theme") === "light") document.documentElement.dataset.theme = "light";
 
 // The window's language before the first paint: the choice saved in the window, on the command
 // line or by the Windows installer, else the computer's language.

@@ -1,6 +1,6 @@
 <#
 .SYNOPSIS
-  Prepares a Windows PC (Intel/AMD or ARM) to build and run E7 Lab Hydrator from source.
+  Prepares a Windows PC (Intel/AMD or ARM) to build and run Microsoft ME7 Lab Hydrator from source.
 
 .DESCRIPTION
   Installs what is missing with winget: Git, Node.js LTS, Rust (rustup, MSVC toolchain),

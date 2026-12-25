@@ -17,13 +17,13 @@ describe("download links", () => {
     for (const [path, text] of Object.entries(docs)) {
       expect(text, path).not.toMatch(/releases\/download\/v?\d+\.\d+/);
       expect(text, path).not.toMatch(/releases\/tag\/v?\d+\.\d+/);
-      expect(text, path).not.toMatch(/releases\/latest\/download\/E7-Lab-Hydrator-\d/);
+      expect(text, path).not.toMatch(/releases\/latest\/download\/ME7-Lab-Hydrator-\d/);
     }
   });
 
   it("README offers every platform's newest installer", () => {
     const readme = docs["../README.md"];
-    for (const file of ["E7-Lab-Hydrator-windows-x64-setup.exe", "E7-Lab-Hydrator-windows-arm64-setup.exe", "E7-Lab-Hydrator-macos-apple-silicon.dmg"]) {
+    for (const file of ["ME7-Lab-Hydrator-windows-x64-setup.exe", "ME7-Lab-Hydrator-windows-arm64-setup.exe", "ME7-Lab-Hydrator-macos-apple-silicon.dmg"]) {
       expect(readme).toContain(`https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest/download/${file}`);
     }
   });

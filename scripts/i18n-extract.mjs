@@ -28,7 +28,7 @@ const PS1_TEXT = join(root, "src-tauri", "installer", "prereqs-text.json");
 const SKIP_RUST = new Set(["cli.rs", "main.rs", "tests.rs"]);
 const SKIP_RUST_DIRS = new Set(["cli", "tests"]);
 /** Short words the engine puts into its sentences, too short to look like text. */
-const VALUES = new Set(["{0} (started {1})", "for you", "another computer", "the computer {0}", "includes", "lacks", "already in place", "installed by Intune", "persona {0}", "deleted persona {0} (recycle bin)", "lab group LAB-E7-{0}", "lab group LAB-E7-{0}, last run on {1}",
+const VALUES = new Set(["{0} (started {1})", "for you", "another computer", "the computer {0}", "includes", "lacks", "already in place", "installed by Intune", "persona {0}", "deleted persona {0} (recycle bin)", "lab group LAB-ME7-{0}", "lab group LAB-ME7-{0}, last run on {1}",
   // The names of what a lab changed, as Dehydrate lists them and its log says "Removing ...".
   // "User {0}", "Group {0}", "{0} for {1}" and "{0} in {1}" match only around a user, a lab group or a VM (src/i18n/index.ts, GUARDED).
   "you", "you (operator)", "your organization", "{0} for you (operator)", "{0} for {1} (the admin who ran the lab)", "AI Gateway Tools User for {0}", "AI Gateway Tools User for agent {0}",
@@ -167,7 +167,7 @@ function acronymSentence(text, plain) {
     && !CLI_ROW.test(text)
     && !text.includes(" | ")
     && !text.includes("\n")
-    && !/Managed by E7 Lab Hydrator\.$/.test(text);
+    && !/Managed by Microsoft ME7 Lab Hydrator\.$/.test(text);
 }
 
 /** Whether a literal reads as text for people, not code, a query, a URL or a key. */
@@ -184,10 +184,10 @@ export function isProse(text) {
   if (named && !(words.length >= 3 && /^[A-Za-z(]/.test(body) && /(^|\s)[a-z]+\s[a-z]+/.test(body.replace(/\{\d+\}/g, "")))) return false;
   if (/\b(eq|ne|and|or) '|\$filter|\$select|=>|::|;\s*$|\|\s*(where|project|summarize|extend)\b/.test(text) || /^\s*[\[{<]/.test(body)) return false;
   if (/^[a-z0-9_.-]+( [a-z0-9_.-]+)*$/.test(plain.trim()) && !/\s[a-z]+\s[a-z]+\s/.test(plain)) return false;
-  // Text that opens with capitals or a code ("SPE_E7", "E7 Lab {0}", "PERCEPTION ..." for the
+  // Text that opens with capitals or a code ("SPE_E7", "ME7 Lab {0}", "PERCEPTION ..." for the
   // command line) is a name or a command-line row, unless it reads as a sentence that opens
   // with an acronym or the app's name ("VM skipped by choice.", "SSH (port 22) is open to the
-  // internet.", "E7 Lab helpdesk {0} is listed; it can take up to an hour to appear.").
+  // internet.", "ME7 Lab helpdesk {0} is listed; it can take up to an hour to appear.").
   if (/^[A-Z][A-Z0-9_]+( |$)/.test(text) && !/^[A-Z][a-z]/.test(text) && !/^[A-Z]{2,5} [a-z]+ [a-z]+[ ,]/.test(text) && !acronymSentence(text, plain)) return false;
   // Time zones, permission scopes, resource types, VM sizes, markers: names, not text.
   if (/^[A-Z][A-Za-z]*(\/[A-Za-z0-9_+-]+)+$|Standard Time$|^\(UTC|^[A-Za-z0-9]+(\.[A-Za-z0-9*]+)+$|^Microsoft\.[A-Za-z]|^Standard_|^"[A-Za-z]+":|^[A-Z0-9-]+:$|\.app$|\/$/.test(text)) return false;
@@ -294,7 +294,7 @@ export function ps1Templates(source) {
     // Single words, regular expressions, wildcards, markers and settings are
     // code; a URL in a sentence (?LinkId=2124703) is not.
     const bare = t.replace(/https?:\/\/\S+/g, "URL");
-    if (!t.includes(" ") || /[|^\\]|\*$|^E7[A-Z]|^O=|=\d|Support$/.test(bare)) return;
+    if (!t.includes(" ") || /[|^\\]|\*$|^M?E7[A-Z]|^O=|=\d|Support$/.test(bare)) return;
     // Also "{0}, try {1} of {2}...", "Downloading {0}..." and "Installed - {0}": a row's progress.
     if (isProse(t) || /^\{0\}[ ,]|^[A-Z][a-z]+ (- )?\{\d+\}/.test(t)) found.add(t);
   }

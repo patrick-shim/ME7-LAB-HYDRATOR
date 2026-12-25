@@ -103,26 +103,27 @@ fn held_limit(tool_server: &Value) -> Option<u64> {
 }
 
 pub fn environment_name(lab_id: &str) -> String {
-    format!("cae-e7lab-{lab_id}")
+    super::naming::named(lab_id, format!("cae-me7lab-{lab_id}"))
 }
 
 pub fn app_name(lab_id: &str) -> String {
-    format!("e7lab-{lab_id}-weather")
+    super::naming::named(lab_id, format!("me7lab-{lab_id}-weather"))
 }
 
 /// The AI gateway: its name is unique in all of Azure, and Azure allows it
 /// 24 characters at most. A dated lab's name says its date and time in the
-/// short form (`aigw-e7-1221-1930`) and ends with the start of its tenant's
+/// short form (`aigw-me7-1226-0930`) and ends with the start of its tenant's
 /// id (`global_tail`).
 pub fn gateway_name(lab_id: &str, tenant_id: &str) -> String {
     if super::dated(lab_id) {
-        return format!("aigw-e7-{}{}", super::short_id(lab_id), super::global_tail(lab_id, tenant_id));
+        let me7 = if super::is_me7(lab_id) { "me7" } else { "e7" };
+        return format!("aigw-{me7}-{}{}", super::short_id(lab_id), super::global_tail(lab_id, tenant_id));
     }
     format!("aigw-e7lab-{lab_id}")
 }
 
 pub fn connection_name(lab_id: &str) -> String {
-    format!("e7lab-{lab_id}-weather-mcp")
+    super::naming::named(lab_id, format!("me7lab-{lab_id}-weather-mcp"))
 }
 
 /// The gateway's region: the lab's when AI Gateway runs there, else the
@@ -213,6 +214,11 @@ fn chosen(ctx: &StepCtx<'_>) -> bool {
     ctx.lab.options.mcp_gateway
 }
 
+/// The header that carries the key.
+fn key_header(lab_id: &str) -> String {
+    super::naming::named(lab_id, "x-me7lab-key")
+}
+
 /// A random key the gateway sends to the weather server. It never leaves Azure:
 /// the app reads it back from the Container App's secrets when it needs it.
 fn new_key() -> String {
@@ -222,7 +228,7 @@ fn new_key() -> String {
 pub fn environment_body(lab_id: &str, region: &str) -> Value {
     json!({
         "location": region,
-        "tags": { "e7lab": lab_id },
+        "tags": { (super::naming::tag(lab_id)): lab_id },
         "properties": { "workloadProfiles": [{ "name": "Consumption", "workloadProfileType": "Consumption" }] }
     })
 }
@@ -230,7 +236,7 @@ pub fn environment_body(lab_id: &str, region: &str) -> Value {
 pub fn app_body(lab_id: &str, region: &str, environment_id: &str, key: &str) -> Value {
     json!({
         "location": region,
-        "tags": { "e7lab": lab_id },
+        "tags": { (super::naming::tag(lab_id)): lab_id },
         "properties": {
             "environmentId": environment_id,
             "configuration": {
@@ -242,7 +248,7 @@ pub fn app_body(lab_id: &str, region: &str, environment_id: &str, key: &str) -> 
                 "containers": [{
                     "name": "weather",
                     "image": IMAGE,
-                    "command": ["python3", "-c", SERVER_SOURCE],
+                    "command": ["python3", "-c", super::naming::named(lab_id, SERVER_SOURCE)],
                     "env": [{ "name": "MCP_KEY", "secretRef": "mcp-key" }, { "name": "PORT", "value": "8080" }, { "name": VERSION_SETTING, "value": server_version() }],
                     "resources": { "cpu": 0.25, "memory": "0.5Gi" }
                 }],
@@ -256,7 +262,7 @@ pub fn gateway_body(lab_id: &str, region: &str) -> Value {
     json!({
         "type": "Microsoft.ApiManagement/aigateways",
         "location": region,
-        "tags": { "e7lab": lab_id },
+        "tags": { (super::naming::tag(lab_id)): lab_id },
         "properties": { "publicNetworkAccess": "Enabled" }
     })
 }
@@ -273,15 +279,15 @@ pub fn tool_server_body(lab_id: &str, server_url: &str, key: &str, legacy_limit:
     json!({
         "properties": {
             "toolServerType": "mcp",
-            "displayName": format!("E7 Lab {lab_id} weather"),
-            "description": format!("Current weather from Open-Meteo. E7 Lab {lab_id}, managed by E7 Lab Hydrator."),
+            "displayName": super::naming::named(lab_id, format!("ME7 Lab {lab_id} weather")),
+            "description": super::naming::named(lab_id, format!("Current weather from Open-Meteo. ME7 Lab {lab_id}, managed by Microsoft ME7 Lab Hydrator.")),
             "allowList": [GATEWAY_TOOL],
             "endpoints": [{
                 "kind": "mcp",
                 "namespace": NAMESPACE,
                 "mode": "failClosed",
                 "mcp": { "endpoint": { "url": server_url }, "transport": "streamableHttp" },
-                "authentication": { "headers": [{ "name": "x-e7lab-key", "value": key }] }
+                "authentication": { "headers": [{ "name": key_header(lab_id), "value": key }] }
             }],
             "policies": [limit]
         }
@@ -302,7 +308,7 @@ pub const AGENT_INSTRUCTIONS: &str = "You are the IT helpdesk agent for a securi
 /// A new version of the lab agent with the gateway's weather tool.
 pub fn agent_version_body(lab_id: &str, mcp_endpoint: &str) -> Value {
     json!({
-        "description": format!("E7 Lab {lab_id} sample IT helpdesk agent, with the lab's weather MCP server through Azure AI Gateway. Managed by E7 Lab Hydrator."),
+        "description": super::naming::named(lab_id, format!("ME7 Lab {lab_id} sample IT helpdesk agent, with the lab's weather MCP server through Azure AI Gateway. Managed by Microsoft ME7 Lab Hydrator.")),
         "definition": {
             "kind": "prompt",
             "model": MODEL,
@@ -524,7 +530,7 @@ fn shared_allowance(others: &[String]) -> Option<String> {
 
 /// Asks the weather server for its tools, the way the gateway will.
 #[cfg(not(test))]
-async fn probe(url: &str, key: &str) -> Result<(), String> {
+async fn probe(lab_id: &str, url: &str, key: &str) -> Result<(), String> {
     // No redirects: the key goes to the server's own address only.
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(60))
@@ -533,7 +539,7 @@ async fn probe(url: &str, key: &str) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     let reply = client
         .post(url)
-        .header("x-e7lab-key", key)
+        .header(key_header(lab_id), key)
         .header("Accept", "application/json, text/event-stream")
         .json(&json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }))
         .send()
@@ -550,7 +556,7 @@ async fn probe(url: &str, key: &str) -> Result<(), String> {
 }
 
 #[cfg(test)]
-async fn probe(_url: &str, _key: &str) -> Result<(), String> {
+async fn probe(_lab_id: &str, _url: &str, _key: &str) -> Result<(), String> {
     Ok(())
 }
 
@@ -671,7 +677,7 @@ impl Step for McpServer {
         let key = read_key(ctx).await?;
         let mut last = String::new();
         for _ in 0..12 {
-            match probe(&server, &key).await {
+            match probe(&ctx.lab.lab_id, &server, &key).await {
                 Ok(()) => return Ok(format!("Weather MCP server {} answers at {server} with its {TOOL} tool.", app_name(&id))),
                 Err(why) => {
                     last = why;
@@ -1150,7 +1156,7 @@ impl Step for McpAgent365 {
         }
         attested(ctx, vec![
             "Microsoft 365 admin center > Agents > Settings > Gateways: turn on Microsoft Azure and accept the permissions (Global Administrator)".into(),
-            format!("After a few minutes, Agents > Tools > MCP servers lists \"E7 Lab {} weather\", with source AI Gateway and the lab's gateway as publisher", ctx.lab.lab_id),
+            super::naming::named(&ctx.lab.lab_id, format!("After a few minutes, Agents > Tools > MCP servers lists \"ME7 Lab {} weather\", with source AI Gateway and the lab's gateway as publisher", ctx.lab.lab_id)),
         ])
     }
 
@@ -1190,12 +1196,12 @@ mod tests {
         let container = &body["properties"]["template"]["containers"][0];
         assert_eq!(container["image"], IMAGE);
         assert_eq!(container["command"][0], "python3");
-        assert_eq!(container["command"][2], SERVER_SOURCE);
+        assert_eq!(container["command"][2], super::super::naming::named("abc123", SERVER_SOURCE));
         assert_eq!(body["properties"]["template"]["scale"]["minReplicas"], 1);
         assert_eq!(body["properties"]["template"]["scale"]["maxReplicas"], 1);
         assert_eq!(body["properties"]["configuration"]["secrets"][0]["value"], "k");
         assert_eq!(container["env"][0]["secretRef"], "mcp-key");
-        assert!(SERVER_SOURCE.contains("x-e7lab-key") && SERVER_SOURCE.contains(TOOL));
+        assert!(SERVER_SOURCE.contains("x-me7lab-key") && SERVER_SOURCE.contains(TOOL));
         // Answers carry the credit the weather check looks for; failures say they could not reach Open-Meteo.
         assert!(SERVER_SOURCE.contains(&format!("\"source\": \"{WEATHER_CREDIT} (CC BY 4.0)\"")));
         assert!(SERVER_SOURCE.contains(&format!("f\"{UNREACHED}: {{error}}\"")));

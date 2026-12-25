@@ -781,7 +781,7 @@ fn token_http_client() -> Result<reqwest::Client, String> {
         .https_only(true)
         .connect_timeout(Duration::from_secs(10))
         .timeout(REQUEST_TIMEOUT)
-        .user_agent(concat!("E7LabHydrator/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("ME7LabHydrator/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|_| "Could not initialize the secure authentication client.".to_string())
 }
@@ -957,7 +957,7 @@ async fn probe_app(config: &AuthConfig) -> AppRegistration {
         .https_only(true)
         .connect_timeout(PROBE_TIMEOUT)
         .timeout(PROBE_TIMEOUT)
-        .user_agent(concat!("E7LabHydrator/", env!("CARGO_PKG_VERSION")))
+        .user_agent(concat!("ME7LabHydrator/", env!("CARGO_PKG_VERSION")))
         .build()
     else {
         return AppRegistration::Unknown;
@@ -1062,7 +1062,7 @@ pub fn is_app_missing(message: &str) -> bool {
 pub fn app_disabled_message(config: &AuthConfig) -> String {
     sentences([
         format!("The sign-in app this computer uses for the lab (client ID {}) is disabled in tenant {}.", config.client_id, config.tenant),
-        "Enable it again in the Entra admin center (Enterprise applications > E7 Lab Hydrator > Properties > Enabled for users to sign-in), then sign in again.".to_owned(),
+        "Enable it again in the Entra admin center (Enterprise applications > Microsoft ME7 Lab Hydrator, or E7 Lab Hydrator if an earlier version set up the tenant > Properties > Enabled for users to sign-in), then sign in again.".to_owned(),
         "Setting up the tenant again does not enable it, and the lab does not need a new one.".to_owned(),
     ])
 }
@@ -1174,8 +1174,8 @@ async fn wait_for_callback(
         let outcome = parse_callback(&request, port, state);
         let (status, body) = match &outcome {
             Callback::Invalid => ("400 Bad Request", "This request is not a valid sign-in callback. Return to the app or finish sign-in in the original browser tab."),
-            Callback::Denied(_) => ("200 OK", "Microsoft sign-in was not completed. Return to E7 Lab Hydrator: it shows why and what to do."),
-            Callback::Code(_) => ("200 OK", "Sign-in response received. You can close this tab and return to E7 Lab Hydrator."),
+            Callback::Denied(_) => ("200 OK", "Microsoft sign-in was not completed. Return to Microsoft ME7 Lab Hydrator: it shows why and what to do."),
+            Callback::Code(_) => ("200 OK", "Sign-in response received. You can close this tab and return to Microsoft ME7 Lab Hydrator."),
         };
         let response = format!("HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nPragma: no-cache\r\nContent-Security-Policy: default-src 'none'; frame-ancestors 'none'\r\nX-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n{body}", body.len());
         let _ = tokio::time::timeout(
@@ -1342,7 +1342,7 @@ mod tests {
             assert_eq!(classify_app_probe(&probe_answer("invalid_grant", known), PROBE_APP), AppRegistration::Present, "{known}");
         }
         // Disabled is its own answer, with the same two conditions.
-        let disabled = format!("AADSTS7000112: Application '{PROBE_APP}'(E7 Lab Hydrator) is disabled.");
+        let disabled = format!("AADSTS7000112: Application '{PROBE_APP}'(Microsoft ME7 Lab Hydrator) is disabled.");
         assert_eq!(classify_app_probe(&probe_answer("unauthorized_client", &disabled), PROBE_APP), AppRegistration::Disabled);
         assert_eq!(classify_app_probe(&probe_answer("unauthorized_client", "AADSTS7000112: Application is disabled."), PROBE_APP), AppRegistration::Unknown);
         // Nothing readable: a proxy's page, an empty answer, other JSON, a code outside the description.

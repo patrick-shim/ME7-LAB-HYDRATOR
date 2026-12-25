@@ -255,20 +255,20 @@ async fn the_billing_check_rewrites_only_front_doors_own_kept_line() {
     let mut lab = contoso_lab();
     lab.subscription_id = sub.into();
     let journal = Journal::in_memory().unwrap();
-    journal.record("abc123", juice_waf::HOME_STEP, &Change::Created { label: juice_waf::home_label(), delete_url: juice_waf::home_group_url(sub), purge_url: None }).unwrap();
+    journal.record("abc123", juice_waf::HOME_STEP, &Change::Created { label: juice_waf::FrontDoor::open_to("abc123", "")[0].label(), delete_url: juice_waf::FrontDoor::open_to("abc123", sub)[0].group_url(), purge_url: None }).unwrap();
     let api = FakeApi::lenient();
     api.expect(Method::Post, "Microsoft.ResourceGraph", 200, json!({"data": []}))
         .expect(Method::Post, "Microsoft.ResourceGraph", 200, json!({"data": []}))
         .expect(Method::Get, "resourceGroups/rg-e7lab-juice-waf?", 200, json!({"tags": {"e7lab-home": "juice-waf"}, "properties": {"provisioningState": "Succeeded"}}))
         .expect(Method::Get, "profiles/afd-e7lab-juice-waf?", 200, json!({"sku": {"name": "Standard_AzureFrontDoor"}}));
-    let own = engine::Residual { label: juice_waf::home_label(), reason: juice_waf::HOME_KEPT.into(), portal_url: None };
+    let own = engine::Residual { label: juice_waf::FrontDoor::open_to("abc123", "")[0].label(), reason: juice_waf::HOME_KEPT.into(), portal_url: None };
     let access = engine::Residual { label: "Network Contributor on WAF policy wafe7labjuice for Perception's Threat Hunting Agent".into(), reason: juice_waf::HOME_KEPT.into(), portal_url: None };
     let user_access = engine::Residual { label: "Network Contributor on WAF policy wafe7labjuice for the agent user of Perception's Threat Hunting Agent".into(), reason: juice_waf::HOME_KEPT.into(), portal_url: None };
     let mut report = DehydrateReport { removed: vec![], residuals: vec![access.clone(), user_access.clone(), own] };
     super::dehydrate::nothing_billable_left(&lab, &api, &journal, &mut report, false).await;
     assert_eq!(report.residuals.len(), 3, "no second line for Front Door: {:?}", report.residuals);
     assert_eq!((&report.residuals[0], &report.residuals[1]), (&access, &user_access), "the access lines cost nothing and stay as written");
-    assert_eq!((report.residuals[2].label.as_str(), report.residuals[2].reason.as_str(), report.residuals[2].kind()), (juice_waf::home_label().as_str(), juice_waf::HOME_KEPT_BILLING, engine::ResidualKind::KeptBilling));
+    assert_eq!((report.residuals[2].label.as_str(), report.residuals[2].reason.as_str(), report.residuals[2].kind()), (juice_waf::FrontDoor::open_to("abc123", "")[0].label().as_str(), juice_waf::HOME_KEPT_BILLING, engine::ResidualKind::KeptBilling));
     assert!(!report.residuals.iter().any(|r| r.kind() == engine::ResidualKind::Bad), "{:?}", report.residuals);
 }
 
@@ -285,19 +285,19 @@ async fn front_door_still_there_is_named_once_and_sent_to_what_removes_it() {
     let mut lab = contoso_lab();
     lab.subscription_id = sub.into();
     let journal = Journal::in_memory().unwrap();
-    journal.record("abc123", juice_waf::HOME_STEP, &Change::Created { label: juice_waf::home_label(), delete_url: juice_waf::home_group_url(sub), purge_url: None }).unwrap();
+    journal.record("abc123", juice_waf::HOME_STEP, &Change::Created { label: juice_waf::FrontDoor::open_to("abc123", "")[0].label(), delete_url: juice_waf::FrontDoor::open_to("abc123", sub)[0].group_url(), purge_url: None }).unwrap();
     let api = FakeApi::lenient();
     api.expect(Method::Post, "Microsoft.ResourceGraph", 200, json!({"data": []}))
         .expect(Method::Post, "Microsoft.ResourceGraph", 200, json!({"data": []}))
         .expect(Method::Get, "resourceGroups/rg-e7lab-juice-waf?", 200, json!({"tags": {"e7lab-home": "juice-waf"}, "properties": {"provisioningState": "Succeeded"}}))
         .expect(Method::Get, "profiles/afd-e7lab-juice-waf?", 200, json!({"sku": {"name": "Standard_AzureFrontDoor"}}));
-    let failed = engine::Residual { label: juice_waf::home_label(), reason: "Not removed: Azure answered 409. Choose Dehydrate lab again.".into(), portal_url: None };
+    let failed = engine::Residual { label: juice_waf::FrontDoor::open_to("abc123", "")[0].label(), reason: "Not removed: Azure answered 409. Choose Dehydrate lab again.".into(), portal_url: None };
     let mut report = DehydrateReport { removed: vec![], residuals: vec![failed.clone()] };
     super::dehydrate::nothing_billable_left(&lab, &api, &journal, &mut report, false).await;
     assert_eq!(report.residuals.len(), 2, "{:?}", report.residuals);
     assert_eq!(report.residuals[0], failed);
     let bill = &report.residuals[1];
-    assert_eq!((bill.label.as_str(), bill.reason.as_str(), bill.kind()), (juice_waf::home_label().as_str(), super::dehydrate::FRONT_DOOR_BILLS, engine::ResidualKind::Bad));
+    assert_eq!((bill.label.as_str(), bill.reason.as_str(), bill.kind()), (juice_waf::FrontDoor::open_to("abc123", "")[0].label().as_str(), super::dehydrate::FRONT_DOOR_BILLS, engine::ResidualKind::Bad));
     assert!(!bill.label.contains("Azure Front Door Azure Front Door"), "{}", bill.label);
     assert!(!bill.reason.contains("portal") && bill.reason.contains("Save cost") && bill.reason.contains("Dehydrate lab") && bill.reason.contains("Remove leftovers does not list it"), "{}", bill.reason);
 }
@@ -309,13 +309,13 @@ async fn front_door_still_there_is_named_once_and_sent_to_what_removes_it() {
 fn the_refusal_before_removing_the_setup_says_what_removes_front_door() {
     use engine::sweep::{Leftover, FRONT_DOOR};
     let item = |kind: &str, name: &str, delete: bool| Leftover { kind: kind.into(), name: name.into(), delete_url: delete.then(|| "https://management.azure.com/x".to_owned()), purge_url: None, billable: true, held: false };
-    let front_door = item(FRONT_DOOR, &engine::juice_waf::home_label(), false);
+    let front_door = item(FRONT_DOOR, &engine::juice_waf::FrontDoor::open_to("abc123", "")[0].label(), false);
     let only = super::runs::billing_refusal(std::slice::from_ref(&front_door));
     assert_eq!(
         only,
         format!(
             "Not done: still costs money: {}. Remove Front Door with Save cost, or with Dehydrate lab and Front Door set to Remove (command line: save-cost --yes, or dehydrate --yes --undo-tenant-wide juice-waf-home), before removing the tenant setup.",
-            engine::juice_waf::home_label()
+            engine::juice_waf::FrontDoor::open_to("abc123", "")[0].label()
         )
     );
     assert!(!only.contains("Azure Front Door Azure Front Door") && !only.contains("Remove leftovers"), "{only}");
@@ -340,7 +340,7 @@ fn a_kept_line_that_still_bills_is_a_text_the_window_knows() {
     use engine::{juice_waf, kept_and_billing};
     assert_eq!(kept_and_billing(juice_waf::HOME_KEPT), juice_waf::HOME_KEPT_BILLING);
     assert!(juice_waf::HOME_KEPT_BILLING.starts_with(engine::KEPT_BILLING) && juice_waf::HOME_KEPT_BILLING.ends_with(juice_waf::HOME_KEPT.trim_start_matches("Kept: ")));
-    assert_eq!(engine::Residual { label: juice_waf::home_label(), reason: juice_waf::HOME_KEPT_BILLING.into(), portal_url: None }.kind(), engine::ResidualKind::KeptBilling);
+    assert_eq!(engine::Residual { label: juice_waf::FrontDoor::open_to("abc123", "")[0].label(), reason: juice_waf::HOME_KEPT_BILLING.into(), portal_url: None }.kind(), engine::ResidualKind::KeptBilling);
     // Any other kept line: sentences the catalog holds one by one.
     assert_eq!(kept_and_billing("Kept: you chose to leave it. It serves the whole tenant. You can undo it later from Dehydrate."), format!("{} It serves the whole tenant. You can undo it later from Dehydrate.", engine::KEPT_BILLING));
     assert_eq!(kept_and_billing("Kept: you chose to leave it."), engine::KEPT_BILLING);

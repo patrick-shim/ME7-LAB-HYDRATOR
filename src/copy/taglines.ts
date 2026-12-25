@@ -6,7 +6,7 @@
  */
 import { mark } from "../i18n";
 
-export const PRODUCT_NAME = "E7 Lab Hydrator";
+export const PRODUCT_NAME = "Microsoft ME7 Lab Hydrator";
 export const PRODUCT_TAGLINE = mark("From identity to iSOC. One tenant, one run.");
 export const PRODUCT_SUBLINE =
   mark("A complete Microsoft 365 E7 lab in your own tenant: identity, devices, network, data, signals, Defender, AI agents, Agent 365, Perception and iSOC (the unified security operations view, where incidents, hunting, Sentinel and Perception meet in the Defender portal). Built by the app, taken down by the app, with nothing left on the bill.");

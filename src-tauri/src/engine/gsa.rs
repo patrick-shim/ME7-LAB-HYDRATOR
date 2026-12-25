@@ -186,7 +186,7 @@ if ($p.ExitCode -notin 0, 3010) { throw "Installer exit code $($p.ExitCode)" }
 "#;
 
 pub fn script_name(lab_id: &str) -> String {
-    format!("E7 Lab {lab_id} Global Secure Access client")
+    super::naming::named(lab_id, format!("ME7 Lab {lab_id} Global Secure Access client"))
 }
 
 /// What Intune holds of a platform script an earlier run made, for a step
@@ -323,7 +323,7 @@ impl Step for GsaClient {
     }
 
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
-        let description = format!("Installs the Global Secure Access client on {} devices. Managed by E7 Lab Hydrator.", ctx.lab.group_name());
+        let description = super::naming::named(&ctx.lab.lab_id, format!("Installs the Global Secure Access client on {} devices. Managed by Microsoft ME7 Lab Hydrator.", ctx.lab.group_name()));
         let id = ensure_platform_script(ctx, &script_name(&ctx.lab.lab_id), &description, "install-gsa-client.ps1", CLIENT_SCRIPT).await?;
         let vm = ctx.vm_name()?;
         if !matches!(VmAgents::intune_state(ctx, &id, &vm).await?.as_deref(), Some("fail") | Some("scriptError")) {

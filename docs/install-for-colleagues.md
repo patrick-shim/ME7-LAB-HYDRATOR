@@ -1,4 +1,4 @@
-# E7 Lab Hydrator: install and first run
+# Microsoft ME7 Lab Hydrator: install and first run
 
 > [!IMPORTANT]
 > **ATTENTION: you need all three of these before you start.**
@@ -11,8 +11,8 @@ You don't need any developer tools. You also need a Windows 10 or 11 PC (Intel, 
 ## Install
 
 1. Download the installer for your PC. These links always give the newest version:
-   - Windows (Intel, AMD or ARM; it picks the right version for your PC): https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest/download/E7-Lab-Hydrator-windows-setup.exe
-   - Mac with Apple silicon: https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest/download/E7-Lab-Hydrator-macos-apple-silicon.dmg
+   - Windows (Intel, AMD or ARM; it picks the right version for your PC): https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest/download/ME7-Lab-Hydrator-windows-setup.exe
+   - Mac with Apple silicon: https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest/download/ME7-Lab-Hydrator-macos-apple-silicon.dmg
 
    Release notes and checksums: https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest. Run the file you downloaded.
 2. Edge and Windows each warn about the download once, because the installer is not code-signed yet (signing through SignPath Foundation is on its way). Follow [First run on Windows](#first-run-on-windows) below: **Keep → Keep anyway** in Edge, then **More info → Run anyway** in Windows. **On a Mac, follow [On a Mac](#on-a-mac) below instead.**
@@ -23,8 +23,8 @@ You don't need any developer tools. You also need a Windows 10 or 11 PC (Intel, 
 
    After copying the app, the installer shows **Getting your PC ready** with one row for each of these: a spinner while it works, then a tick or a cross with the reason. Each install is checked afterwards (PowerShell 7 must start, each module must load) and tried up to three times. **Try again** repeats what failed, **Open the log** shows the details, and you can always finish: after a minute **Next** works while the check carries on, and the app's **This computer** check picks up anything left. After 25 minutes the page stops waiting and says setup is still working in the background (an administrator prompt may be waiting behind another window); finish, and the app checks again when it starts.
 
-   The installer's details list what it found and did, and so do `install.log` and `prerequisites.log` in `%LOCALAPPDATA%\E7LabHydrator\logs`. To skip these checks, run the installer with `/NOPREREQS`. Silent installs (`/S`) never show the administrator prompt: they add WebView2 when it is missing and the modules, never PowerShell 7. To check again later without reinstalling, run `& "$env:LOCALAPPDATA\E7 Lab Hydrator\e7lab.cmd" prereqs` in PowerShell (add `--check-only` to only look); it ends with `READY` or what is still missing. The modules are optional, so a blocked PowerShell Gallery still ends with `READY`.
-4. Start **E7 Lab Hydrator** from the Start menu.
+   The installer's details list what it found and did, and so do `install.log` and `prerequisites.log` in `%LOCALAPPDATA%\ME7LabHydrator\logs`. To skip these checks, run the installer with `/NOPREREQS`. Silent installs (`/S`) never show the administrator prompt: they add WebView2 when it is missing and the modules, never PowerShell 7. To check again later without reinstalling, run `& "$env:LOCALAPPDATA\Microsoft ME7 Lab Hydrator\me7lab.cmd" prereqs` in PowerShell (add `--check-only` to only look); it ends with `READY` or what is still missing. The modules are optional, so a blocked PowerShell Gallery still ends with `READY`.
+4. Start **Microsoft ME7 Lab Hydrator** from the Start menu.
 
 **You install once.** From then on the app updates itself: when it starts and no lab run is going on, it installs the newest published version and restarts, then shows what changed. It installs only an update signed with the project's update key, and a download that fails installs nothing. While the app stays open it retries a failed check a few times and looks again every 6 hours, and installs at the next start (or at once with **Check for updates**), never in the middle of your work. When it cannot update by itself, it offers **Download the newest version**. Your labs, sign-ins and logs stay as they are. To stay on a version, untick **Install updates automatically** under **App settings** (or `cli update --auto off`).
 
@@ -40,28 +40,28 @@ You don't need any developer tools. You also need a Windows 10 or 11 PC (Intel, 
 
 Until the installer is code-signed, Edge and Windows each warn about it once. To get past both:
 
-![Four steps to open the Windows installer: in Edge's downloads choose Keep, then Keep anyway; in Windows protected your PC choose More info, then Run anyway](img/install/windows-first-run.png)
+![Four steps to open the Windows installer: in Edge's downloads choose Keep, then Keep anyway; in Windows protected your PC choose More info, then Run anyway](img/windows-first-run.png)
 
 1. In Edge's downloads, point at the file and choose **…** (More actions), then **Keep**.
-2. In **Make sure you trust E7-Lab-Hydrator-windows-setup.exe before you open it**, open the arrow next to **Delete** and choose **Keep anyway**. Older versions of Edge show **Show more → Keep anyway** instead.
+2. In **Make sure you trust ME7-Lab-Hydrator-windows-setup.exe before you open it**, open the arrow next to **Delete** and choose **Keep anyway**. Older versions of Edge show **Show more → Keep anyway** instead.
 3. Open the installer. When **Windows protected your PC** appears, choose **More info**.
-4. Check that the app is **E7-Lab-Hydrator-windows-setup.exe**, then choose **Run anyway**.
+4. Check that the app is **ME7-Lab-Hydrator-windows-setup.exe**, then choose **Run anyway**.
 
 ## On a Mac
 
 The Mac app is signed, but not by an Apple Developer ID, and it is not notarized by Apple. Your browser marks every file it downloads as "downloaded from the internet", and macOS blocks a marked app that Apple has not notarized. So the Terminal line in step 2 is required on every Mac, once per download. After that the app opens normally.
 
-![Two steps on a Mac: drag E7 Lab Hydrator onto Applications in the disk image window, then in Terminal run xattr -cr "/Applications/E7 Lab Hydrator.app"](img/install/mac-first-run.png)
+![Two steps on a Mac: drag Microsoft ME7 Lab Hydrator onto Applications in the disk image window, then in Terminal run xattr -cr "/Applications/Microsoft ME7 Lab Hydrator.app"](img/mac-first-run.png)
 
-1. Open the `.dmg` you downloaded. Its window shows the app on the left and the Applications folder on the right: drag the app onto **Applications**.
+1. Open the `.dmg` you downloaded. Its window shows the app on the left and the Applications folder on the right: drag the app onto **Applications**. If Applications still has **E7 Lab Hydrator**, the app's name before 1.0.62, quit it first and drag it to the Trash: your labs, settings and sign-ins move to the new app.
 2. Open **Terminal** (Applications > Utilities) and run this one line:
 
    ```
-   xattr -cr "/Applications/E7 Lab Hydrator.app"
+   xattr -cr "/Applications/Microsoft ME7 Lab Hydrator.app"
    ```
 
    This removes the "downloaded from the internet" mark that makes macOS block the app. Nothing is printed when it works: the next prompt simply appears. If you see "No such file", the app is not in Applications yet: do step 1 first.
-3. Open **E7 Lab Hydrator** from Applications.
+3. Open **Microsoft ME7 Lab Hydrator** from Applications.
 
 **Or one Terminal line does all of it**, with no `xattr` step: it downloads the newest release, checks it against the release's `SHA256SUMS` and its signature, quits the app if it is open, and puts it in Applications, then opens it.
 
@@ -69,36 +69,36 @@ The Mac app is signed, but not by an Apple Developer ID, and it is not notarized
 curl -fsSL https://raw.githubusercontent.com/patrick-shim/ME7-LAB-HYDRATOR/main/scripts/install-mac.sh | bash
 ```
 
-On a standard (not administrator) account, both ways work best with the app in the **Applications folder in your home folder** (Finder > Go > Home; make a folder named Applications there if there is none): the one-line install puts it there by itself, and updates then install without a password. In /Applications on a standard account, each update asks for an administrator's name and password, and **This computer** says so. For the `xattr` line, use `~/Applications/"E7 Lab Hydrator.app"` as the path.
+On a standard (not administrator) account, both ways work best with the app in the **Applications folder in your home folder** (Finder > Go > Home; make a folder named Applications there if there is none): the one-line install puts it there by itself, and updates then install without a password. In /Applications on a standard account, each update asks for an administrator's name and password, and **This computer** says so. For the `xattr` line, use `~/Applications/"Microsoft ME7 Lab Hydrator.app"` as the path.
 
-Without Terminal: open the app once, choose **Done** (or **Cancel**), then go to **System Settings > Privacy & Security**, scroll down to **"E7 Lab Hydrator" was blocked**, choose **Open Anyway** and confirm with your Mac password. (On macOS 14 and earlier, right-clicking the app and choosing **Open** also works.)
+Without Terminal: open the app once, choose **Done** (or **Cancel**), then go to **System Settings > Privacy & Security**, scroll down to **"Microsoft ME7 Lab Hydrator" was blocked**, choose **Open Anyway** and confirm with your Mac password. (On macOS 14 and earlier, right-clicking the app and choosing **Open** also works.)
 
 If macOS says the app **"is damaged and can't be opened"**, choose **Cancel**, not **Move to Trash**, and run the Terminal line in step 2. The app is not damaged: this is how macOS reports an app that Apple has not notarized.
 
 **PowerShell 7.** Optional: the app uses it only to read the Purview settings itself, and without it you confirm that step in the portal. Tenant setup and the lab do not need it. To add it, open **Readiness > Check this computer** and choose **Fix everything**. The app downloads PowerShell 7 from Microsoft, checks that Microsoft signed it and Apple notarized it, and macOS asks for your password to install it (when your Mac account is not an administrator, for an administrator's name and password: your IT team can type them, or install PowerShell 7 from Self Service or Company Portal); then the app adds the two optional PowerShell modules for your user. Each step is tried up to three times, and a row that still fails has **Try again**. You can open the check any time from the **Readiness** page.
 
-To do it yourself instead: `brew install powershell`, or the Apple silicon `.pkg` from https://aka.ms/powershell-release?tag=lts. The app finds PowerShell 7 in `/opt/homebrew/bin`, `/usr/local/bin` or `/usr/local/microsoft/powershell/7`, even when you start the app from the Dock. From Terminal: `e7lab prereqs` (the function below) runs the same check and fix, and ends with `READY` or says what is missing.
+To do it yourself instead: `brew install powershell`, or the Apple silicon `.pkg` from https://aka.ms/powershell-release?tag=lts. The app finds PowerShell 7 in `/opt/homebrew/bin`, `/usr/local/bin` or `/usr/local/microsoft/powershell/7`, even when you start the app from the Dock. From Terminal: `me7lab prereqs` (the function below) runs the same check and fix, and ends with `READY` or says what is missing.
 
 A Mac app that opens with no warning at all needs an Apple Developer ID certificate and Apple's notarization, which the project does not have yet. Until then, the Terminal line in step 2 is a must on every Mac, once per download (a new version downloaded from the internet needs it again). Updates the app installs itself are not downloaded by a browser, so macOS does not mark them and they should open without it.
 
-The command line on a Mac: add this function to `~/.zshrc` once and open a new Terminal window. It finds the app in Applications in your home folder or in /Applications:
+The command line on a Mac: add this function to `~/.zshrc` once and open a new Terminal window. It finds the app in Applications in your home folder or in /Applications, also where an update could not change the app's name from E7 Lab Hydrator:
 
 ```
-e7lab() { local app="$HOME/Applications/E7 Lab Hydrator.app"; [ -d "$app" ] || app="/Applications/E7 Lab Hydrator.app"; "$app/Contents/MacOS/e7-lab-hydrator" cli "$@"; }
+me7lab() { local app; for app in ~/Applications/"Microsoft ME7 Lab Hydrator.app" /Applications/"Microsoft ME7 Lab Hydrator.app" /Applications/"E7 Lab Hydrator.app"; do [ -d "$app" ] && break; done; "$app/Contents/MacOS/me7-lab-hydrator" cli "$@"; }
 ```
 
-Then type `e7lab <command>`.
+Then type `me7lab <command>`.
 
-Logs and settings are in `~/Library/Application Support/E7LabHydrator`.
+Logs and settings are in `~/Library/Application Support/ME7LabHydrator`.
 
 **A company-managed Mac.** Your organisation may block apps that Apple has not notarized, and then neither the Terminal line nor **Open Anyway** helps, or Terminal itself may be blocked. Ask IT whether they can allow the app; they may ask for its bundle ID, `com.me7labs.hydrator`, and the release's `SHA256SUMS` to check the download. Otherwise use a Mac without that policy, or a Windows PC.
 
 **Uninstall on a Mac.** Uninstalling never changes the tenant, so dehydrate a lab you no longer want first.
 
 1. Quit the app.
-2. In Terminal, forget the sign-ins kept on this computer: `e7lab forget-sign-ins` (the function above), or, if you have not added it, use the full path with `~/Applications` in place of `/Applications` when the app is there.
-3. Drag **E7 Lab Hydrator** from Applications (or Applications in your home folder) to the Trash.
-4. To remove its data too, delete `~/Library/Application Support/E7LabHydrator`. It holds your labs' record of changes, which Dehydrate uses: keep it while a lab is still built, and a new install continues those labs. macOS keeps the window's web data under the app's ID in `~/Library/WebKit/com.me7labs.hydrator` and `~/Library/Caches/com.me7labs.hydrator`; delete those folders too if they are there.
+2. In Terminal, forget the sign-ins kept on this computer: `me7lab forget-sign-ins` (the function above), or, if you have not added it, use the full path with `~/Applications` in place of `/Applications` when the app is there.
+3. Drag **Microsoft ME7 Lab Hydrator** from Applications (or Applications in your home folder) to the Trash.
+4. To remove its data too, delete `~/Library/Application Support/ME7LabHydrator`. It holds your labs' record of changes, which Dehydrate uses: keep it while a lab is still built, and a new install continues those labs. macOS keeps the window's web data under the app's ID in `~/Library/WebKit/com.me7labs.hydrator` and `~/Library/Caches/com.me7labs.hydrator`; delete those folders too if they are there.
 
 
 ## First run (about 10 minutes, plus waiting time for the VM)
@@ -117,7 +117,7 @@ When you're finished with the lab, use **Dehydrate**. It removes everything the 
 ## If something goes wrong
 
 - **Edge has no Keep anyway, or Windows has no Run anyway** (only **Don't run**): a policy on this PC blocks unsigned downloads (SmartScreen set so that its warnings cannot be bypassed, or Smart App Control), and there is no way past it on that PC. Ask IT to allow the installer, or use another computer. A PC in Windows S mode runs only apps from the Microsoft Store and cannot run the installer at all; switching out of S mode is free but cannot be undone (Settings, under Activation).
-- **The installer finished but the app does not open, or something on Getting your PC ready failed**: `install.log` and `prerequisites.log` in `%LOCALAPPDATA%\E7LabHydrator\logs` say what happened. In the app, **Readiness** > **Check this computer** > **Save diagnostics** puts them in one zip to send, no lab needed.
+- **The installer finished but the app does not open, or something on Getting your PC ready failed**: `install.log` and `prerequisites.log` in `%LOCALAPPDATA%\ME7LabHydrator\logs` say what happened. In the app, **Readiness** > **Check this computer** > **Save diagnostics** puts them in one zip to send, no lab needed.
 - **A module shows a cross, or Windows Security says the PowerShell Gallery is blocked**: your organisation blocks the public Gallery. The app installs the modules from your organisation's own package feed when your PC has one (in PowerShell, `Get-PSRepository` lists it), so open **Readiness > Check this computer** and choose **Fix everything** again. If no feed is listed, ask IT for the approved source: the app never adds the PowerShell Gallery back to a PC where it was removed. The app works without the modules: tenant setup needs none, and the Purview step reads its settings directly.
 - **The app says your organisation's PowerShell policy blocks its scripts**: only the optional Purview check is affected. Confirm the Purview step in the portal instead (the step lists what to turn on). Tenant setup and the lab do not use PowerShell.
 - **A network row says a proxy or firewall answered instead of Microsoft**: something on this network put its own page in place of Microsoft's answer. Ask IT to allow the address the row names, then choose **Check again**.

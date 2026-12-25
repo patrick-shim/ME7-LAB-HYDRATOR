@@ -231,9 +231,9 @@ async fn conditional_access(ctx: &StepCtx<'_>, found: &mut Findings) {
             continue;
         };
         found.notes.push(format!(
-            "Conditional Access policy \"{}\" applies to every user and {what}, so the lab users may sign in only on the lab desktop, not on this computer. To use them here, add the lab group LAB-E7-{} to that policy's exclusions (Entra admin center > Protection > Conditional Access > {} > Users > Exclude). The app does not change your policies.",
+            "Conditional Access policy \"{}\" applies to every user and {what}, so the lab users may sign in only on the lab desktop, not on this computer. To use them here, add the lab group {} to that policy's exclusions (Entra admin center > Protection > Conditional Access > {} > Users > Exclude). The app does not change your policies.",
             s(policy, "displayName"),
-            ctx.lab.lab_id,
+            ctx.lab.group_name(),
             s(policy, "displayName")
         ));
     }

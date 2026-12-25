@@ -10,19 +10,19 @@ The app creates the "Auto from connector" EDR policy itself, and if that is refu
 
 1. Intune admin center > **Endpoint security** > **Endpoint detection and response** > **Create policy**.
 2. Platform **Windows**, profile **Endpoint detection and response** > **Create**.
-3. Name it `E7 Lab <id> EDR onboarding`.
+3. Name it `ME7 Lab <id> EDR onboarding`.
 4. Set **Microsoft Defender for Endpoint client configuration package type** to **Auto from connector**.
-5. Assign it to `LAB-E7-<id>` and choose **Create**.
+5. Assign it to `LAB-ME7-<id>` and choose **Create**.
 6. In the app, choose **Check now**.
 
-**Done when:** the policy is assigned to the lab group. Within about 30 minutes the VM shows in Defender > **Assets** > **Devices**, and the `Sense` service runs on it. To speed this up, run **Sync** on the VM: Settings > Accounts > Access work or school > Info. The step offers the advanced hunting query **Is the lab VM (e7lab-<id>…) reporting to Defender for Endpoint?** (also under [AI agents on the lab VM](#ai-agents-on-the-lab-vm-defender-discovery)) to see it there.
+**Done when:** the policy is assigned to the lab group. Within about 30 minutes the VM shows in Defender > **Assets** > **Devices**, and the `Sense` service runs on it. To speed this up, run **Sync** on the VM: Settings > Accounts > Access work or school > Info. The step offers the advanced hunting query **Is the lab VM (me7-MMDD-HHMM…) reporting to Defender for Endpoint?** (also under [AI agents on the lab VM](#ai-agents-on-the-lab-vm-defender-discovery)) to see it there.
 
 ## Connect the workspace to the Defender portal
 
 **Do it for me** does this in the app's Defender window. If you prefer the portal:
 
 1. Open https://security.microsoft.com/sentinelsettings/siem-workspaces (Defender > **System** > **Settings** > **Microsoft Sentinel** > **SIEM workspaces**).
-2. Find `law-e7lab-<id>`, click **⋮** next to it, then **Connect**.
+2. Find `law-me7lab-<id>`, click **⋮** next to it, then **Connect**.
 3. Choose **Connect and set as primary** instead only if no workspace in the list says Primary.
 
 **Done when:** the workspace shows **Connected**. The Defender XDR connector appears on the workspace a few minutes later, and that is what **Check now** checks.
@@ -54,7 +54,7 @@ The step **Check Perception's prerequisites** reads each item and lists it as **
 Open https://security.microsoft.com/ (Perception is on the home page).
 
 1. Defender portal > **Perception** > **Set up Perception**.
-2. Review the cost estimate, then **Enable pay as you go**. Bill it to the lab subscription and `rg-e7lab-<id>`.
+2. Review the cost estimate, then **Enable pay as you go**. Bill it to the lab subscription and `rg-me7lab-<id>`.
 3. Pick only the agents you want; billing is per agent outcome.
 4. Give `lab-analyst` run and view access.
 
@@ -71,7 +71,7 @@ In the app: the step **Give Perception's agents the access setup leaves out**, r
 | Agent | What the app grants | Why |
 | --- | --- | --- |
 | Recon Agent (its agent identity) | Microsoft Graph application permissions User.Read.All, Organization.Read.All, GroupMember.Read.All, Application.Read.All, DelegatedPermissionGrant.Read.All, Policy.Read.All, RoleManagement.Read.Directory and AuditLog.Read.All; Azure Reader, Key Vault Reader, Log Analytics Reader and Security Reader on the lab subscription | It maps attack paths across the directory and the subscription. Without these Perception shows it as **Configuration needed** |
-| Attack Investigation Agent (its agent user) | Entra Security Reader, and Microsoft Sentinel Reader on the lab's Log Analytics workspace `law-e7lab-<id>` | Security Reader for app governance alerts in its investigations; Sentinel Reader for Sentinel data in a workspace that Defender unified RBAC does not cover, such as the lab's |
+| Attack Investigation Agent (its agent user) | Entra Security Reader, and Microsoft Sentinel Reader on the lab's Log Analytics workspace `law-me7lab-<id>` | Security Reader for app governance alerts in its investigations; Sentinel Reader for Sentinel data in a workspace that Defender unified RBAC does not cover, such as the lab's |
 | Web App Risk Reduction Agent (its agent identity and its agent user) | Azure Reader on the lab subscription, once for each | It reads the web apps it protects (the lab's Juice Shop) in the subscriptions that host them. Perception signs in to Azure as the agent user, so the agent user needs the role as well as the identity |
 | Risk Reduction Agent (its agent identity and its agent user) | Entra Security Reader, once for each | Microsoft asks for it on the agent identity itself, under the heading for the agent user's roles. Perception's agents read Microsoft Graph and Defender as their agent user, so the app gives it to both |
 
@@ -112,10 +112,10 @@ In the app: the **Add Juice Shop's DNS records at your DNS provider** step, only
 In the app: the step **Watch the domain with Defender for Identity**, only with the Active Directory and Defender for Identity option. The app activates the sensor on the lab's domain controller itself through Microsoft Graph. Some demo tenants refuse that API although the lab app has the permission; there the step shows **Your turn** with these clicks.
 
 1. Defender portal (security.microsoft.com), as a Security Administrator: **Settings** > **Identities** > **Sensors**, the item **Domain controller ready for activation** (or the **Activation** tab).
-2. Select the lab's domain controller, `e7dc-MMDD-HHMM` (such as `e7dc-1221-2100`; the step names it), and choose **Activate**.
+2. Select the lab's domain controller, `me7dc-MMDD-HHMM` (such as `me7dc-1221-2100`; the step names it), and choose **Activate**.
 3. Activate only that one. A domain controller of an earlier lab can still be listed there after its Dehydrate, because Defender keeps a removed server's record until it is inactive after 7 days. That server is gone: leave it.
 
-**Done when:** after **Check now** or **Continue hydrating**, the step sees the sensor run from the activity Defender for Identity records on the domain controller, read through advanced hunting (in the tenant the app was tested in, about 30 to 40 minutes after **Activate**). The next step then sends the identity signals by itself. For alerts soon after, turn on **Settings** > **Identities** > **Adjust alert thresholds** > **Recommended test mode**, and tag `e7lab-honeytoken` as a honeytoken under **Settings** > **Identities** > **Entity tags**; the **Active Directory** page has a button for each.
+**Done when:** after **Check now** or **Continue hydrating**, the step sees the sensor run from the activity Defender for Identity records on the domain controller, read through advanced hunting (in the tenant the app was tested in, about 30 to 40 minutes after **Activate**). The next step then sends the identity signals by itself. For alerts soon after, turn on **Settings** > **Identities** > **Adjust alert thresholds** > **Recommended test mode**, and tag `me7lab-honeytoken` as a honeytoken under **Settings** > **Identities** > **Entity tags**; the **Active Directory** page has a button for each.
 
 ## Global Secure Access
 
@@ -135,7 +135,7 @@ Agent 365 must be activated once per tenant. Until it is, published Foundry agen
 1. Microsoft 365 admin center (admin.cloud.microsoft) > **Agents**.
 2. Follow the Agent 365 activation prompt and accept the terms.
 
-**Done when:** **Agents** > **All agents** lists the tenant's agents. The lab's Foundry agent `e7lab-<id>-helpdesk` shows there.
+**Done when:** **Agents** > **All agents** lists the tenant's agents. The lab's Foundry agent `me7lab-<id>-helpdesk` shows there.
 
 ## Frontier preview (Global Administrator)
 
@@ -157,16 +157,16 @@ In the app: the **Let Agent 365 discover the gateway's MCP servers** step, only 
 1. Microsoft 365 admin center (admin.cloud.microsoft) > **Agents** > **Settings** > **Gateways**. Sign in as a Global Administrator; an AI Administrator cannot do this.
 2. Turn on **Microsoft Azure** and accept the permissions. This is a one-time consent for the tenant.
 
-**Done when:** after a few minutes, **Agents** > **Tools** > **MCP servers** lists the lab's weather server (**E7 Lab \<lab id\> weather**) with source **AI Gateway** and the lab's gateway (aigw-e7-\<month, day, hour and minute of the lab id, as 1221-2100\>-\<first 4 characters of your tenant id\>, or aigw-e7lab-\<lab id\> for a lab made before 1.0.40) as publisher. Refresh the page if it is not there yet.
+**Done when:** after a few minutes, **Agents** > **Tools** > **MCP servers** lists the lab's weather server (**ME7 Lab \<lab id\> weather**) with source **AI Gateway** and the lab's gateway (aigw-me7-\<month, day, hour and minute of the lab id, as 1221-2100\>-\<first 4 characters of your tenant id\>) as publisher. Refresh the page if it is not there yet.
 
 ## The sample agent: where to chat with it
 
-Hydrate builds the Foundry agent `e7lab-<id>-helpdesk`. With the MCP server option on, it also gives the agent the weather tool and asks it about the weather once. Then the app publishes the agent to Teams and Microsoft 365 Copilot as **E7 Lab helpdesk \<id\>**. Every place below uses the same agent, model and tools. If Foundry kept an agent of the usual name that it cannot delete, the lab's agent is `e7lab-<id>-helpdesk-<yymmddHHMM>` instead: **Agent chat** names the one in use.
+Hydrate builds the Foundry agent `me7lab-<id>-helpdesk`. With the MCP server option on, it also gives the agent the weather tool and asks it about the weather once. Then the app publishes the agent to Teams and Microsoft 365 Copilot as **ME7 Lab helpdesk \<id\>**. Every place below uses the same agent, model and tools. If Foundry kept an agent of the usual name that it cannot delete, the lab's agent is `me7lab-<id>-helpdesk-<yymmddHHMM>` instead: **Agent chat** names the one in use.
 
 - **In the app:** **Agent chat**. Type a question, or pick a suggestion. Each answer shows the tools the agent called through the gateway, with what each sent and got back. **New conversation** starts again. On the command line: `cli agent-chat --lab <lab> --message "What is the weather in Seattle?"`; pass the `CONVERSATION` line it prints as `--conversation <id>` to go on in the same conversation.
-- **In Foundry:** https://ai.azure.com > project `lab-<id>` > **Agents** > `e7lab-<id>-helpdesk` > **Playground**.
-- **In Microsoft 365 Copilot:** https://m365.cloud.microsoft/chat > **Agents** > **Your agents** (or **Built by your org** once an organization-wide agent is approved) > **E7 Lab helpdesk \<id\>**.
-- **In Teams:** **Apps** > search for **E7 Lab helpdesk \<id\>**.
+- **In Foundry:** https://ai.azure.com > project `lab-<id>` > **Agents** > `me7lab-<id>-helpdesk` > **Playground**.
+- **In Microsoft 365 Copilot:** https://m365.cloud.microsoft/chat > **Agents** > **Your agents** (or **Built by your org** once an organization-wide agent is approved) > **ME7 Lab helpdesk \<id\>**.
+- **In Teams:** **Apps** > search for **ME7 Lab helpdesk \<id\>**.
 
 A newly published agent can take up to an hour to show in Copilot. Teams can list it hours after Copilot does (seen live: more than three hours); until then, use it in Copilot. Even once Teams lists it, a Teams chat with it can stay silent while Copilot answers (seen live on the day of a publish); use Copilot then, and try Teams again later. Copilot and Teams answer without streaming or citations, and files you upload there do not reach the agent.
 
@@ -174,21 +174,21 @@ A newly published agent can take up to an hour to show in Copilot. Teams can lis
 
 | What | Name | Where to see it |
 |---|---|---|
-| Foundry agent | `e7lab-<id>-helpdesk` | Foundry portal > project `lab-<id>` > **Agents** |
-| Teams and Microsoft 365 Copilot app | **E7 Lab helpdesk \<id\>** | Teams admin center > **Teams apps** > **Manage apps**; Microsoft 365 admin center > **Agents** > **All agents** |
-| Entra agent blueprint | `<Foundry resource>-lab-<id>-e7lab-<id>-helpdesk-<5 characters>-AgentIdentityBlueprint` (the Foundry resource is `aif-e7lab-<id>-<tenant>`, or `aif-e7lab-<id>` for a lab made before 1.0.40) | Entra admin center > **Entra ID** > **Agents** > **Agent blueprints** |
+| Foundry agent | `me7lab-<id>-helpdesk` | Foundry portal > project `lab-<id>` > **Agents** |
+| Teams and Microsoft 365 Copilot app | **ME7 Lab helpdesk \<id\>** | Teams admin center > **Teams apps** > **Manage apps**; Microsoft 365 admin center > **Agents** > **All agents** |
+| Entra agent blueprint | `<Foundry resource>-lab-<id>-me7lab-<id>-helpdesk-<5 characters>-AgentIdentityBlueprint` (the Foundry resource is `aif-me7lab-<id>-<tenant>`) | Entra admin center > **Entra ID** > **Agents** > **Agent blueprints** |
 | Entra agent identity | listed under its blueprint | Entra admin center > **Entra ID** > **Agents** > **Agent identities** |
 
 Foundry makes the blueprint and its agent identity and names them itself; no app can choose those names. The 5 characters are the start of the agent's id, and the Teams app's id starts with the same 5. The project has one more blueprint of its own, `<Foundry resource>-lab-<id>-AgentIdentityBlueprint`. A lab keeps one agent: one agent blueprint and one Teams app. Each new agent (after a Dehydrate and Hydrate, or when the agent is made again) gets a new blueprint and a new Teams app with the same name, and Microsoft keeps the earlier ones; a Teams chat with an earlier copy never answers. So:
 
 - **Hydrate** deletes the Teams copies and agent blueprints of the agents the lab had before, right after it publishes the current one, and the publish step says what it deleted and names the current blueprint. It tells the current app apart by its version, by the agent that answers in it and by its id, and deletes nothing when it cannot tell for sure: then the step names the earlier copies and where to delete them by hand.
 - **Dehydrate** deletes every Teams copy and blueprint with the lab's name once it has deleted the agent. Deleting a blueprint deletes its agent identity too (Entra keeps both restorable for 30 days). The Entra admin center cannot delete an agent identity on its own: delete its blueprint.
-- Deleting the Teams copies needs the lab app's **AppCatalog.ReadWrite.All** permission; deleting a blueprint needs a Global Administrator, Agent ID Administrator or Cloud Application Administrator role on your account. A tenant set up without that permission: choose **Set up this tenant again** on **Connect** once, as a Global Administrator. Until then the app names what is left and where to delete it: the Teams admin center > **Teams apps** > **Manage apps** > search **E7 Lab helpdesk \<id\>** > open the copy whose app version the app names (the agent in use has the same name, so check the version) > **Actions** > **Delete**, and **Entra ID** > **Agents** > **Agent blueprints**.
+- Deleting the Teams copies needs the lab app's **AppCatalog.ReadWrite.All** permission; deleting a blueprint needs a Global Administrator, Agent ID Administrator or Cloud Application Administrator role on your account. A tenant set up without that permission: choose **Set up this tenant again** on **Connect** once, as a Global Administrator. Until then the app names what is left and where to delete it: the Teams admin center > **Teams apps** > **Manage apps** > search **ME7 Lab helpdesk \<id\>** > open the copy whose app version the app names (the agent in use has the same name, so check the version) > **Actions** > **Delete**, and **Entra ID** > **Agents** > **Agent blueprints**.
 - Microsoft's Teams service can list an older copy that it cannot delete (it answers that the app's tenant does not match yours, and the Teams admin center does not open it). The app says so in the publish step and does not list it as a change again, so the plan can finish. Leave it: it never answers and costs nothing. A delete that Microsoft refused for a role is not listed again either; only a delete that failed on Microsoft's side is tried once more on a later day.
 
-In Teams, use the current version, which the publish step names; add the current one from **Apps** (search for **E7 Lab helpdesk \<id\>**) and chat in the new chat it opens; a chat with an older copy stays silent, and Teams may not let you remove that copy. Do not approve an older version that waits in the Teams admin center for approval.
+In Teams, use the current version, which the publish step names; add the current one from **Apps** (search for **ME7 Lab helpdesk \<id\>**) and chat in the new chat it opens; a chat with an older copy stays silent, and Teams may not let you remove that copy. Do not approve an older version that waits in the Teams admin center for approval.
 
-**If the app's Publish step is refused**, publish by hand. This needs Foundry Project Manager on the Foundry resource, which the lab does not give: https://ai.azure.com > project `lab-<id>` > **Agents** > `e7lab-<id>-helpdesk` > **Publish** > **Microsoft 365 Copilot and Teams**. Then mark the step done in the app.
+**If the app's Publish step is refused**, publish by hand. This needs Foundry Project Manager on the Foundry resource, which the lab does not give: https://ai.azure.com > project `lab-<id>` > **Agents** > `me7lab-<id>-helpdesk` > **Publish** > **Microsoft 365 Copilot and Teams**. Then mark the step done in the app.
 
 **Removing it.** Dehydrate deletes the agent in Foundry, so the published entry stops answering, and deletes its Teams copies and agent blueprints (see above). Microsoft 365 Copilot can list the agent for a while longer; to take it off the list yourself:
 
@@ -201,10 +201,10 @@ In Teams, use the current version, which the publish step names; add the current
 In the app: the **Approve the sample agent for your organization** step. It waits for you only when **Lab options** > **Share the sample agent with your organization** is on (`cli options --lab <lab> --agent-share org`). Without that option the agent is published only for you and needs no approval. Microsoft offers no API for the approval, so choose **I've done it** when the end state below is true. Each app version waits for its own approval: when Hydrate publishes the agent again (for example after it was made again), the step waits for you again and names the version to approve.
 
 1. Microsoft 365 admin center: https://admin.cloud.microsoft/?#/agents/all/requested (**Agents** > **Requests**).
-2. Select **E7 Lab helpdesk \<id\>** with the version the step names (an older version may still be listed; leave it) and choose **Publish to store**.
+2. Select **ME7 Lab helpdesk \<id\>** with the version the step names (an older version may still be listed; leave it) and choose **Publish to store**.
 3. Choose who gets it (for the lab, **All users**), no pre-install, the default security template (**Default protection for agents**), accept its permissions, and choose **Publish**.
 
-**Done when:** the page says **You published E7 Lab helpdesk \<id\>**, and the agent shows under **Agents** > **All agents**. Within an hour everyone in the tenant finds it in Microsoft 365 Copilot under **Agents** > **Built by your org**.
+**Done when:** the page says **You published ME7 Lab helpdesk \<id\>**, and the agent shows under **Agents** > **All agents**. Within an hour everyone in the tenant finds it in Microsoft 365 Copilot under **Agents** > **Built by your org**.
 
 ## Purview Data Security Posture Management
 
@@ -227,9 +227,9 @@ The app runs this check itself while the step waits (during a run between its st
 2. Open advanced hunting: https://security.microsoft.com/v2/advanced-hunting (Defender > **Investigation & response** > **Hunting** > **Advanced hunting**).
 3. Paste one of the queries below into the query editor and choose **Run query**.
 
-In the app, each query is on the step with a **Copy query** button and already holds your lab ID. `cli queries --lab <lab> --step local-agents` prints them too. If you copy them from here, replace `<id>` with your lab ID. Each query sets its own time range, at most the last 30 days.
+In the app, each query is on the step with a **Copy query** button and already holds your lab ID. `cli queries --lab <lab> --step local-agents` prints them too. If you copy them from here, replace `me7-MMDD-HHMM` with the name of your lab's VM. Each query sets its own time range, at most the last 30 days.
 
-The queries find the lab's VMs by the start of their name, `e7lab-<id>`: a VM that a rebuild had to rename ends in `-2` to `-9`, and Defender can report the computer name with its domain after it. The app's own check matches the same way.
+The queries find the lab's VMs by the start of their name, `me7-MMDD-HHMM`: a VM that a rebuild had to rename ends in `-2` to `-9`, and Defender can report the computer name with its domain after it. The app's own check matches the same way.
 
 The app builds the queries from the lab, each time it shows the step, so they follow the lab after a Dehydrate and a new hydrate. Advanced hunting keeps 30 days of records, so a deleted VM's records stay there for up to 30 days under the same name. So the app records the time when it starts building a new VM, and when a Dehydrate that finished removes the lab. The lab's queries and the app's own check then leave out everything from before that time, with one more line after the time range, for example:
 
@@ -239,10 +239,10 @@ The app builds the queries from the lab, each time it shows the step, so they fo
 
 The tenant-wide query never has that line. The lab queries below are without it. After a rebuild, copy them from the app, or add the line with the time the VM was built.
 
-**AI agents Defender found on the lab VM (e7lab-<id>…)**, the same check the app makes. No rows yet means Defender has not reported an agent on the VM; that can take a few hours after the agent starts.
+**AI agents Defender found on the lab VM (me7-MMDD-HHMM…)**, the same check the app makes. No rows yet means Defender has not reported an agent on the VM; that can take a few hours after the agent starts.
 
 ```kusto
-// AI agents that Defender for Endpoint found on the lab's VMs (names starting with e7lab-<id>)
+// AI agents that Defender for Endpoint found on the lab's VMs (names starting with me7-MMDD-HHMM)
 AgentsInfo
 | where Timestamp > ago(30d)
 | where Platform == "LocalAgents"
@@ -250,7 +250,7 @@ AgentsInfo
 | where tostring(LifecycleStatus) !in~ ("Deleted", "Uninstalled")
 | extend AgentMetadata = RawAgentInfo.localAgentMetadata
 | extend Device = tostring(AgentMetadata.deviceName)
-| where Device startswith "e7lab-<id>"
+| where Device startswith "me7-MMDD-HHMM"
 | project LastSeen = Timestamp, Agent = Name, Vendor = tostring(AgentMetadata.vendor), Version, Device,
           Process = tostring(AgentMetadata.relatedProcess), Account = tostring(AgentMetadata.accountName)
 | sort by Agent asc
@@ -271,13 +271,13 @@ AgentsInfo
 | sort by Device asc, Agent asc
 ```
 
-**Is the lab VM (e7lab-<id>…) reporting to Defender for Endpoint?** Onboarding status and sensor health of each VM of the lab, newest first. An older row can be a VM that a rebuild replaced. No row means the VM is not onboarded yet; onboarding through Intune can take an hour or more after the VM starts.
+**Is the lab VM (me7-MMDD-HHMM…) reporting to Defender for Endpoint?** Onboarding status and sensor health of each VM of the lab, newest first. An older row can be a VM that a rebuild replaced. No row means the VM is not onboarded yet; onboarding through Intune can take an hour or more after the VM starts.
 
 ```kusto
-// Onboarding status and sensor health of the lab's VMs (names starting with e7lab-<id>)
+// Onboarding status and sensor health of the lab's VMs (names starting with me7-MMDD-HHMM)
 DeviceInfo
 | where Timestamp > ago(30d)
-| where DeviceName startswith "e7lab-<id>"
+| where DeviceName startswith "me7-MMDD-HHMM"
 | where isnotempty(OSPlatform)
 | summarize arg_max(Timestamp, *) by DeviceId
 | project LastSeen = Timestamp, DeviceName, OnboardingStatus, SensorHealthState,
@@ -291,8 +291,8 @@ DeviceInfo
 
 The step **Install Claude Desktop and OpenClaw on the lab VM** does this by itself. To see what it did, or to follow up on the VM:
 
-- **Intune:** Intune admin center > **Devices** > **Scripts and remediations** > **Platform scripts** > `E7 Lab <id> AI agents (Claude Desktop and OpenClaw)` > **Device status** shows whether Intune ran it on the VM. If Intune had not run it within 10 minutes, the app ran the same script with Azure Run Command, so Intune may later report it again; the script then finds everything in place.
-- **On the VM:** `C:\ProgramData\E7Lab\agents-install.log` lists each install step. Each person's start log is `%LOCALAPPDATA%\E7Lab\start-agents.log`, and the OpenClaw gateway's output is `%LOCALAPPDATA%\E7Lab\openclaw-gateway.log`. Task Scheduler > `E7Lab` > **Start AI agents** is the sign-in task.
+- **Intune:** Intune admin center > **Devices** > **Scripts and remediations** > **Platform scripts** > `ME7 Lab <id> AI agents (Claude Desktop and OpenClaw)` > **Device status** shows whether Intune ran it on the VM. If Intune had not run it within 10 minutes, the app ran the same script with Azure Run Command, so Intune may later report it again; the script then finds everything in place.
+- **On the VM:** `C:\ProgramData\ME7Lab\agents-install.log` lists each install step. Each person's start log is `%LOCALAPPDATA%\ME7Lab\start-agents.log`, and the OpenClaw gateway's output is `%LOCALAPPDATA%\ME7Lab\openclaw-gateway.log`. Task Scheduler > `ME7Lab` > **Start AI agents** is the sign-in task.
 - **Connect OpenClaw to a model:** OpenClaw runs without one. To chat with it, sign in to the VM and run `openclaw onboard` in a terminal, then follow its prompts. It asks for an AI provider and its key; use one your organization allows.
 - **Claude Desktop:** each person signs in with their own Claude account the first time it opens.
 

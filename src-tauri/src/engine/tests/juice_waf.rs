@@ -156,7 +156,7 @@ async fn juice_waf_builds_front_door_with_a_detection_policy_and_lets_the_agent_
     let items = tenant_wide_items(&journal, "abc123", &steps::catalog()).unwrap();
     let home = items.iter().find(|i| i.step_id == HOME_STEP).expect("Dehydrate offers Front Door");
     assert!(home.billing && home.default_undo, "Front Door bills every month: removed unless you keep it");
-    assert_eq!(home.changes, vec![juice_waf::home_label(), IDENTITY_LABEL.to_owned(), USER_LABEL.to_owned()], "Dehydrate lists Front Door and both grants");
+    assert_eq!(home.changes, vec![juice_waf::FrontDoor::open_to("abc123", "")[0].label(), IDENTITY_LABEL.to_owned(), USER_LABEL.to_owned()], "Dehydrate lists Front Door and both grants");
     assert!(!kept_steps(&items, None).contains(&HOME_STEP.to_owned()));
 }
 
@@ -270,7 +270,7 @@ async fn the_dns_step_shows_front_doors_values() {
 async fn dehydrate_removes_front_door_unless_kept() {
     use crate::engine::juice_waf::{DNS_KEPT, HOME_KEPT};
     let record = |journal: &Journal| {
-        journal.record("abc123", HOME_STEP, &Change::Created { label: juice_waf::home_label(), delete_url: format!("{BASE}resourceGroups/rg-e7lab-juice-waf?api-version=2021-04-01"), purge_url: None }).unwrap();
+        journal.record("abc123", HOME_STEP, &Change::Created { label: juice_waf::FrontDoor::open_to("abc123", "")[0].label(), delete_url: format!("{BASE}resourceGroups/rg-e7lab-juice-waf?api-version=2021-04-01"), purge_url: None }).unwrap();
         journal.record("abc123", juice_waf::STEP, &Change::Created { label: "OWASP Juice Shop e7lab-juice-waf".into(), delete_url: format!("{BASE}resourceGroups/rg-e7lab-shared/providers/Microsoft.App/containerApps/e7lab-juice-waf?api-version=2024-03-01"), purge_url: None }).unwrap();
         journal.record("abc123", juice_waf::DNS_STEP, &Change::Manual { label: "DNS records for juice-waf.contoso.com".into(), undo_hint: "x".into(), portal_url: juice_waf::FRONT_DOOR_DOC.into() }).unwrap();
     };
@@ -280,7 +280,7 @@ async fn dehydrate_removes_front_door_unless_kept() {
     let report = dehydrate(&waf_lab(), &api, &journal, &[], |_| {}).await.unwrap();
     assert_eq!(api.calls_matching(Method::Delete, RG).len(), 1, "Front Door's group goes by default");
     assert_eq!(api.calls_matching(Method::Delete, APP).len(), 1);
-    assert!(report.residuals.iter().any(|r| r.reason.contains("keep the CNAME for juice-waf.contoso.com") && r.reason.contains("new _dnsauth value")), "{:?}", report.residuals);
+    assert!(report.residuals.iter().any(|r| r.reason.contains("records for juice-waf.contoso.com") && r.reason.contains("the next Hydrate shows the records it needs")), "{:?}", report.residuals);
 
     let api = FakeApi::lenient();
     let journal = Journal::in_memory().unwrap();
@@ -299,7 +299,7 @@ async fn save_cost_removes_front_door_and_its_host_steps_start_over() {
     let api = FakeApi::lenient();
     let journal = Journal::in_memory().unwrap();
     let lab = waf_lab();
-    journal.record("abc123", HOME_STEP, &Change::Created { label: juice_waf::home_label(), delete_url: format!("{BASE}resourceGroups/rg-e7lab-juice-waf?api-version=2021-04-01"), purge_url: None }).unwrap();
+    journal.record("abc123", HOME_STEP, &Change::Created { label: juice_waf::FrontDoor::open_to("abc123", "")[0].label(), delete_url: format!("{BASE}resourceGroups/rg-e7lab-juice-waf?api-version=2021-04-01"), purge_url: None }).unwrap();
     journal.record("abc123", juice_waf::STEP, &Change::Created { label: "OWASP Juice Shop e7lab-juice-waf".into(), delete_url: format!("{BASE}resourceGroups/rg-e7lab-shared/providers/Microsoft.App/containerApps/e7lab-juice-waf?api-version=2024-03-01"), purge_url: None }).unwrap();
     // Front Door's own id is only the owner of its record: no run writes it as a step.
     for step in [juice_waf::STEP, juice_waf::DNS_STEP, juice_waf::DOMAIN_STEP] {
@@ -359,7 +359,7 @@ async fn save_cost_removes_front_door_and_its_host_steps_start_over() {
 async fn front_door_seen_gone_by_a_second_cleanup_starts_its_host_steps_over() {
     let lab = waf_lab();
     let record = |journal: &Journal| {
-        journal.record("abc123", HOME_STEP, &Change::Created { label: juice_waf::home_label(), delete_url: format!("{BASE}resourceGroups/rg-e7lab-juice-waf?api-version=2021-04-01"), purge_url: None }).unwrap();
+        journal.record("abc123", HOME_STEP, &Change::Created { label: juice_waf::FrontDoor::open_to("abc123", "")[0].label(), delete_url: format!("{BASE}resourceGroups/rg-e7lab-juice-waf?api-version=2021-04-01"), purge_url: None }).unwrap();
         journal.record("abc123", juice_waf::STEP, &Change::Created { label: "OWASP Juice Shop e7lab-juice-waf".into(), delete_url: format!("{BASE}resourceGroups/rg-e7lab-shared/providers/Microsoft.App/containerApps/e7lab-juice-waf?api-version=2024-03-01"), purge_url: None }).unwrap();
         for step in [juice_waf::STEP, juice_waf::DNS_STEP, juice_waf::DOMAIN_STEP] {
             journal.set_step("abc123", step, StepState::Done, "").unwrap();
@@ -431,7 +431,7 @@ async fn juice_waf_off_builds_nothing() {
 async fn removing_front_door_lists_its_dns_records_once() {
     let api = FakeApi::lenient();
     let journal = Journal::in_memory().unwrap();
-    journal.record("abc123", HOME_STEP, &Change::Created { label: juice_waf::home_label(), delete_url: format!("{BASE}resourceGroups/rg-e7lab-juice-waf?api-version=2021-04-01"), purge_url: None }).unwrap();
+    journal.record("abc123", HOME_STEP, &Change::Created { label: juice_waf::FrontDoor::open_to("abc123", "")[0].label(), delete_url: format!("{BASE}resourceGroups/rg-e7lab-juice-waf?api-version=2021-04-01"), purge_url: None }).unwrap();
     journal
         .record("abc123", HOME_STEP, &Change::Created { label: "Network Contributor on e7labjuicewaf".into(), delete_url: format!("{BASE}resourceGroups/rg-e7lab-juice-waf/providers/Microsoft.Network/FrontDoorWebApplicationFirewallPolicies/e7labjuicewaf/providers/Microsoft.Authorization/roleAssignments/1?api-version=2022-04-01"), purge_url: None })
         .unwrap();
@@ -452,7 +452,7 @@ async fn a_second_run_grants_and_records_nothing_more() {
     for _ in [IDENTITY, USER] {
         api.expect(Method::Get, ROLES_ON_POLICY, 200, json!({ "value": [] })).expect(Method::Put, GRANT_ON_POLICY, 201, json!({}));
     }
-    let message = juice_waf::grant_agent(&ctx).await.unwrap();
+    let message = juice_waf::grant_agent(&ctx, &juice_waf::FrontDoor::open_to("abc123", &ctx.lab.subscription_id)[0]).await.unwrap();
     assert_eq!(message, "Perception's Web App Risk Reduction Agent may now change WAF policy e7labjuicewaf (Network Contributor on that policy only, for its identity and its agent user).");
     let recorded = recorded_grants(&journal);
     assert_eq!(recorded.iter().map(|(label, _)| label.as_str()).collect::<Vec<_>>(), [IDENTITY_LABEL, USER_LABEL]);
@@ -463,7 +463,7 @@ async fn a_second_run_grants_and_records_nothing_more() {
     for principal in [IDENTITY, USER] {
         api.expect(Method::Get, &lab_grant(principal), 200, json!({ "properties": { "principalId": principal } }));
     }
-    let message = juice_waf::grant_agent(&ctx).await.unwrap();
+    let message = juice_waf::grant_agent(&ctx, &juice_waf::FrontDoor::open_to("abc123", &ctx.lab.subscription_id)[0]).await.unwrap();
     assert_eq!(message, "Perception's Web App Risk Reduction Agent may change WAF policy e7labjuicewaf.");
     assert_eq!(written_grants(&api).len(), 2, "nothing written again");
     assert_eq!(recorded_grants(&journal), recorded, "nothing recorded twice");
@@ -480,7 +480,7 @@ async fn the_agent_users_access_waits_until_the_agent_has_one() {
     let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: juice_waf::STEP };
     expect_agent(&api, false);
     api.expect(Method::Get, ROLES_ON_POLICY, 200, json!({ "value": [] })).expect(Method::Put, GRANT_ON_POLICY, 201, json!({}));
-    let message = juice_waf::grant_agent(&ctx).await.unwrap();
+    let message = juice_waf::grant_agent(&ctx, &juice_waf::FrontDoor::open_to("abc123", &ctx.lab.subscription_id)[0]).await.unwrap();
     assert_eq!(
         message,
         "Perception's Web App Risk Reduction Agent has no agent user yet, so only its identity has Network Contributor on WAF policy e7labjuicewaf. Perception signs in to Azure as the agent user: once the agent has one, choose Continue hydrating to give it the same access."
@@ -497,7 +497,7 @@ async fn the_agent_users_access_waits_until_the_agent_has_one() {
         // Azure may not take the type "User" for an agent user: without a type it works it out.
         .expect(Method::Put, GRANT_ON_POLICY, 400, json!({ "error": { "code": "InvalidPrincipalType", "message": "The principalType User does not match the principal." } }))
         .expect(Method::Put, GRANT_ON_POLICY, 201, json!({}));
-    let message = juice_waf::grant_agent(&ctx).await.unwrap();
+    let message = juice_waf::grant_agent(&ctx, &juice_waf::FrontDoor::open_to("abc123", &ctx.lab.subscription_id)[0]).await.unwrap();
     assert!(message.contains("may now change WAF policy e7labjuicewaf") && message.contains("for its identity and its agent user"), "{message}");
     let granted = written_grants(&api);
     assert_eq!(granted.len(), 3, "{granted:?}");
@@ -525,14 +525,14 @@ async fn a_refused_grant_is_not_recorded_and_a_lost_answer_is_recorded_once() {
     // Refused: nothing was made, so nothing stays on the record.
     identity_holds_it(&api);
     api.expect(Method::Put, GRANT_ON_POLICY, 403, json!({ "error": { "code": "AuthorizationFailed", "message": "The client does not have authorization to perform action 'Microsoft.Authorization/roleAssignments/write'." } }));
-    let refused = juice_waf::grant_agent(&ctx).await.unwrap_err();
+    let refused = juice_waf::grant_agent(&ctx, &juice_waf::FrontDoor::open_to("abc123", &ctx.lab.subscription_id)[0]).await.unwrap_err();
     assert!(refused.starts_with(&format!("Could not grant {USER_LABEL}: ")), "{refused}");
     assert!(recorded_grants(&journal).is_empty(), "{:?}", recorded_grants(&journal));
     // The answer was lost: Azure may have made it, so the record stays.
     for _ in 0..2 {
         identity_holds_it(&api);
         api.expect(Method::Put, GRANT_ON_POLICY, 503, json!({ "error": { "code": "ServiceUnavailable", "message": "Try again." } }));
-        assert!(juice_waf::grant_agent(&ctx).await.is_err());
+        assert!(juice_waf::grant_agent(&ctx, &juice_waf::FrontDoor::open_to("abc123", &ctx.lab.subscription_id)[0]).await.is_err());
         assert_eq!(recorded_grants(&journal).iter().map(|(label, _)| label.as_str()).collect::<Vec<_>>(), [USER_LABEL], "once");
     }
 }
@@ -686,7 +686,7 @@ async fn an_agent_whose_name_two_identities_carry_gets_no_access_to_the_policy()
         let api = FakeApi::lenient();
         let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: juice_waf::STEP };
         expect_two(&api, other_enabled);
-        assert_eq!(juice_waf::grant_agent(&ctx).await.unwrap(), waits);
+        assert_eq!(juice_waf::grant_agent(&ctx, &juice_waf::FrontDoor::open_to("abc123", &ctx.lab.subscription_id)[0]).await.unwrap(), waits);
         assert!(written_grants(&api).is_empty(), "{:?}", written_grants(&api));
         assert!(api.calls.lock().unwrap().iter().all(|(_, url, _)| !url.contains("roleAssignments")), "no role is read or written for either identity");
         assert!(recorded_grants(&journal).is_empty(), "{:?}", recorded_grants(&journal));
@@ -711,7 +711,7 @@ async fn an_agent_whose_name_two_identities_carry_gets_no_access_to_the_policy()
     for _ in [IDENTITY, USER] {
         api.expect(Method::Get, ROLES_ON_POLICY, 200, json!({ "value": [] })).expect(Method::Put, GRANT_ON_POLICY, 201, json!({}));
     }
-    juice_waf::grant_agent(&ctx).await.unwrap();
+    juice_waf::grant_agent(&ctx, &juice_waf::FrontDoor::open_to("abc123", &ctx.lab.subscription_id)[0]).await.unwrap();
     let granted: Vec<String> = written_grants(&api).iter().map(|(_, body)| body["properties"]["principalId"].as_str().unwrap_or_default().to_owned()).collect();
     assert_eq!(granted, [IDENTITY, USER]);
 }
@@ -731,7 +731,7 @@ async fn another_labs_grant_counts_for_the_principal_that_holds_it() {
     api.expect(Method::Get, ROLES_ON_POLICY, 200, json!({ "value": [] }))
         .expect(Method::Put, GRANT_ON_POLICY, 201, json!({}))
         .expect(Method::Get, ROLES_ON_POLICY, 200, json!({ "value": [network_contributor] }));
-    juice_waf::grant_agent(&ctx).await.unwrap();
+    juice_waf::grant_agent(&ctx, &juice_waf::FrontDoor::open_to("abc123", &ctx.lab.subscription_id)[0]).await.unwrap();
     let lists: Vec<String> = api.calls.lock().unwrap().iter().filter(|(m, url, _)| *m == Method::Get && url.contains(ROLES_ON_POLICY)).map(|(_, url, _)| url.clone()).collect();
     assert!(lists.len() == 2 && lists[0].contains(&format!("principalId%20eq%20'{IDENTITY}'")) && lists[1].contains(&format!("principalId%20eq%20'{USER}'")), "{lists:?}");
     let granted = written_grants(&api);
@@ -746,7 +746,7 @@ async fn another_labs_grant_counts_for_the_principal_that_holds_it() {
 async fn dehydrate_handles_the_identitys_grant_and_the_agent_users_grant_alike() {
     let policy = format!("{BASE}resourceGroups/rg-e7lab-juice-waf/providers/Microsoft.Network/FrontDoorWebApplicationFirewallPolicies/e7labjuicewaf/providers/Microsoft.Authorization/");
     let record = |journal: &Journal| {
-        journal.record("abc123", HOME_STEP, &Change::Created { label: juice_waf::home_label(), delete_url: format!("{BASE}resourceGroups/rg-e7lab-juice-waf?api-version=2021-04-01"), purge_url: None }).unwrap();
+        journal.record("abc123", HOME_STEP, &Change::Created { label: juice_waf::FrontDoor::open_to("abc123", "")[0].label(), delete_url: format!("{BASE}resourceGroups/rg-e7lab-juice-waf?api-version=2021-04-01"), purge_url: None }).unwrap();
         for (label, principal) in [(IDENTITY_LABEL, IDENTITY), (USER_LABEL, USER)] {
             journal.record("abc123", HOME_STEP, &Change::Created { label: label.into(), delete_url: format!("{policy}{}api-version=2022-04-01", lab_grant(principal)), purge_url: None }).unwrap();
         }
@@ -756,7 +756,7 @@ async fn dehydrate_handles_the_identitys_grant_and_the_agent_users_grant_alike()
     record(&journal);
     let items = tenant_wide_items(&journal, "abc123", &steps::catalog()).unwrap();
     assert_eq!(items.len(), 1, "{items:?}");
-    assert_eq!(items[0].changes, vec![juice_waf::home_label(), IDENTITY_LABEL.to_owned(), USER_LABEL.to_owned()]);
+    assert_eq!(items[0].changes, vec![juice_waf::FrontDoor::open_to("abc123", "")[0].label(), IDENTITY_LABEL.to_owned(), USER_LABEL.to_owned()]);
     // Removed: both grants and the group are deleted, and nothing stays on the record.
     let api = FakeApi::lenient();
     dehydrate(&waf_lab(), &api, &journal, &[], |_| {}).await.unwrap();

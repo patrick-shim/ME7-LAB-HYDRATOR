@@ -4,6 +4,7 @@
 use super::s;
 use crate::api::{Method, ARM};
 use crate::engine::journal::Change;
+use crate::engine::naming::{lab_of, named, tag};
 use crate::engine::{Inspection, Reversibility, Step, StepCtx, StepInfo, StepMode};
 use async_trait::async_trait;
 use serde_json::{json, Value};
@@ -31,7 +32,7 @@ impl Step for ResourceGroup {
                 changes: vec![format!("Wait for the earlier {} to finish deleting, then create it again", ctx.lab.resource_group())],
             },
             Some(rg) => {
-                let owned = rg.pointer("/tags/e7lab").and_then(Value::as_str) == Some(&ctx.lab.lab_id);
+                let owned = lab_of(&rg) == ctx.lab.lab_id;
                 if owned && !ctx.recorded(&url)? {
                     Inspection::Needed { changes: vec![format!("Continue with {}, already made for this lab (by an earlier run that was cut off, or on another computer)", ctx.lab.resource_group())] }
                 } else if owned {
@@ -50,7 +51,7 @@ impl Step for ResourceGroup {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(30 * 60);
         while let Some(rg) = ctx.api.get_opt(&url).await? {
             if rg.pointer("/properties/provisioningState").and_then(Value::as_str) != Some("Deleting") {
-                if rg.pointer("/tags/e7lab").and_then(Value::as_str) != Some(&ctx.lab.lab_id) {
+                if lab_of(&rg) != ctx.lab.lab_id {
                     return Err(format!("{} exists but is not tagged for this lab.", ctx.lab.resource_group()));
                 }
                 // Made for this lab on another computer: everything in it is the lab's.
@@ -68,7 +69,7 @@ impl Step for ResourceGroup {
             .api
             .call(Method::Put, &url, Some(json!({
                 "location": ctx.lab.options.region,
-                "tags": { "e7lab": ctx.lab.lab_id, "e7lab-owner": ctx.lab.operator_upn, "managed-by": "E7 Lab Hydrator" }
+                "tags": { (tag(&ctx.lab.lab_id)): ctx.lab.lab_id, (named(&ctx.lab.lab_id, "me7lab-owner")): ctx.lab.operator_upn, "managed-by": named(&ctx.lab.lab_id, "Microsoft ME7 Lab Hydrator") }
             })))
             .await
         {
@@ -84,9 +85,9 @@ pub struct LogAnalytics;
 impl LogAnalytics {
     fn url(ctx: &StepCtx<'_>) -> String {
         format!(
-            "{}/providers/Microsoft.OperationalInsights/workspaces/law-e7lab-{}?api-version=2023-09-01",
+            "{}/providers/Microsoft.OperationalInsights/workspaces/{}?api-version=2023-09-01",
             ctx.lab.rg_url(),
-            ctx.lab.lab_id
+            ctx.lab.workspace_name()
         )
     }
 }
@@ -111,14 +112,14 @@ impl Step for LogAnalytics {
                 Inspection::Done { evidence: "Workspace is provisioned.".into() }
             }
             Some(_) => Inspection::Needed { changes: vec!["Wait for the workspace to finish provisioning".into()] },
-            None => Inspection::Needed { changes: vec![format!("Create workspace law-e7lab-{} (30-day retention)", ctx.lab.lab_id)] },
+            None => Inspection::Needed { changes: vec![format!("Create workspace {} (30-day retention)", ctx.lab.workspace_name())] },
         })
     }
 
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
         let body = json!({
             "location": ctx.lab.options.region,
-            "tags": { "e7lab": ctx.lab.lab_id },
+            "tags": { (tag(&ctx.lab.lab_id)): ctx.lab.lab_id },
             "properties": { "sku": { "name": "PerGB2018" }, "retentionInDays": 30 }
         });
         let ws = match ctx.api.call(Method::Put, &Self::url(ctx), Some(body.clone())).await {
@@ -131,7 +132,7 @@ impl Step for LogAnalytics {
         };
         ctx.set_output("workspaceId", &s(&ws, "id"))?;
         ctx.record(Change::Created {
-            label: format!("Log Analytics workspace law-e7lab-{}", ctx.lab.lab_id),
+            label: format!("Log Analytics workspace {}", ctx.lab.workspace_name()),
             // force=true skips the 14-day soft-delete so the name is reusable.
             delete_url: Self::url(ctx).replace("?api-version", "?force=true&api-version"),
             purge_url: None,
@@ -144,7 +145,7 @@ pub struct EntraDiagnostics;
 
 impl EntraDiagnostics {
     fn url(ctx: &StepCtx<'_>) -> String {
-        format!("{ARM}/providers/microsoft.aadiam/diagnosticSettings/e7lab-{}?api-version=2017-04-01", ctx.lab.lab_id)
+        format!("{ARM}/providers/microsoft.aadiam/diagnosticSettings/{}?api-version=2017-04-01", named(&ctx.lab.lab_id, format!("me7lab-{}", ctx.lab.lab_id)))
     }
 }
 
@@ -188,7 +189,7 @@ pub struct Budget;
 
 impl Budget {
     fn url(ctx: &StepCtx<'_>) -> String {
-        format!("{}/providers/Microsoft.Consumption/budgets/e7lab-{}?api-version=2023-05-01", ctx.lab.rg_url(), ctx.lab.lab_id)
+        format!("{}/providers/Microsoft.Consumption/budgets/{}?api-version=2023-05-01", ctx.lab.rg_url(), named(&ctx.lab.lab_id, format!("me7lab-{}", ctx.lab.lab_id)))
     }
 }
 

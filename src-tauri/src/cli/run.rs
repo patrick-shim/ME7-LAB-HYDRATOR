@@ -28,7 +28,7 @@ pub(super) async fn run(mut args: Args) -> Result<(), String> {
             }
         }
         if APP_ONLY.contains(&command) && !matches!(args.command.as_str(), "confirm" | "check") {
-            return Err(format!("{} needs the app window: open E7 Lab Hydrator, then run this again.", args.command));
+            return Err(format!("{} needs the app window: open Microsoft ME7 Lab Hydrator, then run this again.", args.command));
         }
     }
     // Settings a running operation reads: never changed under it.

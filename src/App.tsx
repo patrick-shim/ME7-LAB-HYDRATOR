@@ -11,6 +11,7 @@ import { Icon, desktop, engineError, openLink } from "./ui";
 import { LABS_PAGE, menuGroup, menuItem } from "./menu";
 import { Sidebar } from "./components/Sidebar";
 import { AUTHOR, CLOSING_LINE, PRODUCT_NAME } from "./copy/taglines";
+import { recall, remember } from "./remembered";
 import { T, english, sentences, t, tx, useLang } from "./i18n";
 import type { CleanupKind, LogLine, Operation, ActiveSession, DehydrateReport, LabProfile, SignedIn, StepUpdate, TenantLabNotice, ThreatArticleLook, UpdateStatus } from "./types";
 import { Heading, NeedSignIn } from "./components/PageParts";
@@ -36,8 +37,6 @@ import { sessionPage, useThreatArticles } from "./threat-articles";
 
 const VERSION: string = pkg.version;
 
-const LAST_LAB_KEY = "e7lab.lastLab";
-const THEME_KEY = "e7lab.theme";
 
 async function notifyAllowed(): Promise<boolean> {
   if (!desktop) return false;
@@ -58,11 +57,11 @@ export default function App() {
   const clearPlaybookFocus = useCallback(() => setPlaybookFocus(null), []);
   const [error, setError] = useState<string | null>(null);
   const [theme, setTheme] = useState<Theme>(() => document.documentElement.dataset.theme === "light" ? "light" : "dark");
-  useEffect(() => { document.documentElement.dataset.theme = theme; try { localStorage.setItem(THEME_KEY, theme); } catch { /* private mode */ } }, [theme]);
+  useEffect(() => { document.documentElement.dataset.theme = theme; remember("theme", theme); }, [theme]);
 
   const setLabId = useCallback((id: string | null) => {
     setLabIdState(id);
-    try { if (id) localStorage.setItem(LAST_LAB_KEY, id); else localStorage.removeItem(LAST_LAB_KEY); } catch { /* private mode */ }
+    remember("lastLab", id);
   }, []);
 
   const lab = labs.find(item => item.labId === labId) ?? null;
@@ -363,8 +362,7 @@ export default function App() {
         return;
       }
       // Reopen the lab used last time, so a returning user is one click from signing in.
-      let last: string | null = null;
-      try { last = localStorage.getItem(LAST_LAB_KEY); } catch { /* private mode */ }
+      const last = recall("lastLab");
       const pick = list.find(item => item.labId === last) ?? (list.length === 1 ? list[0] : null);
       if (!pick) return;
       setLabIdState(pick.labId); setPage("connect");
@@ -443,7 +441,7 @@ export default function App() {
     <div className="workspace">
       <header className="topbar">
         <div className="breadcrumb">{lab && <>{labLabel(lab)}<Icon name="chevron" size={11} /></>}{group && <><span>{t(group)}</span><Icon name="chevron" size={11} /></>}<strong>{pageName}</strong></div>
-        <span className="version-pill" title={`E7 Lab Hydrator ${VERSION}`}>v{VERSION}</span>
+        <span className="version-pill" title={`${PRODUCT_NAME} ${VERSION}`}>v{VERSION}</span>
         <StatusPill operation={operation} titles={titles} step={currentStep} waits={!!currentStep && waitSteps.has(currentStep.id)} needYou={needYou.length} onOpen={openOperation} />
         <div className="tenant-pill"><i className={`status-dot ${signedIn ? "connected" : ""}`} /><span>{signedIn ? session!.info.userPrincipalName : t("Not signed in")}</span>
           {signedIn && <button className="button small ghost" onClick={signOut} disabled={!!operation || !!connecting} title={operation ? t("{operation} is running", { operation: tx(operation.label) }) : undefined}><Icon name="logout" size={13} />{t("Sign out")}</button>}</div>

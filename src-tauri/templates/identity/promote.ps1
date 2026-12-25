@@ -1,10 +1,10 @@
-# E7 Lab Hydrator: makes this server the first domain controller of the lab's
+# Microsoft ME7 Lab Hydrator: makes this server the first domain controller of the lab's
 # own forest. Safe to run again: a server that is the domain controller
 # already, or waits for its restart, is left as it is.
 param([string]$DomainName, [string]$NetbiosName)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
-$marker = 'C:\ProgramData\E7Lab\identity-promoted.txt'
+$marker = 'C:\ProgramData\ME7Lab\identity-promoted.txt'
 
 $system = Get-CimInstance Win32_ComputerSystem
 # DomainRole 4 or 5: a domain controller.

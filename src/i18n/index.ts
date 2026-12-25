@@ -196,9 +196,9 @@ function ways(template: Template): Way[] {
  */
 const GUARDED: { key: string; pattern: RegExp }[] = [
   { key: "User {0}", pattern: /^User (\S+@\S+)$/ },
-  { key: "Group {0}", pattern: /^Group (LAB-E7-\S+)$/ },
-  { key: "{0} for {1}", pattern: /^(.+?) for (\S+@\S+|LAB-E7-\S+)$/ },
-  { key: "{0} in {1}", pattern: /^(\S+) in (LAB-E7-\S+)$/ },
+  { key: "Group {0}", pattern: /^Group (LAB-M?E7-\S+)$/ },
+  { key: "{0} for {1}", pattern: /^(.+?) for (\S+@\S+|LAB-M?E7-\S+)$/ },
+  { key: "{0} in {1}", pattern: /^(\S+) in (LAB-M?E7-\S+)$/ },
   { key: "{0} on subscription {1}", pattern: /^(Defender [A-Za-z ]+) on subscription ([0-9a-f-]{36})$/ },
 ];
 const GUARDED_KEYS = new Set(GUARDED.map(rule => rule.key));
@@ -226,7 +226,7 @@ const NOTED_USER = /^(Entra user \([a-z ]+\)) (\S+@\S+)$/;
 
 /**
  * The same for a resource group ("Azure resource group (and everything in
- * it) rg-e7lab-abc123"): "Azure resource group {0}" would take the note for
+ * it) rg-me7lab-261226-0930"): "Azure resource group {0}" would take the note for
  * the start of the name.
  */
 const NOTED_GROUP = /^(Azure resource group \([^()]+\)) (\S+)$/;

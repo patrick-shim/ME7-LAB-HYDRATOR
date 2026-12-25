@@ -93,9 +93,9 @@ pub struct WafView {
     /// The host name Perception tests, such as juice-waf.contoso.com.
     pub host: String,
     /// The WAF policy Perception's agent changes.
-    pub policy: &'static str,
+    pub policy: String,
     /// Its resource group, for the portal link.
-    pub resource_group: &'static str,
+    pub resource_group: String,
     /// Standard or Premium.
     pub tier: String,
 }
@@ -172,6 +172,8 @@ struct Facts<'a> {
     /// connected: after Save cost removed them, the panel and its Reset WAF
     /// go too.
     waf_built: bool,
+    /// The Front Door on the lab's record.
+    front_door: super::juice_waf::FrontDoor,
 }
 
 /// A playbook's state (ready, waiting or partly) and how to run it, or what
@@ -224,6 +226,7 @@ impl<'a> Facts<'a> {
                 && done(super::juice_waf::DOMAIN_STEP)?
                 && (built(super::juice_waf::STEP)? || still_there(journal, lab_id, super::juice_waf::STEP)?),
             waf_host,
+            front_door: super::juice_waf::FrontDoor::on_record(journal, lab_id)?,
         })
     }
 
@@ -417,7 +420,7 @@ impl<'a> Facts<'a> {
 
     fn protect_web(&self) -> Ready {
         match &self.waf_host {
-            Some(_) if self.waf_built => ready(format!("Juice Shop behind Azure Front Door's WAF runs at this address. Perception tests it once you verify it under Approved targets; its Web App Risk Reduction Agent may change WAF policy {}, which starts in Detection mode with no custom rules. Reset WAF puts the policy back as it started.", super::juice_waf::POLICY)),
+            Some(_) if self.waf_built => ready(format!("Juice Shop behind Azure Front Door's WAF runs at this address. Perception tests it once you verify it under Approved targets; its Web App Risk Reduction Agent may change WAF policy {}, which starts in Detection mode with no custom rules. Reset WAF puts the policy back as it started.", self.front_door.policy())),
             Some(waf_host) => waiting(format!("Waits for Juice Shop behind Azure WAF on Hydrate (Wait for Front Door's certificate for {waf_host}).")),
             None if self.web.is_some() => ("partly", "The pen test part runs on Juice Shop. The part that changes WAF rules needs Juice Shop behind Azure WAF: turn it on in Lab options (Azure Front Door, about US$35 a month for Standard).".to_owned()),
             None => self.needs_juice(),
@@ -469,8 +472,8 @@ impl<'a> Facts<'a> {
         Ok(Some(WafView {
             reset_unfinished: reset_unfinished(self.journal, self.lab_id, super::juice_waf::STEP)?,
             host,
-            policy: super::juice_waf::POLICY,
-            resource_group: super::juice_waf::RG,
+            policy: self.front_door.policy(),
+            resource_group: self.front_door.group(),
             tier: super::juice_waf::tier_name(premium).to_owned(),
         }))
     }
@@ -533,7 +536,7 @@ pub fn view_lines(view: &ScenarioView) -> Vec<String> {
         lines.push("SERVER   NOT SET UP | The scenario is built, but the web server's set-up did not run through: run hydrate to run it again.".into());
     }
     if let Some(waf) = &view.waf {
-        lines.push(format!("WAF      https://{} through Azure Front Door {}, WAF policy {} in {} | reset: e7lab waf-reset", waf.host, waf.tier, waf.policy, waf.resource_group));
+        lines.push(format!("WAF      https://{} through Azure Front Door {}, WAF policy {} in {} | reset: me7lab waf-reset", waf.host, waf.tier, waf.policy, waf.resource_group));
         if waf.reset_unfinished {
             lines.push("WAF      RESET NOT FINISHED | The last waf-reset did not finish: run waf-reset again, or hydrate, to finish it.".into());
         }

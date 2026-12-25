@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { mark, sentences, t, tx } from "../i18n";
+import { named } from "../naming";
 import { HuntingQueries } from "../HydratePage";
 import { Icon, openLink } from "../ui";
 import type { RunOperation } from "../lab-view";
@@ -13,11 +14,11 @@ import { practiceState } from "./states";
 import type { IdentityView, LabProfile, ScenarioView } from "../types";
 
 /** The weak spots the domain step sets up on purpose (templates/identity/weaknesses.ps1), in English: translated where shown. */
-const WEAK_SPOTS: Record<string, string> = {
-  "admin-password-never-expires": mark("An admin whose password never expires (e7lab-admin-noexpire)."),
-  "unused-admin": mark("An admin who never signs in (e7lab-admin-unused)."),
-  "admin-service-account-spn": mark("An admin service account with a service principal name, open to Kerberoasting (e7lab-svc-sql)."),
-  "unconstrained-delegation": mark("The member server, trusted for unconstrained delegation."),
+const WEAK_SPOTS: Record<string, { text: string; account?: string }> = {
+  "admin-password-never-expires": { text: mark("An admin whose password never expires ({account})."), account: "me7lab-adm-noexpire" },
+  "unused-admin": { text: mark("An admin who never signs in ({account})."), account: "me7lab-admin-unused" },
+  "admin-service-account-spn": { text: mark("An admin service account with a service principal name, open to Kerberoasting ({account})."), account: "me7lab-svc-sql" },
+  "unconstrained-delegation": { text: mark("The member server, trusted for unconstrained delegation.") },
 };
 
 type Asking = "identity-signals" | "identity-reset" | null;
@@ -64,7 +65,7 @@ export function IdentityPractice({ lab, view, identity, locked, why, runOperatio
       {!identity.watched && identity.sensor && <p className="panel-copy tree-dim">{tx(identity.sensor)}</p>}
       {domainThere && identity.weaknesses.length > 0 && <>
         <h3 className="subhead">{t("Weak spots set up on purpose")}</h3>
-        <ul className="alerts-list">{identity.weaknesses.map(id => <li key={id}><Icon name="warning" size={13} /> {WEAK_SPOTS[id] ? t(WEAK_SPOTS[id]) : id}</li>)}</ul>
+        <ul className="alerts-list">{identity.weaknesses.map(id => <li key={id}><Icon name="warning" size={13} /> {WEAK_SPOTS[id] ? t(WEAK_SPOTS[id].text, { account: named(lab.labId, WEAK_SPOTS[id].account ?? "") }) : id}</li>)}</ul>
       </>}
       {identity.resetUnfinished && <div className="notice turn" role="status"><Icon name="warning" size={17} /><div>{t("The last set-up of the weak spots did not finish, so some may still be as someone fixed them. Choose Set up the weak spots again, or Continue hydrating on Hydrate, to finish it.")}</div></div>}
     </Part>

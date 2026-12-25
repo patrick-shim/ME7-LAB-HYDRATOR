@@ -1,4 +1,4 @@
-# E7 Lab Hydrator: waits, after the domain controller's restart, until Active
+# Microsoft ME7 Lab Hydrator: waits, after the domain controller's restart, until Active
 # Directory answers, and says what it found.
 param([string]$DomainName)
 $ErrorActionPreference = 'Stop'
@@ -14,7 +14,7 @@ while ($true) {
         }
         $zone = Get-DnsServerZone -Name $DomainName -ErrorAction SilentlyContinue
         if ($zone) {
-            Remove-Item 'C:\ProgramData\E7Lab\identity-promoted.txt' -ErrorAction SilentlyContinue
+            Remove-Item 'C:\ProgramData\ME7Lab\identity-promoted.txt' -ErrorAction SilentlyContinue
             "DOMAIN=$($domain.DNSRoot)"
             "NETBIOS=$($domain.NetBIOSName)"
             "DN=$($domain.DistinguishedName)"

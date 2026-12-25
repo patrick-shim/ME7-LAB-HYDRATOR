@@ -1,51 +1,54 @@
-E7 Lab Hydrator on a Mac: the first open
-=========================================
+Microsoft ME7 Lab Hydrator on a Mac: the first open
+===================================================
 
 The app is signed, but not with an Apple Developer ID, and Apple has not
 notarized it. Your browser marks the download, and macOS blocks a marked app
 that Apple has not notarized. One Terminal line removes the mark. You do it
 once per download; updates the app installs itself need nothing.
 
-1. Drag E7 Lab Hydrator onto the Applications folder in this window.
+1. Drag Microsoft ME7 Lab Hydrator onto the Applications folder in this window.
    If Finder asks for an administrator, you can instead put the app in the
    Applications folder in your home folder (Finder > Go > Home; make a folder
    named Applications there if there is none). Updates then install without
    a password.
+   If Applications still has E7 Lab Hydrator, the app's name before 1.0.62,
+   quit it first and drag it to the Trash. Your labs, settings and sign-ins
+   move to the new app.
 
 2. Open Terminal: press Command-Space, type Terminal, press Return.
 
 3. Copy this line, paste it into Terminal and press Return:
 
-     xattr -cr "/Applications/E7 Lab Hydrator.app"
+     xattr -cr "/Applications/Microsoft ME7 Lab Hydrator.app"
 
    If you put the app in your home folder's Applications, use this line:
 
-     xattr -cr ~/Applications/"E7 Lab Hydrator.app"
+     xattr -cr ~/Applications/"Microsoft ME7 Lab Hydrator.app"
 
    Nothing is printed when it works. "No such file" means the app is not
    there yet: do step 1 first.
 
-4. Open E7 Lab Hydrator from Applications.
+4. Open Microsoft ME7 Lab Hydrator from Applications.
 
 
 If macOS shows a warning
 ------------------------
 
-"E7 Lab Hydrator is damaged and can't be opened" or "Apple could not verify
-E7 Lab Hydrator": choose Done or Cancel. Never choose Move to Trash. The app
+"Microsoft ME7 Lab Hydrator is damaged and can't be opened" or "Apple could not verify
+Microsoft ME7 Lab Hydrator": choose Done or Cancel. Never choose Move to Trash. The app
 is not damaged. Run the line in step 3, then open the app again.
 
 Terminal says "Operation not permitted": open System Settings > Privacy &
 Security > App Management, turn on Terminal, then run the line again.
 
 Without Terminal: open the app once and choose Done. Then open System
-Settings > Privacy & Security, scroll down to "E7 Lab Hydrator" was blocked,
+Settings > Privacy & Security, scroll down to "Microsoft ME7 Lab Hydrator" was blocked,
 choose Open Anyway and confirm with your password. The button shows for
 about an hour after the blocked open.
 
 A company-managed Mac where System Settings shows no Open Anyway and the
 app still does not open after step 3: your organisation allows only apps
-from identified developers. Ask your IT team to allow E7 Lab Hydrator
+from identified developers. Ask your IT team to allow Microsoft ME7 Lab Hydrator
 (bundle ID com.me7labs.hydrator). Each version's SHA-256 is in the file
 SHA256SUMS on the release page.
 

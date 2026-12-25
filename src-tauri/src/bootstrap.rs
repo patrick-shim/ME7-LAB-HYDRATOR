@@ -1,5 +1,5 @@
 //! First-run setup for a tenant: signs the Global Admin in and creates the
-//! tenant's own "E7 Lab Hydrator" app registration, with consent to its
+//! tenant's own "Microsoft ME7 Lab Hydrator" app registration, with consent to its
 //! permissions for that admin only. The Graph calls are in tenantsetup.rs;
 //! templates/bootstrap.ps1 makes the same calls for people who set a tenant up
 //! by hand, and the tests below keep that script working.
@@ -12,13 +12,13 @@ use tokio::process::Command;
 #[cfg(test)]
 pub const SCRIPT: &str = include_str!("../templates/bootstrap.ps1");
 #[cfg(test)]
-const RESULT_PREFIX: &str = "E7LAB-RESULT:";
+const RESULT_PREFIX: &str = "ME7LAB-RESULT:";
 /// Tenant setup's own time limit, worded for setting up (Remove tenant setup words its own).
 pub const SETUP_TIMED_OUT: &str = "Tenant setup timed out after 15 minutes. Choose Set up tenant again: it picks up what was already done.";
 /// Cancelled while the browser sign-in waited.
 pub const SETUP_CANCELLED: &str = "Tenant setup was cancelled before anything changed.";
 #[cfg(test)]
-const ERROR_PREFIX: &str = "E7LAB-ERROR:";
+const ERROR_PREFIX: &str = "ME7LAB-ERROR:";
 
 /// A setup error said for Remove tenant setup: the setup's own words name
 /// setup buttons, and following them would set the tenant up again. `lab`
@@ -298,12 +298,12 @@ where
 /// tenant setup does: Some(true) runs, Some(false) refused by a policy, None
 /// when no shell started or the answer says neither.
 pub async fn scripts_allowed() -> Option<bool> {
-    let dir = std::env::temp_dir().join(format!("e7lab-probe-{}", uuid::Uuid::new_v4().simple()));
+    let dir = std::env::temp_dir().join(format!("me7lab-probe-{}", uuid::Uuid::new_v4().simple()));
     tokio::fs::create_dir_all(&dir).await.ok()?;
     let script = dir.join("probe.ps1");
     // A script also runs under Constrained Language mode (WDAC, AppLocker),
     // where tenant setup's .NET calls fail: only Full Language counts.
-    tokio::fs::write(&script, "Write-Output \"E7LAB-PROBE-$($ExecutionContext.SessionState.LanguageMode)\"\n").await.ok()?;
+    tokio::fs::write(&script, "Write-Output \"ME7LAB-PROBE-$($ExecutionContext.SessionState.LanguageMode)\"\n").await.ok()?;
     let mut answer = None;
     for shell in shells() {
         let mut command = Command::new(&shell);
@@ -312,9 +312,9 @@ pub async fn scripts_allowed() -> Option<bool> {
         command.creation_flags(CREATE_NO_WINDOW);
         let Ok(Ok(output)) = tokio::time::timeout(Duration::from_secs(60), command.output()).await else { continue };
         let stdout = String::from_utf8_lossy(&output.stdout);
-        answer = if stdout.contains("E7LAB-PROBE-FullLanguage") {
+        answer = if stdout.contains("ME7LAB-PROBE-FullLanguage") {
             Some(true)
-        } else if stdout.contains("E7LAB-PROBE-") || script_policy_block(&String::from_utf8_lossy(&output.stderr)) {
+        } else if stdout.contains("ME7LAB-PROBE-") || script_policy_block(&String::from_utf8_lossy(&output.stderr)) {
             Some(false)
         } else {
             None
@@ -597,20 +597,20 @@ mod tests {
         let page = include_str!("../installer/prereqs-page.nsh");
         let prereqs = include_str!("../installer/prereqs.ps1");
         assert!(nsi.contains("!include \"${TAURIDIR}\\installer\\prereqs-page.nsh\""));
-        assert!(nsi.contains("Page custom E7PrereqsPageCreate E7PrereqsPageLeave"));
+        assert!(nsi.contains("Page custom ME7PrereqsPageCreate ME7PrereqsPageLeave"));
         let instfiles = nsi.find("!insertmacro MUI_PAGE_INSTFILES").unwrap();
-        let ready = nsi.find("Page custom E7PrereqsPageCreate").unwrap();
+        let ready = nsi.find("Page custom ME7PrereqsPageCreate").unwrap();
         let finish = nsi.find("!insertmacro MUI_PAGE_FINISH").unwrap();
         assert!(instfiles < ready && ready < finish, "after the files, before Finish");
         assert!(page.contains("${OrIf} ${Silent}") && page.contains("/NOPREREQS"), "never in an unattended install");
-        assert!(page.contains("-StatusFile \"$E7Ini\""));
+        assert!(page.contains("-StatusFile \"$ME7Ini\""));
         // Every item the page shows is a section the script writes.
         for section in ["webview2", "powershell", "Microsoft.Graph.Authentication", "ExchangeOnlineManagement"] {
-            assert!(page.contains(&format!("E7_UPDATE \"{section}\"")), "{section}");
+            assert!(page.contains(&format!("ME7_UPDATE \"{section}\"")), "{section}");
             assert!(prereqs.contains(&format!("'{section}'")) || prereqs.contains(&format!("{section} =")), "{section}");
         }
         let lang = include_str!("../installer/lang.nsh");
-        assert!(page.contains("E7Retry") && page.contains("$(e7OpenLog)") && lang.contains("${LANG_ENGLISH} \"Open the log\""));
+        assert!(page.contains("ME7Retry") && page.contains("$(me7OpenLog)") && lang.contains("${LANG_ENGLISH} \"Open the log\""));
         assert!(prereqs.contains("Write-Status 'done'"), "the page knows when the script ends");
         assert!(prereqs.contains("Invoke-Retry") && prereqs.contains("$Tries = 3"));
         assert!(prereqs.contains("Stop-Retrying 'administrator approval was declined'"), "a declined prompt is not asked again");
@@ -620,17 +620,17 @@ mod tests {
         let waits = prereqs.find("'Waiting for another check...'").unwrap();
         assert!(waits < prereqs.find("WaitOne([TimeSpan]::FromMinutes(15))").unwrap() && prereqs.find("function Set-Step").unwrap() < waits);
         assert!(prereqs.contains("Import-Module -Name `$ok[0].Path -ErrorAction Stop"), "a module counts only when it loads");
-        assert!(prereqs.contains("E7LAB-ITEM: "), "the app's ready check reads the same states");
+        assert!(prereqs.contains("ME7LAB-ITEM: "), "the app's ready check reads the same states");
         // The modules are optional, and a blocked PowerShell Gallery is said
         // plainly, without tries that cannot work and without a red failure.
         assert!(prereqs.contains("'Your organisation blocks the PowerShell Gallery. Optional: the app works without it.'"));
         assert!(prereqs.contains("if ($why -match $BlockedPattern) { Stop-Retrying $why }"));
-        assert!(prereqs.contains("'blocked' { 'skipped' }") && prereqs.contains("'optional' { 'failed' }"), "E7LAB-ITEM states stay as they were");
+        assert!(prereqs.contains("'blocked' { 'skipped' }") && prereqs.contains("'optional' { 'failed' }"), "ME7LAB-ITEM states stay as they were");
         for state in ["optional", "blocked"] {
             assert!(page.contains(&format!("${{OrIf}} $1 == \"{state}\"")) || page.contains(&format!("${{ElseIf}} $1 == \"{state}\"")), "{state}");
         }
-        assert!(page.contains("$(e7PcReady)") && lang.contains("${LANG_ENGLISH} \"Your PC is ready.\""));
-        assert!(page.contains("$(e7HintGalleryBlocked)") && lang.contains("Your organisation blocks the PowerShell Gallery, so the optional modules were not installed. The app works without them."));
+        assert!(page.contains("$(me7PcReady)") && lang.contains("${LANG_ENGLISH} \"Your PC is ready.\""));
+        assert!(page.contains("$(me7HintGalleryBlocked)") && lang.contains("Your organisation blocks the PowerShell Gallery, so the optional modules were not installed. The app works without them."));
         let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
         for image in ["sidebarImage", "headerImage"] {
             let path = conf["bundle"]["windows"]["nsis"][image].as_str().unwrap();
@@ -652,7 +652,7 @@ mod tests {
         // A Windows checkout may have CRLF line endings; the checks below look across lines.
         let (nsi, page) = (include_str!("../installer/installer.nsi").replace("\r\n", "\n"), include_str!("../installer/prereqs-page.nsh").replace("\r\n", "\n"));
         let (nsi, page) = (nsi.as_str(), page.as_str());
-        let webview = include_str!("../installer/webview2-e7.nsh");
+        let webview = include_str!("../installer/webview2-me7.nsh");
         let universal = include_str!("../installer/universal.nsi");
         for (file, lang, languages) in [
             ("lang.nsh", include_str!("../installer/lang.nsh"), ["${LANG_ENGLISH}", "${LANG_KOREAN}", "${LANG_JAPANESE}"]),
@@ -668,7 +668,7 @@ mod tests {
             }
             let users = if file == "lang.nsh" { [nsi, page, webview].join("\n") } else { universal.to_string() };
             for used in users.split("$(").skip(1).filter_map(|rest| rest.split(')').next()) {
-                if used.starts_with("e7") {
+                if used.starts_with("me7") {
                     assert!(names.contains(used), "{file}: $({used}) is not defined");
                 }
             }
@@ -678,21 +678,42 @@ mod tests {
         let ask = nsi.find("!insertmacro MUI_LANGDLL_DISPLAY").unwrap();
         let guard = &nsi[..ask];
         assert!(guard.ends_with("${AndIf} $UpdateMode <> 1\n      ") || guard.contains("${AndIf} $UpdateMode <> 1"), "no language question in an update");
-        assert!(nsi.contains("FileOpen $R8 \"$LOCALAPPDATA\\E7LabHydrator\\ui-language\" w"), "the window's language");
+        assert!(nsi.contains("FileOpen $R8 \"$LOCALAPPDATA\\ME7LabHydrator\\ui-language\" w"), "the window's language");
         // Windows language ids, not ${LANG_KOREAN}: the page is included before
         // the language files define those, and an undefined one never equals
         // the id, so every choice read as English (makensis warning 6000).
         for (id, code) in [("1042", "ko"), ("1041", "ja")] {
             assert!(nsi.contains(&format!("$LANGUAGE = {id}\n      StrCpy $R9 \"{code}\"")), "{code}");
-            assert!(page.contains(&format!("$LANGUAGE = {id}\n    StrCpy $E7Lang \"{code}\"")), "{code}");
+            assert!(page.contains(&format!("$LANGUAGE = {id}\n    StrCpy $ME7Lang \"{code}\"")), "{code}");
             assert!(crate::UI_LANGUAGES.contains(&code));
         }
         assert!(!nsi.contains("$LANGUAGE = ${LANG_") && !page.contains("$LANGUAGE = ${LANG_"), "no language define in a comparison");
-        assert!(page.contains("-StatusFile \"$E7Ini\" -Lang $E7Lang"));
+        assert!(page.contains("-StatusFile \"$ME7Ini\" -Lang $ME7Lang"));
         let prereqs = include_str!("../installer/prereqs.ps1");
         assert!(prereqs.contains("[string]$Lang = ''") && prereqs.contains("'prereqs-text.json'"));
         assert!(prereqs.contains("'detail=' + ((Tr $Steps[$key].detail)") && prereqs.contains("'hint=' + ((Tr $Steps[$key].hint)"), "only the installer page's status file is translated");
         assert!(prereqs.is_ascii(), "Windows PowerShell reads a script without a byte order mark in the PC's code page");
+    }
+
+    /// Up to 1.0.61 the app had another name, and with it another folder,
+    /// Start menu entry and entry in Installed apps. Setup moves an install
+    /// under that name over, after the new files are in place.
+    #[test]
+    fn setup_moves_an_install_under_the_earlier_name_over() {
+        let nsi = include_str!("../installer/installer.nsi").replace("\r\n", "\n");
+        let earlier = include_str!("../installer/earlier-name.nsh");
+        for name in ["!define EARLIER_NAME \"E7 Lab Hydrator\"", "!define EARLIER_EXE \"e7-lab-hydrator.exe\"", "!define EARLIER_DATA \"$LOCALAPPDATA\\E7LabHydrator\""] {
+            assert!(earlier.contains(name), "{name}");
+        }
+        let at = |text: &str| nsi.find(text).unwrap_or_else(|| panic!("installer.nsi: {text}"));
+        assert!(at("Call ME7FindEarlier") < at("Call RestorePreviousInstallLocation"), "found before the folder is chosen");
+        assert!(at("!insertmacro CheckIfAppIsRunning \"$EarlierDir\\${EARLIER_EXE}\"") < at("File \"${MAINBINARYSRCPATH}\""), "closed before anything changes");
+        assert!(at("Call ME7RemoveEarlier") > at("WriteUninstaller"), "removed only once the new one is there");
+        let held = nsi.matches("!insertmacro ME7_LAB_RUN_HELD \"${EARLIER_DATA}\"").count();
+        assert_eq!(held, 1, "a lab run of the earlier version is not cut off either");
+        for file in ["prereqs.ps1", "prereqs-text.json", "uninstall.exe", "e7lab.cmd"] {
+            assert!(earlier.contains(&format!("Delete \"$EarlierDir\\{file}\"")), "{file} goes");
+        }
     }
 
     /// One Windows download for Intel/AMD and ARM: universal.nsi carries both
@@ -704,28 +725,28 @@ mod tests {
         assert!(nsi.contains("!include x64.nsh") && nsi.contains("${If} ${IsNativeARM64}") && nsi.contains("${ElseIf} ${IsNativeAMD64}"));
         assert!(nsi.contains("\"${ARM64_SETUP}\"") && nsi.contains("\"${X64_SETUP}\""), "both setups are inside");
         assert!(nsi.contains("SilentInstall silent") && nsi.contains("RequestExecutionLevel user"), "no pages of its own, no elevation");
-        assert!(nsi.contains("${GetParameters} $R0") && nsi.contains("ExecWait '\"$PLUGINSDIR\\E7-Lab-Hydrator-setup.exe\" $R0' $R1"), "the command line passes through");
+        assert!(nsi.contains("${GetParameters} $R0") && nsi.contains("ExecWait '\"$PLUGINSDIR\\ME7-Lab-Hydrator-setup.exe\" $R0' $R1"), "the command line passes through");
         assert!(nsi.contains("StrCpy $R0 \"$R0 /D=$INSTDIR\""), "a folder given with /D= reaches the app's installer");
         assert!(nsi.contains("SetErrorLevel $R1"), "the app installer's exit code is the result");
         assert!(nsi.contains("${GetOptions} $2 \"/S\" $3") && nsi.contains("${GetOptions} $2 \"/P\" $3"), "a second silent or passive setup waits instead of asking");
         let lang = include_str!("../installer/universal-lang.nsh");
-        assert!(nsi.contains("!include \"universal-lang.nsh\"") && nsi.contains("$(e7uNot64)") && lang.contains("needs 64-bit Windows") && nsi.contains("SetErrorLevel 1"));
+        assert!(nsi.contains("!include \"universal-lang.nsh\"") && nsi.contains("$(me7uNot64)") && lang.contains("needs 64-bit Windows") && nsi.contains("SetErrorLevel 1"));
         assert!(!lang.contains("http"), "nothing is downloaded");
         assert!(!nsi.contains("http") && !nsi.contains("NSISdl") && !nsi.contains("inetc"), "nothing is downloaded");
         assert!(nsi.contains("VIAddVersionKey \"CompanyName\" \"Patrick Shim\""));
     }
 
     /// PowerShell does not wait for a window program: Windows installs get
-    /// e7lab.cmd, which does, and output already sent to a pipe or a file
+    /// me7lab.cmd, which does, and output already sent to a pipe or a file
     /// stays there instead of going to the console.
     #[test]
     fn the_windows_command_line_works_from_powershell() {
         let windows: serde_json::Value = serde_json::from_str(include_str!("../tauri.windows.conf.json")).unwrap();
-        assert_eq!(windows["bundle"]["resources"]["installer/e7lab.cmd"], "e7lab.cmd");
-        let wrapper = include_str!("../installer/e7lab.cmd");
-        assert!(wrapper.contains("\"%~dp0e7-lab-hydrator.exe\" cli %*") && wrapper.contains("exit /b %ERRORLEVEL%"));
+        assert_eq!(windows["bundle"]["resources"]["installer/me7lab.cmd"], "me7lab.cmd");
+        let wrapper = include_str!("../installer/me7lab.cmd");
+        assert!(wrapper.contains("\"%~dp0me7-lab-hydrator.exe\" cli %*") && wrapper.contains("exit /b %ERRORLEVEL%"));
         let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
-        assert!(conf["bundle"]["resources"].get("installer/e7lab.cmd").is_none(), "Windows only, not in the Mac app");
+        assert!(conf["bundle"]["resources"].get("installer/me7lab.cmd").is_none(), "Windows only, not in the Mac app");
         let main = include_str!("main.rs");
         assert!(main.find("GetStdHandle(STD_OUTPUT_HANDLE)").unwrap() < main.find("AttachConsole(ATTACH_PARENT_PROCESS);").unwrap());
     }
@@ -739,10 +760,10 @@ mod tests {
         let function = &SCRIPT[start..end];
         let cases = r#"
 $me = 'me'
-$ok = @{ tags = @('e7-lab-hydrator'); publicClient = @{ redirectUris = @('http://localhost') }; passwordCredentials = @(); keyCredentials = @() }
+$ok = @{ tags = @('me7-lab-hydrator'); publicClient = @{ redirectUris = @('http://localhost') }; passwordCredentials = @(); keyCredentials = @() }
 $mine = @{ tags = @(); publicClient = @{ redirectUris = @('http://localhost') }; passwordCredentials = @(); keyCredentials = @() }
-$secret = @{ tags = @('e7-lab-hydrator'); publicClient = @{ redirectUris = @('http://localhost') }; passwordCredentials = @(@{ keyId = 'x' }); keyCredentials = @() }
-$redirect = @{ tags = @('e7-lab-hydrator'); publicClient = @{ redirectUris = @('http://localhost') }; web = @{ redirectUris = @('https://evil.example/cb') }; passwordCredentials = @(); keyCredentials = @() }
+$secret = @{ tags = @('me7-lab-hydrator'); publicClient = @{ redirectUris = @('http://localhost') }; passwordCredentials = @(@{ keyId = 'x' }); keyCredentials = @() }
+$redirect = @{ tags = @('me7-lab-hydrator'); publicClient = @{ redirectUris = @('http://localhost') }; web = @{ redirectUris = @('https://evil.example/cb') }; passwordCredentials = @(); keyCredentials = @() }
 @(
   (Test-LabAppSafe $ok @('me') 0 $me),
   (Test-LabAppSafe $ok @('someone') 0 $me),
@@ -771,7 +792,7 @@ $redirect = @{ tags = @('e7-lab-hydrator'); publicClient = @{ redirectUris = @('
                 "[it has secrets or certificates]",
                 "[it has federated credentials]",
                 "[it has other redirect addresses]",
-                "[tenant setup did not create it (it has no e7-lab-hydrator tag)]",
+                "[tenant setup did not create it (it has no me7-lab-hydrator tag)]",
                 "[other accounts also own it]",
                 "[]"
             ],
@@ -789,7 +810,7 @@ $redirect = @{ tags = @('e7-lab-hydrator'); publicClient = @{ redirectUris = @('
         let checked = &SCRIPT[known..tagged];
         assert!(checked.contains("$why = Get-ReuseRefusal $knownApp") && checked.contains("unchanged"));
         assert!(SCRIPT.contains("Test-LabAppSafe $App $owners $federated"));
-        assert!(SCRIPT.contains("-not (@($App.tags) -contains 'e7-lab-hydrator')"));
+        assert!(SCRIPT.contains("$_ -in 'me7-lab-hydrator', 'e7-lab-hydrator'"));
     }
 
     #[test]
@@ -797,7 +818,7 @@ $redirect = @{ tags = @('e7-lab-hydrator'); publicClient = @{ redirectUris = @('
         let lines = vec![
             "\u{1b}[31;1mException: C:\\tmp\\bootstrap.ps1:72\u{1b}[0m".to_string(),
             "\u{1b}[36;1mLine |\u{1b}[0m".to_string(),
-            "E7LAB-ERROR: Something specific (bootstrap.ps1 line 72)".to_string(),
+            "ME7LAB-ERROR: Something specific (bootstrap.ps1 line 72)".to_string(),
         ];
         assert_eq!(failure_detail(&lines), "Something specific (bootstrap.ps1 line 72)");
         let raw = vec!["\u{1b}[31;1mException: boom\u{1b}[0m".to_string(), "\u{1b}[36;1mLine |\u{1b}[0m".to_string()];
@@ -806,14 +827,14 @@ $redirect = @{ tags = @('e7-lab-hydrator'); publicClient = @{ redirectUris = @('
 
     #[test]
     fn script_skips_unknown_scopes_instead_of_failing() {
-        assert!(SCRIPT.contains("E7LAB-ERROR:"));
+        assert!(SCRIPT.contains("ME7LAB-ERROR:"));
         assert!(SCRIPT.contains("$skipped += $name"));
         assert!(!SCRIPT.contains("has no delegated permission named"));
     }
 
     #[test]
     fn result_line_is_found_after_other_output() {
-        let out = "noise\nE7LAB-RESULT:{\"appId\":\"12345678-1234-4321-9876-123456789abc\",\"tenantId\":\"t\",\"tenantName\":\"Contoso\"}\n";
+        let out = "noise\nME7LAB-RESULT:{\"appId\":\"12345678-1234-4321-9876-123456789abc\",\"tenantId\":\"t\",\"tenantName\":\"Contoso\"}\n";
         let r = parse_output(out).unwrap();
         assert_eq!(r.app_id, "12345678-1234-4321-9876-123456789abc");
         assert_eq!(r.tenant_name, "Contoso");
@@ -822,8 +843,8 @@ $redirect = @{ tags = @('e7-lab-hydrator'); publicClient = @{ redirectUris = @('
     #[test]
     fn missing_or_invalid_results_are_errors() {
         assert!(parse_output("nothing here").is_err());
-        assert!(parse_output("E7LAB-RESULT:{\"appId\":\"not-a-guid\"}").is_err());
-        assert!(parse_output("E7LAB-RESULT:{\"removed\":true}").unwrap().removed);
+        assert!(parse_output("ME7LAB-RESULT:{\"appId\":\"not-a-guid\"}").is_err());
+        assert!(parse_output("ME7LAB-RESULT:{\"removed\":true}").unwrap().removed);
     }
 
     #[test]
@@ -831,7 +852,7 @@ $redirect = @{ tags = @('e7-lab-hydrator'); publicClient = @{ redirectUris = @('
         assert!(SCRIPT.contains("consentType = 'Principal'"));
         assert!(!SCRIPT.contains("AllPrincipals"));
         assert!(SCRIPT.contains("signInAudience         = 'AzureADMyOrg'"));
-        assert!(SCRIPT.contains("e7-lab-hydrator"));
+        assert!(SCRIPT.contains("me7-lab-hydrator"));
     }
 
     /// The app's own sign-in is enough: with the token the script makes plain
@@ -866,7 +887,7 @@ $redirect = @{ tags = @('e7-lab-hydrator'); publicClient = @{ redirectUris = @('
         };
         for shell in &shells {
             let made = run(shell, "create");
-            assert!(made.contains(r#"E7LAB-RESULT:{"appId":"new-app""#) || made.contains(r#""appId":"new-app""#), "{shell}: {made}");
+            assert!(made.contains(r#"ME7LAB-RESULT:{"appId":"new-app""#) || made.contains(r#""appId":"new-app""#), "{shell}: {made}");
             assert!(made.contains("ENV LEFT: []"), "{shell}: the token leaves the environment: {made}");
             assert!(!made.contains("Installing the Microsoft.Graph"), "{shell}: {made}");
             let unnamed = run(shell, "noorg");
@@ -883,10 +904,10 @@ $redirect = @{ tags = @('e7-lab-hydrator'); publicClient = @{ redirectUris = @('
             let mine = run(shell, "removemine");
             assert!(mine.contains("Deleting the lab app registration") && !mine.contains("unexpected"), "{shell}: {mine}");
             let coowned = run(shell, "coowned");
-            assert!(coowned.contains("E7LAB-ERROR: The lab's app registration lab-app") && coowned.contains("other accounts also own it"), "{shell}: {coowned}");
+            assert!(coowned.contains("ME7LAB-ERROR: The lab's app registration lab-app") && coowned.contains("other accounts also own it"), "{shell}: {coowned}");
             assert!(!coowned.contains("POST v1.0/applications") && !coowned.contains("Creating the lab app registration"), "{shell}: no second registration: {coowned}");
             let refused = run(shell, "error");
-            assert!(refused.contains("E7LAB-ERROR: Microsoft Graph refused GET v1.0/applications: Insufficient privileges"), "{shell}: {refused}");
+            assert!(refused.contains("ME7LAB-ERROR: Microsoft Graph refused GET v1.0/applications: Insufficient privileges"), "{shell}: {refused}");
             assert!(!refused.contains("eyJhbGciOiJub25lIn0"), "{shell}: the token is never printed");
         }
         let _ = std::fs::remove_dir_all(&dir);

@@ -2,7 +2,7 @@
 //!
 //! A tenant holds one lab, and any computer of its owner can carry it on.
 //! A computer that signs in with nothing recorded for its lab looks for the
-//! lab another computer made (the lab group `LAB-E7-<id>` with the app's
+//! lab another computer made (the lab group `LAB-ME7-<id>` with the app's
 //! marker for that id) and continues it under the same id.
 //!
 //! While one computer hydrates, dehydrates or saves cost, it keeps a run
@@ -12,7 +12,7 @@
 //! computer that continues the lab starts from the same choices.
 
 use crate::api::{Api, ApiError, Method, ARM, GRAPH};
-use crate::engine::{steps::PERSONAS, sweep, LabOptions};
+use crate::engine::{naming, steps::PERSONAS, sweep, LabOptions};
 use crate::profiles::LabProfile;
 use chrono::{DateTime, Duration, Utc};
 use serde::Serialize;
@@ -55,18 +55,18 @@ pub struct TenantLab {
     pub record_unread: Option<String>,
 }
 
-/// The labs in the tenant, newest first: groups named `LAB-E7-<id>` whose
-/// description is the app's marker for that very id. A group that only
-/// has the name is not a lab.
+/// The labs in the tenant, newest first: groups named `LAB-ME7-<id>`
+/// (`LAB-E7-<id>` for a lab made before 1.0.62) whose description is the
+/// app's marker for that very id. A group that only has the name is not a lab.
 pub async fn find(api: &dyn Api) -> Result<Vec<TenantLab>, ApiError> {
     let groups = api
-        .list(&format!("{GRAPH}/v1.0/groups?$filter=startswith(displayName,'LAB-E7-')&$select=id,displayName,description,createdDateTime"))
+        .list(&format!("{GRAPH}/v1.0/groups?$filter=startswith(displayName,'LAB-ME7-')%20or%20startswith(displayName,'LAB-E7-')&$select=id,displayName,description,createdDateTime"))
         .await?;
     let mut labs = Vec::new();
     for group in groups {
         let name = s(&group, "displayName");
-        let Some(id) = name.strip_prefix("LAB-E7-") else { continue };
-        if id.is_empty() || s(&group, "description") != sweep::group_marker(id) {
+        let Some(id) = naming::id_after(&name, "LAB-ME7-") else { continue };
+        if s(&group, "description") != sweep::group_marker(id) {
             continue;
         }
         let group_id = s(&group, "id");
@@ -101,8 +101,8 @@ pub async fn owner(api: &dyn Api, default_domain: &str) -> Result<Option<TenantL
         for persona in PERSONAS {
             let url = format!("{GRAPH}/v1.0/users/{}@{default_domain}?$select=id,employeeType", persona.alias);
             if let Some(user) = api.get_opt(&url).await? {
-                if let Some(id) = s(&user, "employeeType").strip_prefix("E7 Lab ").filter(|id| !id.trim().is_empty()) {
-                    persona_lab = Some(id.trim().to_owned());
+                if let Some(id) = lab_of_marker(&s(&user, "employeeType")) {
+                    persona_lab = Some(id);
                     break;
                 }
             }
@@ -124,15 +124,16 @@ pub async fn owner(api: &dyn Api, default_domain: &str) -> Result<Option<TenantL
     })
 }
 
-/// The subscription holding the lab's resource group (tagged e7lab=<id>),
+/// The subscription holding the lab's resource group (tagged me7lab=<id>),
 /// looked up in every subscription the signed-in account can read. For a
 /// lab whose extension did not record it. None when no subscription has it.
 async fn subscription_of(api: &dyn Api, lab_id: &str) -> Result<Option<(String, String)>, String> {
     let id = lab_id.replace('\'', "''");
     let query = json!({ "query": format!(
-        "resourcecontainers | where type =~ 'microsoft.resources/subscriptions/resourcegroups' and tags['e7lab'] =~ '{id}' | project subscriptionId \
+        "resourcecontainers | where type =~ 'microsoft.resources/subscriptions/resourcegroups' and tags['{tag}'] =~ '{id}' | project subscriptionId \
          | join kind=leftouter (resourcecontainers | where type =~ 'microsoft.resources/subscriptions' | project subscriptionId, subscriptionName = name) on subscriptionId \
-         | project subscriptionId, subscriptionName | limit 1"
+         | project subscriptionId, subscriptionName | limit 1",
+        tag = naming::tag(lab_id)
     ) });
     let result = api.call(Method::Post, &format!("{ARM}/providers/Microsoft.ResourceGraph/resources?api-version=2022-10-01"), Some(query)).await?;
     let row = result.get("data").and_then(Value::as_array).ok_or("Azure Resource Graph's answer held no list.")?.first();
@@ -333,7 +334,7 @@ pub(crate) async fn group_of(api: &dyn Api, lab_id: &str, recorded: Option<Strin
             Ok(Some(_)) | Err(_) => return Ok(Some(id)),
         }
     }
-    let name = format!("LAB-E7-{lab_id}");
+    let name = naming::named(lab_id, format!("LAB-ME7-{lab_id}"));
     let groups = api.list(&format!("{GRAPH}/v1.0/groups?$filter=displayName%20eq%20'{name}'&$select=id,description")).await?;
     Ok(groups.into_iter().find(|g| s(g, "description") == sweep::group_marker(lab_id)).map(|g| s(&g, "id")))
 }
@@ -490,8 +491,8 @@ async fn beat_once(api: &dyn Api, mark: &Mark) -> Beat {
     *group = now;
     if gone && group.is_none() && mark.op == "Hydrate" {
         mark.give_up(&format!(
-            "The lab group LAB-E7-{} was deleted while this run went on, probably by Dehydrate on another computer, so this run stopped. Choose Continue hydrating to build the lab again, or Find leftovers on the Dehydrate page to see what is left.",
-            mark.lab_id
+            "The lab group {} was deleted while this run went on, probably by Dehydrate on another computer, so this run stopped. Choose Continue hydrating to build the lab again, or Find leftovers on the Dehydrate page to see what is left.",
+            naming::named(&mark.lab_id, format!("LAB-ME7-{}", mark.lab_id))
         ));
         return Beat::Stop;
     }
@@ -580,7 +581,7 @@ impl Drop for RunMark {
 #[serde(rename_all = "camelCase")]
 pub struct OtherLab {
     pub lab_id: String,
-    /// What carries its marker, in words ("lab group LAB-E7-x", "persona ...").
+    /// What carries its marker, in words ("lab group LAB-ME7-x", "persona ...").
     pub seen: Vec<String>,
     /// The subscription of its resource group, when one was found.
     pub subscription_id: String,
@@ -617,7 +618,7 @@ impl OtherLabs {
 }
 
 fn lab_of_marker(marker: &str) -> Option<String> {
-    marker.strip_prefix("E7 Lab ").map(str::trim).filter(|id| crate::engine::is_lab_id(id)).map(str::to_owned)
+    naming::id_after(marker, "ME7 Lab ").map(str::to_owned)
 }
 
 /// Labs of this app in the tenant other than `current`, found by their lab
@@ -629,10 +630,11 @@ pub async fn others(api: &dyn Api, current: &str, default_domain: &str) -> Other
     match find(api).await {
         Ok(groups) => {
             for lab in groups {
+                let group = naming::named(&lab.lab_id, format!("LAB-ME7-{}", lab.lab_id));
                 let seen = if lab.last_machine.is_empty() {
-                    format!("lab group LAB-E7-{}", lab.lab_id)
+                    format!("lab group {group}")
                 } else {
-                    format!("lab group LAB-E7-{}, last run on {}", lab.lab_id, lab.last_machine)
+                    format!("lab group {group}, last run on {}", lab.last_machine)
                 };
                 found.add(&lab.lab_id, seen, &lab.subscription_id);
                 match read(api, &lab.group_id).await {
@@ -675,7 +677,7 @@ pub async fn others(api: &dyn Api, current: &str, default_domain: &str) -> Other
         }
         Err(e) => found.unchecked.push(format!("Deleted Entra users: {e}")),
     }
-    let query = json!({ "query": "resourcecontainers | where type =~ 'microsoft.resources/subscriptions/resourcegroups' and isnotempty(tags['e7lab']) | project name, subscriptionId, lab = tostring(tags['e7lab']) | limit 500" });
+    let query = json!({ "query": "resourcecontainers | where type =~ 'microsoft.resources/subscriptions/resourcegroups' and (isnotempty(tags['me7lab']) or isnotempty(tags['e7lab'])) | project name, subscriptionId, lab = iff(isnotempty(tags['me7lab']), tostring(tags['me7lab']), tostring(tags['e7lab'])) | limit 500" });
     match api.call(Method::Post, &format!("{ARM}/providers/Microsoft.ResourceGraph/resources?api-version=2022-10-01"), Some(query)).await {
         Ok(result) => {
             let rows = result.get("data").and_then(Value::as_array);

@@ -97,7 +97,7 @@ impl Step for DirectoryRoles {
                     "principalId": principal,
                     "roleDefinitionId": role_id,
                     "directoryScopeId": "/",
-                    "justification": format!("E7 lab {} persona", ctx.lab.lab_id),
+                    "justification": crate::engine::naming::named(&ctx.lab.lab_id, format!("ME7 lab {} persona", ctx.lab.lab_id)),
                     "scheduleInfo": {
                         "startDateTime": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
                         "expiration": { "type": "afterDuration", "duration": duration }
@@ -213,7 +213,7 @@ pub const OPERATOR_AZURE_ROLES: &[&str] = &[azure_role::VM_ADMIN_LOGIN, azure_ro
 /// The note on the PIM request for each operator role this lab gives: how
 /// any computer tells the lab's grant from one you held before.
 pub(crate) fn operator_justification(lab_id: &str) -> String {
-    format!("E7 lab {lab_id} operator")
+    crate::engine::naming::named(lab_id, format!("ME7 lab {lab_id} operator"))
 }
 
 pub(crate) async fn operator_id(ctx: &StepCtx<'_>) -> Result<String, String> {
@@ -374,7 +374,7 @@ pub struct AzureRoles;
 
 pub(crate) fn role_assignment_name(lab_id: &str, principal: &str, role: &str) -> String {
     // Deterministic GUID per (lab, principal, role) so re-runs are idempotent.
-    uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, format!("e7lab|{lab_id}|{principal}|{role}").as_bytes()).to_string()
+    uuid::Uuid::new_v5(&uuid::Uuid::NAMESPACE_OID, crate::engine::naming::named(lab_id, format!("me7lab|{lab_id}|{principal}|{role}")).as_bytes()).to_string()
 }
 
 #[async_trait]

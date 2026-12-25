@@ -27,19 +27,19 @@ fn s(value: &Value, key: &str) -> String {
 /// newer one.
 pub const OPENCLAW_VERSION: &str = "2026.12.12";
 
-pub const INSTALL_SCRIPT: &str = r#"# E7 Lab Hydrator: installs Claude Desktop and OpenClaw on this lab VM for every
+pub const INSTALL_SCRIPT: &str = r#"# Microsoft ME7 Lab Hydrator: installs Claude Desktop and OpenClaw on this lab VM for every
 # user and starts both when someone signs in. Running it again adds only what is missing.
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-$root = Join-Path $env:ProgramData 'E7Lab'
+$root = Join-Path $env:ProgramData 'ME7Lab'
 New-Item -ItemType Directory -Force -Path $root | Out-Null
 $log = Join-Path $root 'agents-install.log'
 function Say([string]$m) { Add-Content -Path $log -Value "$(Get-Date -Format s) $m"; Write-Output $m }
 # Windows PowerShell stops on a program's warnings when they are redirected; run programs with Continue.
 function Invoke-Program([scriptblock]$block) { $keep = $ErrorActionPreference; $ErrorActionPreference = 'Continue'; try { & $block } finally { $ErrorActionPreference = $keep } }
 # Intune and the app may both run this script: one at a time.
-$mutex = New-Object System.Threading.Mutex($false, 'Global\E7LabAgentsInstall')
+$mutex = New-Object System.Threading.Mutex($false, 'Global\ME7LabAgentsInstall')
 if (-not $mutex.WaitOne([TimeSpan]::FromMinutes(30))) { throw 'Another install of the lab agents is still running after 30 minutes.' }
 try {
     $arch = if ($env:PROCESSOR_ARCHITECTURE -eq 'ARM64') { 'arm64' } else { 'x64' }
@@ -114,8 +114,8 @@ try {
     #    gateway (the agent's always-on process) on its standard local port.
     $start = Join-Path $root 'start-agents.ps1'
     Set-Content -Path $start -Encoding UTF8 -Value @'
-# E7 Lab Hydrator: starts the lab's AI agents for the person who signed in.
-$log = Join-Path $env:LOCALAPPDATA 'E7Lab\start-agents.log'
+# Microsoft ME7 Lab Hydrator: starts the lab's AI agents for the person who signed in.
+$log = Join-Path $env:LOCALAPPDATA 'ME7Lab\start-agents.log'
 New-Item -ItemType Directory -Force -Path (Split-Path $log) | Out-Null
 function Say([string]$m) { Add-Content -Path $log -Value "$(Get-Date -Format s) $m" }
 # Windows adds the staged Claude Desktop to each person at their first sign-in; that can take a minute.
@@ -134,7 +134,7 @@ if ($pkg) {
 $claw = Join-Path $env:ProgramFiles 'nodejs\openclaw.cmd'
 if (-not (Test-Path $claw)) { Say 'OpenClaw is not installed.'; exit 0 }
 if (Get-NetTCPConnection -State Listen -LocalPort 18789 -ErrorAction SilentlyContinue) { Say 'The OpenClaw gateway is already running.'; exit 0 }
-$out = Join-Path $env:LOCALAPPDATA 'E7Lab\openclaw-gateway.log'
+$out = Join-Path $env:LOCALAPPDATA 'ME7Lab\openclaw-gateway.log'
 # cmd /c drops the outer quotes of a command that starts with one, so the whole line is quoted once more.
 Start-Process -WindowStyle Hidden -FilePath "$env:ComSpec" -ArgumentList '/c', "`"`"$claw`" gateway run --allow-unconfigured > `"$out`" 2>&1`""
 Say 'Started the OpenClaw gateway.'
@@ -144,7 +144,7 @@ Say 'Started the OpenClaw gateway.'
     $trigger = New-ScheduledTaskTrigger -AtLogOn
     $principal = New-ScheduledTaskPrincipal -GroupId $users -RunLevel Limited
     $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
-    Register-ScheduledTask -TaskPath '\E7Lab\' -TaskName 'Start AI agents' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
+    Register-ScheduledTask -TaskPath '\ME7Lab\' -TaskName 'Start AI agents' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
     Say 'Claude Desktop and OpenClaw start when someone signs in.'
 } finally {
     $mutex.ReleaseMutex()
@@ -162,10 +162,10 @@ $nodeDir = Join-Path $env:ProgramFiles 'nodejs'
 if (Test-Path "$nodeDir\node.exe") { $r.node = "$((& "$nodeDir\node.exe" --version))".Trim() }
 $claw = Join-Path $nodeDir 'openclaw.cmd'
 if (Test-Path $claw) { $r.openclaw = "$((& $claw --version 2>$null) | Select-Object -Last 1)".Trim() }
-$r.task = [bool](Get-ScheduledTask -TaskPath '\E7Lab\' -TaskName 'Start AI agents' -ErrorAction SilentlyContinue)
+$r.task = [bool](Get-ScheduledTask -TaskPath '\ME7Lab\' -TaskName 'Start AI agents' -ErrorAction SilentlyContinue)
 if ($r.openclaw) {
     $port = 18998
-    $dir = Join-Path $env:TEMP "e7lab-gateway-test-$(Get-Random)"
+    $dir = Join-Path $env:TEMP "me7lab-gateway-test-$(Get-Random)"
     New-Item -ItemType Directory -Force -Path $dir | Out-Null
     $out = Join-Path $dir 'gateway.log'
     $cmd = "set `"USERPROFILE=$dir`"&& set `"HOME=$dir`"&& set `"PATH=$nodeDir;%PATH%`"&& `"$claw`" gateway run --allow-unconfigured --port $port > `"$out`" 2>&1"
@@ -186,7 +186,7 @@ $r | ConvertTo-Json -Compress
 "#;
 
 pub fn script_name(lab_id: &str) -> String {
-    format!("E7 Lab {lab_id} AI agents (Claude Desktop and OpenClaw)")
+    super::naming::named(lab_id, format!("ME7 Lab {lab_id} AI agents (Claude Desktop and OpenClaw)"))
 }
 
 /// "<vm>|<time>": the VM where the app last saw both agents working.
@@ -265,7 +265,13 @@ pub(super) struct RunInput<'a> {
 }
 
 /// What to do when a Run Command for the AI agents fails.
-const AGAIN: &str = "The VM keeps a log in C:\\ProgramData\\E7Lab\\agents-install.log. Choose Continue hydrating; the script only adds what is missing.";
+fn again(lab_id: &str) -> String {
+    format!("The VM keeps a log in {}. Choose Continue hydrating; the script only adds what is missing.", install_log(lab_id))
+}
+
+fn install_log(lab_id: &str) -> String {
+    super::naming::named(lab_id, r"C:\ProgramData\ME7Lab\agents-install.log")
+}
 
 impl VmAgents {
     fn vm_url(ctx: &StepCtx<'_>, vm: &str) -> String {
@@ -339,11 +345,11 @@ impl VmAgents {
     /// and, when given, the account it runs as instead of SYSTEM.
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn run_with(ctx: &StepCtx<'_>, vm_url: &str, vm: &str, what: &str, script: &str, input: &RunInput<'_>, timeout: Duration, again: &str) -> Result<String, String> {
-        let name = format!("e7lab-{}-{}", what.split_whitespace().next().unwrap_or("run").to_ascii_lowercase(), chrono::Utc::now().format("%Y%m%d%H%M%S"));
+        let name = super::naming::named(&ctx.lab.lab_id, format!("me7lab-{}-{}", what.split_whitespace().next().unwrap_or("run").to_ascii_lowercase(), chrono::Utc::now().format("%Y%m%d%H%M%S")));
         let url = format!("{vm_url}/runCommands/{name}?api-version=2024-07-01");
         let pairs = |list: &[(&str, &str)]| list.iter().map(|(name, value)| json!({ "name": name, "value": value })).collect::<Vec<_>>();
         let mut properties = json!({
-            "source": { "script": script },
+            "source": { "script": super::naming::named(&ctx.lab.lab_id, script) },
             "asyncExecution": false,
             "timeoutInSeconds": timeout.as_secs(),
             "treatFailureAsDeploymentFailure": false
@@ -502,10 +508,11 @@ impl Step for VmAgents {
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
         let vm = ctx.vm_name()?;
         let name = script_name(&ctx.lab.lab_id);
-        let description = format!("Installs Claude Desktop and OpenClaw on {} devices for every user and starts them at sign-in. Managed by E7 Lab Hydrator.", ctx.lab.group_name());
-        let script_id = super::gsa::ensure_platform_script(ctx, &name, &description, "install-ai-agents.ps1", INSTALL_SCRIPT).await?;
+        let description = super::naming::named(&ctx.lab.lab_id, format!("Installs Claude Desktop and OpenClaw on {} devices for every user and starts them at sign-in. Managed by Microsoft ME7 Lab Hydrator.", ctx.lab.group_name()));
+        let script = super::naming::named(&ctx.lab.lab_id, INSTALL_SCRIPT);
+        let script_id = super::gsa::ensure_platform_script(ctx, &name, &description, "install-ai-agents.ps1", &script).await?;
         // A script made by an earlier version: bring it up to date.
-        let ours = base64::engine::general_purpose::STANDARD.encode(INSTALL_SCRIPT);
+        let ours = base64::engine::general_purpose::STANDARD.encode(&script);
         let url = format!("{GRAPH}/beta/deviceManagement/deviceManagementScripts/{script_id}");
         if let Some(current) = ctx.api.get_opt(&url).await? {
             if s(&current, "scriptContent") != ours {
@@ -516,7 +523,7 @@ impl Step for VmAgents {
 
         Self::ensure_running(ctx, &vm, format!("The lab VM {vm} is stopped. Starting it to install the AI agents; it shuts down again at the lab's daily shutdown time.")).await?;
         let check = |output: String| VmCheck::parse(&output).ok_or_else(|| format!("The check on {vm} gave no result: {}", output.chars().take(300).collect::<String>()));
-        let first = check(Self::run_on_vm(ctx, &vm, "Checking the AI agents", CHECK_SCRIPT, Duration::from_secs(10 * 60), AGAIN).await?)?;
+        let first = check(Self::run_on_vm(ctx, &vm, "Checking the AI agents", CHECK_SCRIPT, Duration::from_secs(10 * 60), &again(&ctx.lab.lab_id)).await?)?;
         let mut how = "already in place";
         let mut found = first;
         if !found.gaps().is_empty() {
@@ -529,7 +536,7 @@ impl Step for VmAgents {
                 intune = Self::intune_state(ctx, &script_id, &vm).await?;
             }
             if intune.as_deref() == Some("success") {
-                found = check(Self::run_on_vm(ctx, &vm, "Checking the AI agents", CHECK_SCRIPT, Duration::from_secs(10 * 60), AGAIN).await?)?;
+                found = check(Self::run_on_vm(ctx, &vm, "Checking the AI agents", CHECK_SCRIPT, Duration::from_secs(10 * 60), &again(&ctx.lab.lab_id)).await?)?;
                 how = "installed by Intune";
             }
             if !found.gaps().is_empty() {
@@ -538,14 +545,14 @@ impl Step for VmAgents {
                     Some(state) => format!("Intune reports '{state}' for the install on {vm}; installing directly with Azure Run Command."),
                     None => format!("Intune has not run the install on {vm} yet; installing directly with Azure Run Command so the lab is ready now."),
                 });
-                Self::run_on_vm(ctx, &vm, "Installing the AI agents", INSTALL_SCRIPT, Duration::from_secs(40 * 60), AGAIN).await?;
-                found = check(Self::run_on_vm(ctx, &vm, "Checking the AI agents", CHECK_SCRIPT, Duration::from_secs(10 * 60), AGAIN).await?)?;
+                Self::run_on_vm(ctx, &vm, "Installing the AI agents", INSTALL_SCRIPT, Duration::from_secs(40 * 60), &again(&ctx.lab.lab_id)).await?;
+                found = check(Self::run_on_vm(ctx, &vm, "Checking the AI agents", CHECK_SCRIPT, Duration::from_secs(10 * 60), &again(&ctx.lab.lab_id)).await?)?;
                 how = "installed by the app with Azure Run Command";
             }
         }
         let gaps = found.gaps();
         if !gaps.is_empty() {
-            return Err(format!("Not complete on {vm}: {} The VM keeps a log in C:\\ProgramData\\E7Lab\\agents-install.log. Choose Continue hydrating; the install only adds what is missing.", gaps.join(" ")));
+            return Err(format!("Not complete on {vm}: {} The VM keeps a log in {}. Choose Continue hydrating; the install only adds what is missing.", gaps.join(" "), install_log(&ctx.lab.lab_id)));
         }
         ctx.set_output(VERIFIED, &format!("{vm}|{}", chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)))?;
         Ok(format!(
@@ -617,7 +624,7 @@ mod tests {
         assert!(INSTALL_SCRIPT.contains("https://nodejs.org/dist/index.json") && INSTALL_SCRIPT.contains("SHASUMS256.txt"));
         assert!(INSTALL_SCRIPT.contains("\"openclaw@$want\"") && INSTALL_SCRIPT.contains(&format!("$want = '{OPENCLAW_VERSION}'")), "a pinned release, never latest");
         assert!(!INSTALL_SCRIPT.contains("@latest") && INSTALL_SCRIPT.contains("--allow-scripts=openclaw"));
-        assert!(INSTALL_SCRIPT.contains("Global\\E7LabAgentsInstall"), "Intune and Run Command never install at the same time");
+        assert!(INSTALL_SCRIPT.contains("Global\\ME7LabAgentsInstall"), "Intune and Run Command never install at the same time");
         assert!(INSTALL_SCRIPT.contains("already installed"), "a second run adds only what is missing");
         // The gateway runs as the signed-in person, never as SYSTEM.
         assert!(INSTALL_SCRIPT.contains("-RunLevel Limited") && INSTALL_SCRIPT.contains("S-1-5-32-545"));

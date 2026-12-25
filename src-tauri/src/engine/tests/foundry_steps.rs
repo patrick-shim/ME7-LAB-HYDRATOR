@@ -677,7 +677,7 @@ async fn an_agent_published_before_the_e7_icons_is_published_again_once() {
     ctx.set_output("agentIdentityId", "sp2").unwrap();
     ctx.set_output(PUBLISHED_KEY, "Tenant|sp2|T_2|1.20261219.60803").unwrap();
     let Inspection::Needed { changes } = AgentPublish.inspect(&ctx).await.unwrap() else { panic!("published without the icons") };
-    assert!(changes[0].contains("again as 'E7 Lab helpdesk abc123' with the E7 icon") && changes[0].contains("waits for your approval again"), "{changes:?}");
+    assert!(changes[0].contains("again as 'E7 Lab helpdesk abc123' with the lab's icon") && changes[0].contains("waits for your approval again"), "{changes:?}");
     api.expect(Method::Get, "/agents/e7lab-abc123-helpdesk?api-version=v1", 200, json!({"instance_identity": {"principal_id": "sp2"}}))
         .expect(Method::Post, "/microsoft365/publish", 200, json!({"titleId": "T_2"}));
     nothing_left_behind(&api);
@@ -704,7 +704,7 @@ async fn icons_microsoft_refuses_do_not_stop_the_publish() {
         .expect(Method::Post, "/microsoft365/publish", 200, json!({"titleId": "T_1"}));
     nothing_left_behind(&api);
     let message = AgentPublish.apply(&ctx).await.unwrap();
-    assert!(message.contains("Microsoft refused the E7 icon"), "{message}");
+    assert!(message.contains("Microsoft refused the lab's icon"), "{message}");
     let sent = api.calls_matching(Method::Post, "/microsoft365/publish");
     assert!(sent[0].as_ref().unwrap().get("colorIconBase64").is_some());
     assert!(sent[1].as_ref().unwrap().get("colorIconBase64").is_none() && sent[1].as_ref().unwrap().get("outlineIconBase64").is_none());

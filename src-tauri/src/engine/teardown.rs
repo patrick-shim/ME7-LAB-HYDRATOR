@@ -453,22 +453,20 @@ async fn adopt_own_groups(lab: &LabContext, api: &dyn Api, journal: &Journal) ->
             continue;
         }
         match api.get_opt(&url).await {
-            Ok(Some(group)) if there(&group) && group.pointer("/tags/e7lab").and_then(Value::as_str) == Some(id.as_str()) => adopt(step, label, url)?,
+            Ok(Some(group)) if there(&group) && super::naming::lab_of(&group) == id => adopt(step, label, url)?,
             Ok(_) => {}
             Err(e) => unchecked.push((label, e.to_string())),
         }
     }
     // The two Juice Shops live in a home the labs share: each is the lab's
     // that its tag names.
-    for (step, url, label) in [
-        (super::juice::STEP, super::juice::shop_url(sub), super::juice::shop_label()),
-        (juice_waf::STEP, juice_waf::home_app_url(sub), juice_waf::shop_label()),
-    ] {
+    let homes = juice::Home::open_to(id, sub);
+    for (step, url, label) in homes.iter().flat_map(|home| [(juice::STEP, home.app_url(), home.app_label()), (juice_waf::STEP, home.waf_app_url(), home.waf_app_label())]) {
         if recorded(&url) {
             continue;
         }
         match super::get_opt_registered(api, &url).await {
-            Ok(Some(app)) if there(&app) && app.pointer("/tags/e7lab").and_then(Value::as_str) == Some(id.as_str()) => adopt(step, label, url)?,
+            Ok(Some(app)) if there(&app) && super::naming::lab_of(&app) == id => adopt(step, label, url)?,
             Ok(_) => {}
             Err(e) => unchecked.push((label, e)),
         }
@@ -476,24 +474,37 @@ async fn adopt_own_groups(lab: &LabContext, api: &dyn Api, journal: &Journal) ->
     // Front Door is shared by name, not marked as one lab's: it is this
     // lab's while the second Juice Shop behind it carries this lab's tag, or
     // while nothing is behind it and this is the lab whose options use it.
-    let home = juice_waf::home_group_url(sub);
-    if !recorded(&home) {
-        let mut others_use_it = false;
-        for other in &lab.other_labs {
-            others_use_it |= super::plan::has_built(journal, &other.lab_id, juice_waf::STEP)?;
+    let mut others_use_it = false;
+    for other in &lab.other_labs {
+        others_use_it |= super::plan::has_built(journal, &other.lab_id, juice_waf::STEP)?;
+    }
+    for door in juice_waf::FrontDoor::open_to(id, sub) {
+        let (label, url) = (door.label(), door.group_url());
+        if recorded(&url) {
+            continue;
         }
-        match api.get_opt(&home).await {
-            Ok(Some(group)) if there(&group) && juice_waf::is_home_group(&group) => match api.get_opt(&juice_waf::home_app_url(sub)).await {
-                Ok(Some(app)) if app.pointer("/tags/e7lab").and_then(Value::as_str) == Some(id.as_str()) => adopt(juice_waf::HOME_STEP, juice_waf::home_label(), home)?,
-                Ok(None) if lab.options.juice_waf && !others_use_it => adopt(juice_waf::HOME_STEP, juice_waf::home_label(), home)?,
+        match api.get_opt(&url).await {
+            Ok(Some(group)) if there(&group) && juice_waf::is_home_group(&group) => match behind_front_door(api, &homes).await {
+                Ok(Some(app)) if super::naming::lab_of(&app) == id => adopt(juice_waf::HOME_STEP, label, url)?,
+                Ok(None) if lab.options.juice_waf && !others_use_it => adopt(juice_waf::HOME_STEP, label, url)?,
                 Ok(_) => {}
-                Err(e) => unchecked.push((juice_waf::home_label(), e.to_string())),
+                Err(e) => unchecked.push((label, e)),
             },
             Ok(_) => {}
-            Err(e) => unchecked.push((juice_waf::home_label(), e.to_string())),
+            Err(e) => unchecked.push((label, e.to_string())),
         }
     }
     Ok((adopted, unchecked))
+}
+
+/// The second Juice Shop, the one behind Front Door, in whichever home it runs.
+async fn behind_front_door(api: &dyn Api, homes: &[juice::Home]) -> Result<Option<serde_json::Value>, String> {
+    for home in homes {
+        if let Some(app) = super::get_opt_registered(api, &home.waf_app_url()).await? {
+            return Ok(Some(app));
+        }
+    }
+    Ok(None)
 }
 
 /// Before the label of an item Dehydrate could not check: the result is
@@ -508,7 +519,7 @@ pub fn unchecked_grants(error: &str) -> Residual {
         reason: format!(
             "{} {}",
             closed(error),
-            "Look in Entra for admin roles the lab gave (Security Administrator, AI Administrator and the other lab roles, given with the note 'E7 lab') and for the permissions of Perception's agents, and remove those you do not want. Then choose I've checked these, so Dehydrate stops asking. Or Dehydrate again from the computer that ran the lab."
+            "Look in Entra for admin roles the lab gave (Security Administrator, AI Administrator and the other lab roles, given with a note that starts with the lab's name) and for the permissions of Perception's agents, and remove those you do not want. Then choose I've checked these, so Dehydrate stops asking. Or Dehydrate again from the computer that ran the lab."
         ),
         portal_url: Some("https://entra.microsoft.com/#view/Microsoft_AAD_IAM/AllRolesBlade".into()),
     }
@@ -672,7 +683,7 @@ async fn undo_for_dehydrate(lab: &LabContext, api: &dyn Api, journal: &Journal, 
             Ok(true) => Ok(UndoOutcome::Removed),
             Ok(false) => Ok(UndoOutcome::Manual(undo_hint.clone(), portal_url.clone())),
             // Keep the entry open so the next dehydrate retries the delete.
-            Err(e) => Err(format!("Could not delete '{}' yet ({e}). Dehydrate again to retry.", format_args!("E7 Lab {} EDR onboarding", lab.lab_id))),
+            Err(e) => Err(format!("Could not delete '{}' yet ({e}). Dehydrate again to retry.", super::steps::edr_policy_name(&lab.lab_id))),
         },
         // Labs recorded before 0.3.21 carry an older wording.
         (Change::Manual { portal_url, .. }, "defender-portal") => Ok(UndoOutcome::Manual(secops::DEFENDER_PORTAL_UNDO.into(), portal_url.clone())),
@@ -867,11 +878,13 @@ impl Teardown {
 /// Once Dehydrate removed the Juice Shop home, its empty resource group
 /// goes too; if it cannot, it is named (it costs nothing).
 async fn home_group_gone(lab: &LabContext, api: &dyn Api, report: &mut DehydrateReport) {
-    if !report.removed.iter().any(|r| *r == juice::home_label()) || lab.subscription_id.is_empty() {
+    if lab.subscription_id.is_empty() {
         return;
     }
-    let label = format!("Resource group {}", juice::HOME_RG);
-    match juice::remove_empty_home_group(api, &lab.subscription_id).await {
+    let homes = juice::Home::open_to(&lab.lab_id, &lab.subscription_id);
+    let Some(home) = homes.iter().find(|home| report.removed.contains(&home.label())) else { return };
+    let label = format!("Resource group {}", home.group());
+    match juice::remove_empty_home_group(api, home).await {
         Ok(true) => report.removed.push(label),
         Ok(false) => report.residuals.push(Residual { label, reason: "Left as is: it holds something other than Juice Shop's home, or the app did not make it. It costs nothing while empty.".into(), portal_url: None }),
         Err(e) => {
@@ -992,7 +1005,7 @@ pub(super) async fn check_agent_identity_gone(lab: &LabContext, api: &dyn Api, j
 
 /// Delete Intune EDR policies named for this lab. True when one was deleted.
 async fn delete_named_edr_policy(api: &dyn Api, lab_id: &str) -> Result<bool, String> {
-    let name = format!("E7 Lab {lab_id} EDR onboarding");
+    let name = super::steps::edr_policy_name(lab_id);
     let policies = api
         .list(&format!("{}/beta/deviceManagement/configurationPolicies?$select=id,name", crate::api::GRAPH))
         .await

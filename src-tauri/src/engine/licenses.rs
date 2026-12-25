@@ -284,7 +284,7 @@ pub async fn lenders(ctx: &StepCtx<'_>, sku: &str) -> Result<Vec<Lender>, String
             || agents.contains(&key)
             || s(user, "@odata.type").contains("agentUser")
             || s(user, "userType").eq_ignore_ascii_case("Guest")
-            || s(user, "employeeType").starts_with("E7 Lab ")
+            || super::naming::id_after(&s(user, "employeeType"), "ME7 Lab ").is_some()
             || upn.to_ascii_lowercase().starts_with("lab-")
         {
             continue;

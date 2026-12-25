@@ -1,6 +1,6 @@
 //! A Hydrate after a Dehydrate that removed the whole lab builds a new lab:
 //! the saved lab gets a new id, the date and local time the build starts
-//! (`20261221-1930`), so every name it builds says which lab it is and when
+//! (`261221-1930`), so every name it builds says which lab it is and when
 //! it was made. Tenant, app registration, subscription, Lab options and the
 //! sign-in stay; what the last lab left in the tenant on purpose (a tenant
 //! setting you chose to keep, Juice Shop's home) goes on the new lab's
@@ -36,6 +36,13 @@ pub(crate) fn starts_over(journal: &Journal, lab_id: &str) -> Result<bool, Strin
     journal.undid_own(lab_id)
 }
 
+/// Whether a saved lab was never built and has an id of an earlier form: a
+/// version before 1.0.62 saved it. Nothing carries that id yet, so its first
+/// Hydrate takes one of today, and its names with it.
+pub(crate) fn never_built_with_earlier_id(journal: &Journal, lab_id: &str) -> Result<bool, String> {
+    Ok(!engine::is_me7(lab_id) && !journal.knows(lab_id)?)
+}
+
 /// Whether a lab this computer removed whole gets a new id, given what the
 /// tenant shows now. A tenant with no lab does. A tenant that has a lab
 /// does not: this same lab was built again from another computer, so the
@@ -50,21 +57,54 @@ fn new_id_for(tenant: &Option<crate::tenantlab::TenantLab>) -> bool {
 /// so no change is left under an id that no lab has.
 fn next_id(journal: &Journal, lab_id: &str, fresh: impl FnOnce() -> Result<String, String>) -> Result<String, String> {
     if let Some(chosen) = journal.output(lab_id, NEXT_ID)? {
-        return Ok(chosen);
+        // One a version before 1.0.62 chose, with nothing under it yet, would
+        // give the new lab the names of that time.
+        if engine::is_me7(&chosen) || journal.knows(&chosen)? {
+            return Ok(chosen);
+        }
     }
     let id = fresh()?;
     journal.set_output(lab_id, NEXT_ID, &id)?;
     Ok(id)
 }
 
+/// The lab the next Hydrate builds, for its plan: when that Hydrate gives it
+/// a new id, the plan names what will be made under an id of now, not what
+/// Dehydrate removed. Nothing is saved: the Hydrate takes its own id, for
+/// the time it starts.
+pub(crate) async fn planned(state: &AppState, lab: engine::LabContext) -> Result<(engine::LabContext, Option<Journal>), String> {
+    let old = lab.lab_id.clone();
+    if !starts_over(&state.journal, &old)? && !never_built_with_earlier_id(&state.journal, &old)? {
+        return Ok((lab, None));
+    }
+    match crate::tenantlab::owner(&crate::engine_api(state, &old, false), &lab.default_domain).await {
+        Ok(tenant) if new_id_for(&tenant) => {}
+        _ => return Ok((lab, None)),
+    }
+    let lab_id = state.profiles.id_now()?;
+    let journal = record_to_come(&state.journal, &old, &lab_id)?;
+    Ok((engine::LabContext { lab_id, ..lab }, Some(journal)))
+}
+
+/// The record the new lab starts with: what the last one left in the tenant
+/// on purpose.
+fn record_to_come(journal: &Journal, from: &str, to: &str) -> Result<Journal, String> {
+    let next = Journal::in_memory()?;
+    for entry in journal.open_entries(from)? {
+        next.record(to, &entry.step_id, &entry.change)?;
+    }
+    Ok(next)
+}
+
 /// Gives the lab a new id when `starts_over` says so, before a Hydrate.
 pub(crate) async fn before_hydrate(state: &AppState, lab_id: &str) -> Result<Option<Renamed>, String> {
-    if !starts_over(&state.journal, lab_id)? {
+    let gets_new_id = || Ok::<_, String>(starts_over(&state.journal, lab_id)? || never_built_with_earlier_id(&state.journal, lab_id)?);
+    if !gets_new_id()? {
         return Ok(None);
     }
     let _lock = crate::lablock::acquire(lab_id, &format!("Starting a new lab after lab {lab_id}"))?;
     // Read again under the lock: another run may have started meanwhile.
-    if !starts_over(&state.journal, lab_id)? {
+    if !gets_new_id()? {
         return Ok(None);
     }
     // Without a sign-in the tenant shows nothing, which is not "no lab".
@@ -99,9 +139,11 @@ pub(crate) async fn before_hydrate(state: &AppState, lab_id: &str) -> Result<Opt
         session.lab_id = to.clone();
     }
     crate::cli::move_refresh(lab_id, &to);
-    let message = format!(
-        "Lab {lab_id} was removed by Dehydrate, so this Hydrate builds a new lab, named for the date and time it starts: {to}. Its resources are named after it (resource group rg-e7lab-{to}, group LAB-E7-{to}); your tenant, sign-in, subscription and Lab options stay."
-    );
+    let message = if state.journal.undid_own(lab_id)? {
+        format!("Lab {lab_id} was removed by Dehydrate, so this Hydrate builds a new lab, named for the date and time it starts: {to}. Its resources are named after it (resource group rg-me7lab-{to}, group LAB-ME7-{to}); your tenant, sign-in, subscription and Lab options stay.")
+    } else {
+        format!("Nothing was built for lab {lab_id} yet, so this Hydrate gives it a new id, for the date and time it starts: {to}. Its resources are named after it (resource group rg-me7lab-{to}, group LAB-ME7-{to}); your tenant, sign-in, subscription and Lab options stay.")
+    };
     crate::activitylog::write(lab_id, "note", "", &message);
     crate::activitylog::write(&to, "note", "", &message);
     Ok(Some(Renamed { from: lab_id.to_owned(), to, message }))
@@ -162,11 +204,44 @@ mod tests {
         assert!(!starts_over(&other, "abc123").unwrap());
     }
 
+    /// Every new lab has the names of today: one Dehydrate removed, and one
+    /// an earlier version saved and never built.
+    #[test]
+    fn no_new_lab_gets_an_id_of_an_earlier_form() {
+        let journal = Journal::in_memory().unwrap();
+        for saved in ["ccb502", "20261225-1611"] {
+            assert!(never_built_with_earlier_id(&journal, saved).unwrap());
+            journal.record(saved, "lab-group", &created("group")).unwrap();
+            assert!(!never_built_with_earlier_id(&journal, saved).unwrap(), "a lab with a record keeps its id");
+        }
+        assert!(!never_built_with_earlier_id(&journal, "261226-0930").unwrap());
+        // Chosen by the version before, and nothing under it yet.
+        journal.set_output("20261225-1611", NEXT_ID, "20261226-0930").unwrap();
+        assert_eq!(next_id(&journal, "20261225-1611", || Ok("261226-0931".into())).unwrap(), "261226-0931");
+        assert_eq!(next_id(&journal, "20261225-1611", || panic!("an id was chosen already")).unwrap(), "261226-0931");
+        // Something is under it already: the move goes on with it.
+        journal.set_output("ccb502", NEXT_ID, "20261226-0900").unwrap();
+        journal.record("20261226-0900", "mdm-scope", &setting()).unwrap();
+        assert_eq!(next_id(&journal, "ccb502", || panic!("something is under that id")).unwrap(), "20261226-0900");
+    }
+
+    #[test]
+    fn the_plan_of_a_new_lab_knows_only_what_was_kept_for_it() {
+        let journal = Journal::in_memory().unwrap();
+        let group = journal.record("ccb502", "lab-group", &created("group")).unwrap();
+        journal.record("ccb502", "mdm-scope", &setting()).unwrap();
+        journal.mark_undone(group).unwrap();
+        let next = record_to_come(&journal, "ccb502", "261226-0930").unwrap();
+        let steps: Vec<String> = next.open_entries("261226-0930").unwrap().into_iter().map(|e| e.step_id).collect();
+        assert_eq!(steps, ["mdm-scope"]);
+        assert!(!journal.knows("261226-0930").unwrap(), "nothing is saved under that id");
+    }
+
     #[test]
     fn a_move_that_was_cut_short_goes_on_with_the_same_id() {
         let journal = Journal::in_memory().unwrap();
-        assert_eq!(next_id(&journal, "ccb502", || Ok("20261221-1930".into())).unwrap(), "20261221-1930");
-        assert_eq!(next_id(&journal, "ccb502", || panic!("an id was chosen already")).unwrap(), "20261221-1930");
+        assert_eq!(next_id(&journal, "ccb502", || Ok("261221-1930".into())).unwrap(), "261221-1930");
+        assert_eq!(next_id(&journal, "ccb502", || panic!("an id was chosen already")).unwrap(), "261221-1930");
     }
 
     #[test]

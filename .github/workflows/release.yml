@@ -76,7 +76,7 @@ jobs:
           lock=$(node -p "require('./package-lock.json').version")
           conf=$(node -p "require('./src-tauri/tauri.conf.json').version")
           cargo=$(sed -n 's/^version = "\(.*\)"/\1/p' src-tauri/Cargo.toml | head -1 | tr -d "\r")
-          cargolock=$(awk '/^name = "e7-lab-hydrator"\r?$/{getline; print}' src-tauri/Cargo.lock | sed 's/version = "\(.*\)"/\1/' | tr -d "\r")
+          cargolock=$(awk '/^name = "me7-lab-hydrator"\r?$/{getline; print}' src-tauri/Cargo.lock | sed 's/version = "\(.*\)"/\1/' | tr -d "\r")
           echo "package.json $package, package-lock.json $lock, tauri.conf.json $conf, Cargo.toml $cargo, Cargo.lock $cargolock"
           for v in "$lock" "$conf" "$cargo" "$cargolock"; do
             [ "$v" = "$package" ] || { echo "::error::Versions differ"; exit 1; }
@@ -269,7 +269,7 @@ jobs:
           bundle=src-tauri/target/${{ matrix.target }}/release/bundle
           app=$(ls -d "$bundle"/macos/*.app | head -n 1)
           mkdir -p "$bundle/dmg"
-          scripts/make-dmg.sh "$app" "$bundle/dmg/E7 Lab Hydrator.dmg"
+          scripts/make-dmg.sh "$app" "$bundle/dmg/Microsoft ME7 Lab Hydrator.dmg"
       - name: Sign and notarize the disk image
         if: startsWith(matrix.name, 'macos-') && env.APPLE_READY == 'true'
         shell: bash
@@ -279,7 +279,7 @@ jobs:
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
         run: |
           set -euo pipefail
-          dmg="src-tauri/target/${{ matrix.target }}/release/bundle/dmg/E7 Lab Hydrator.dmg"
+          dmg="src-tauri/target/${{ matrix.target }}/release/bundle/dmg/Microsoft ME7 Lab Hydrator.dmg"
           codesign --sign "$APPLE_SIGNING_IDENTITY" --timestamp "$dmg"
           xcrun notarytool submit "$dmg" --key "$APPLE_API_KEY_PATH" --key-id "$APPLE_API_KEY" --issuer "$APPLE_API_ISSUER" --wait --timeout 60m
           xcrun stapler staple "$dmg"
@@ -296,7 +296,7 @@ jobs:
           set -euo pipefail
           # Check the app people actually get: the one inside the .dmg.
           bundle=src-tauri/target/${{ matrix.target }}/release/bundle
-          dmg="$bundle/dmg/E7 Lab Hydrator.dmg"
+          dmg="$bundle/dmg/Microsoft ME7 Lab Hydrator.dmg"
           mnt=$(mktemp -d)
           hdiutil attach -nobrowse -readonly -mountpoint "$mnt" "$dmg"
           app=$(ls -d "$mnt"/*.app | head -n 1)
@@ -318,19 +318,19 @@ jobs:
           bundle=src-tauri/target/${{ matrix.target }}/release/bundle
           case "${{ matrix.name }}" in
             windows-*)
-              cp "$bundle"/nsis/*-setup.exe "out/E7-Lab-Hydrator-$version-${{ matrix.name }}-setup.exe"
+              cp "$bundle"/nsis/*-setup.exe "out/ME7-Lab-Hydrator-$version-${{ matrix.name }}-setup.exe"
               # The update package is the installer itself; its signature covers these bytes.
-              cp "$bundle"/nsis/*-setup.exe.sig "out/E7-Lab-Hydrator-$version-${{ matrix.name }}-setup.exe.sig" ;;
+              cp "$bundle"/nsis/*-setup.exe.sig "out/ME7-Lab-Hydrator-$version-${{ matrix.name }}-setup.exe.sig" ;;
             macos-*)
-              cp "$bundle/dmg/E7 Lab Hydrator.dmg" "out/E7-Lab-Hydrator-$version-${{ matrix.name }}.dmg"
-              cp "$bundle"/macos/*.app.tar.gz "out/E7-Lab-Hydrator-$version-${{ matrix.name }}.app.tar.gz"
-              cp "$bundle"/macos/*.app.tar.gz.sig "out/E7-Lab-Hydrator-$version-${{ matrix.name }}.app.tar.gz.sig" ;;
+              cp "$bundle/dmg/Microsoft ME7 Lab Hydrator.dmg" "out/ME7-Lab-Hydrator-$version-${{ matrix.name }}.dmg"
+              cp "$bundle"/macos/*.app.tar.gz "out/ME7-Lab-Hydrator-$version-${{ matrix.name }}.app.tar.gz"
+              cp "$bundle"/macos/*.app.tar.gz.sig "out/ME7-Lab-Hydrator-$version-${{ matrix.name }}.app.tar.gz.sig" ;;
           esac
           # The same file without the version: releases/latest/download/<name>
           # then always gives the newest one, so the docs never go stale.
           case "${{ matrix.name }}" in
-            windows-*) cp "out/E7-Lab-Hydrator-$version-${{ matrix.name }}-setup.exe" "out/E7-Lab-Hydrator-${{ matrix.name }}-setup.exe" ;;
-            macos-*)   cp "out/E7-Lab-Hydrator-$version-${{ matrix.name }}.dmg" "out/E7-Lab-Hydrator-${{ matrix.name }}.dmg" ;;
+            windows-*) cp "out/ME7-Lab-Hydrator-$version-${{ matrix.name }}-setup.exe" "out/ME7-Lab-Hydrator-${{ matrix.name }}-setup.exe" ;;
+            macos-*)   cp "out/ME7-Lab-Hydrator-$version-${{ matrix.name }}.dmg" "out/ME7-Lab-Hydrator-${{ matrix.name }}.dmg" ;;
           esac
           ls -la out
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -372,10 +372,10 @@ jobs:
           if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne 'c7d27f780ddb6cffb4730138cd1591e841f4b7edb155856901cdf5f214394fa1') { throw 'The NSIS download is not the expected file' }
           Expand-Archive $zip -DestinationPath $env:RUNNER_TEMP -Force
           $makensis = Join-Path $env:RUNNER_TEMP 'nsis-3.11\makensis.exe'
-          $x64 = (Resolve-Path "setups/E7-Lab-Hydrator-$version-windows-x64-setup.exe").Path
-          $arm64 = (Resolve-Path "setups/E7-Lab-Hydrator-$version-windows-arm64-setup.exe").Path
+          $x64 = (Resolve-Path "setups/ME7-Lab-Hydrator-$version-windows-x64-setup.exe").Path
+          $arm64 = (Resolve-Path "setups/ME7-Lab-Hydrator-$version-windows-arm64-setup.exe").Path
           New-Item -ItemType Directory -Force out | Out-Null
-          $outfile = Join-Path $PWD "out/E7-Lab-Hydrator-$version-windows-setup.exe"
+          $outfile = Join-Path $PWD "out/ME7-Lab-Hydrator-$version-windows-setup.exe"
           & $makensis /V2 "/DVERSION=$version" "/DX64_SETUP=$x64" "/DARM64_SETUP=$arm64" "/DOUTFILE=$outfile" src-tauri/installer/universal.nsi
           if ($LASTEXITCODE -ne 0) { throw "makensis ended with code $LASTEXITCODE" }
       - name: Hand the unsigned installer to SignPath
@@ -414,7 +414,7 @@ jobs:
         shell: pwsh
         run: |
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          Copy-Item "out/E7-Lab-Hydrator-$version-windows-setup.exe" "out/E7-Lab-Hydrator-windows-setup.exe"
+          Copy-Item "out/ME7-Lab-Hydrator-$version-windows-setup.exe" "out/ME7-Lab-Hydrator-windows-setup.exe"
           Get-ChildItem out | Format-Table Name, Length
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -461,13 +461,13 @@ jobs:
         shell: pwsh
         run: |
           $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
-          ./scripts/install-test.ps1 -Setup (Resolve-Path "installers/E7-Lab-Hydrator-$version-windows-setup.exe").Path -Version $version -Out install-test
+          ./scripts/install-test.ps1 -Setup (Resolve-Path "installers/ME7-Lab-Hydrator-$version-windows-setup.exe").Path -Version $version -Out install-test
       - name: Install and start the app as people do (Mac)
         if: startsWith(matrix.name, 'macos-')
         shell: bash
         run: |
           version=$(node -p "require('./package.json').version")
-          bash scripts/install-test-mac.sh "installers/E7-Lab-Hydrator-$version-macos-apple-silicon.dmg" "installers/E7-Lab-Hydrator-$version-macos-apple-silicon.app.tar.gz" "$version" install-test
+          bash scripts/install-test-mac.sh "installers/ME7-Lab-Hydrator-$version-macos-apple-silicon.dmg" "installers/ME7-Lab-Hydrator-$version-macos-apple-silicon.app.tar.gz" "$version" install-test
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         # The logs are for reading: the test above decides, not their upload.
@@ -524,23 +524,23 @@ jobs:
           mac="The Mac app is signed ad hoc (not with an Apple Developer ID) and not notarized."
           [ "$APPLE_READY" = "true" ] && mac="The Mac app is signed with an Apple Developer ID and notarized by Apple."
           signing="$win $mac"
-          macnote='**macOS:** open the disk image and drag the app onto Applications. Then, because the app is not notarized, run `xattr -cr "/Applications/E7 Lab Hydrator.app"` in Terminal and open it. Or open it once, then **System Settings → Privacy & Security → Open Anyway**. If macOS says the app "is damaged", choose **Cancel** and run the Terminal line. Or install with one Terminal line, with no xattr step: `curl -fsSL https://raw.githubusercontent.com/patrick-shim/ME7-LAB-HYDRATOR/main/scripts/install-mac.sh | bash`.'
+          macnote='**macOS:** open the disk image and drag the app onto Applications. Then, because the app is not notarized, run `xattr -cr "/Applications/Microsoft ME7 Lab Hydrator.app"` in Terminal and open it. Or open it once, then **System Settings → Privacy & Security → Open Anyway**. If macOS says the app "is damaged", choose **Cancel** and run the Terminal line. Or install with one Terminal line, with no xattr step: `curl -fsSL https://raw.githubusercontent.com/patrick-shim/ME7-LAB-HYDRATOR/main/scripts/install-mac.sh | bash`.'
           [ "$APPLE_READY" = "true" ] && macnote='**macOS:** open the disk image and drag the app onto Applications, then open it.'
           cat > notes.md <<NOTES
           ## Download
 
           | Your computer | File |
           | --- | --- |
-          | Windows (Intel, AMD or ARM) | \`E7-Lab-Hydrator-windows-setup.exe\` (or the same with $version in its name). It installs the version for your PC's chip by itself. |
-          | Mac with Apple silicon (M1 and later) | \`E7-Lab-Hydrator-macos-apple-silicon.dmg\` (or the same with $version in its name) |
+          | Windows (Intel, AMD or ARM) | \`ME7-Lab-Hydrator-windows-setup.exe\` (or the same with $version in its name). It installs the version for your PC's chip by itself. |
+          | Mac with Apple silicon (M1 and later) | \`ME7-Lab-Hydrator-macos-apple-silicon.dmg\` (or the same with $version in its name) |
 
-          Installers for one Windows chip only are attached too: \`E7-Lab-Hydrator-windows-x64-setup.exe\` (Intel or AMD) and \`E7-Lab-Hydrator-windows-arm64-setup.exe\` (ARM).
+          Installers for one Windows chip only are attached too: \`ME7-Lab-Hydrator-windows-x64-setup.exe\` (Intel or AMD) and \`ME7-Lab-Hydrator-windows-arm64-setup.exe\` (ARM).
 
           $signing
 
           - **Windows:** in Edge's downloads choose **Keep → Keep anyway**; when Windows says "Windows protected your PC", choose **More info → Run anyway**. Without those buttons, a policy on the PC blocks unsigned apps: see the install guide.
           - $macnote
-          - **Updates:** from 0.3.33 on, the app installs newer published versions by itself when it starts (never during a lab run). To turn it off, untick **Install updates automatically** in the sidebar, or run \`cli update --auto off\`.
+          - **Updates:** from 0.3.33 on, the app installs newer published versions by itself when it starts (never during a lab run). To turn it off, untick **Install updates automatically** under **App settings**, or run \`cli update --auto off\`.
           - PowerShell is optional: tenant setup and the lab do not use it. The app uses it only to read the Purview settings itself; the Windows installer adds PowerShell 7 and two modules where it can, and **This computer** in the app adds them later.
 
           Check a download against \`SHA256SUMS\` (Windows: \`Get-FileHash <file>\`; macOS: \`shasum -a 256 <file>\`).
@@ -565,12 +565,12 @@ jobs:
           if [ "$draft" = "true" ]; then
             echo "A draft release for $tag already exists: replacing its files and notes."
             gh release upload "$tag" out/* --clobber
-            gh release edit "$tag" --title "E7 Lab Hydrator $version" --notes-file notes.md
+            gh release edit "$tag" --title "Microsoft ME7 Lab Hydrator $version" --notes-file notes.md
           elif [ "$draft" = "false" ]; then
             echo "::error::$tag is already published. Nothing was changed; publish a new version instead."
             exit 1
           else
-            gh release create "$tag" out/* --draft --title "E7 Lab Hydrator $version" --notes-file notes.md --target "$GITHUB_SHA"
+            gh release create "$tag" out/* --draft --title "Microsoft ME7 Lab Hydrator $version" --notes-file notes.md --target "$GITHUB_SHA"
           fi
       # If GitHub refuses the draft, keep everything needed to make it by hand.
       - name: Keep the release files when the draft could not be made
@@ -586,7 +586,7 @@ jobs:
              && ! git diff --quiet FETCH_HEAD "$GITHUB_SHA" -- .github/workflows; then
             echo "::warning::The $DEFAULT_BRANCH branch's workflow files differ from the tagged commit's. Tag the newest commit of $DEFAULT_BRANCH next time, and push no workflow change until the release job is done."
           fi
-          echo "::notice::The release files are in this run's artifact release-files. Make the draft by hand: gh run download $GITHUB_RUN_ID -n release-files -D release-files, then gh release create $TAG release-files/out/* --draft --title \"E7 Lab Hydrator ${TAG#v}\" --notes-file release-files/notes.md --target $GITHUB_SHA"
+          echo "::notice::The release files are in this run's artifact release-files. Make the draft by hand: gh run download $GITHUB_RUN_ID -n release-files -D release-files, then gh release create $TAG release-files/out/* --draft --title \"Microsoft ME7 Lab Hydrator ${TAG#v}\" --notes-file release-files/notes.md --target $GITHUB_SHA"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: failure() && steps.draft.outcome == 'failure'
         with:

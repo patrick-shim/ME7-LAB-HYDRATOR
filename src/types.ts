@@ -147,7 +147,7 @@ export interface ScenarioResource {
 /** What the last set of signals raised so far, from Defender advanced hunting. */
 export interface SignalAlerts {
   signalsAt: string;
-  kinds: { kind: "endpoint" | "cloud" | "phish"; count: number; last: string | null }[];
+  kinds: { kind: "endpoint" | "cloud" | "phish"; count: number; last: string | null; earlier: number }[];
 }
 
 /** What the practice pages show of the scenario (engine/scenarios.rs ScenarioView). */

@@ -1,7 +1,7 @@
 {
   "bundle": {
     "resources": {
-      "installer/e7lab.cmd": "e7lab.cmd"
+      "installer/me7lab.cmd": "me7lab.cmd"
     }
   }
 }

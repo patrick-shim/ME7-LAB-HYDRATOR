@@ -179,6 +179,13 @@ impl Journal {
         Ok(entries)
     }
 
+    /// Whether anything was ever recorded for the lab: a change, undone or
+    /// not, or a step.
+    pub fn knows(&self, lab_id: &str) -> Result<bool, String> {
+        self.conn()
+            .query_row("SELECT EXISTS(SELECT 1 FROM entries WHERE lab_id = ?1) OR EXISTS(SELECT 1 FROM steps WHERE lab_id = ?1)", params![lab_id], |row| row.get(0))
+            .map_err(db)
+    }
 
     /// Whether the lab has undone a change of its own (not a tenant-wide
     /// one): it was built and then removed, at least in part.

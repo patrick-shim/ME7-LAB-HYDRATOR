@@ -247,10 +247,10 @@ async fn what_this_lab_built_outside_its_group_on_another_computer_is_recorded_b
     assert!(adopted.unread_groups.is_empty(), "{adopted:?}");
     let entries = journal.open_entries("abc123").unwrap();
     assert!(entries.iter().any(|e| e.step_id == identity::SERVERS_STEP && matches!(&e.change, Change::Created { delete_url, label, .. } if *delete_url == identity::group_url(sub, "abc123") && *label == identity::group_label("abc123"))), "{entries:?}");
-    assert!(entries.iter().any(|e| e.step_id == juice_waf::HOME_STEP && matches!(&e.change, Change::Created { delete_url, .. } if *delete_url == juice_waf::home_group_url(sub))), "{entries:?}");
+    assert!(entries.iter().any(|e| e.step_id == juice_waf::HOME_STEP && matches!(&e.change, Change::Created { delete_url, .. } if *delete_url == juice_waf::FrontDoor::open_to("abc123", sub)[0].group_url())), "{entries:?}");
     assert!(!entries.iter().any(|e| e.step_id == scenarios::CLOUD_STEP), "{entries:?}");
     // Both Juice Shops bill until they are removed, wherever they were built.
-    for (step, url) in [(crate::engine::juice::STEP, crate::engine::juice::shop_url(sub)), (juice_waf::STEP, juice_waf::home_app_url(sub))] {
+    for (step, url) in [(crate::engine::juice::STEP, crate::engine::juice::Home::open_to("abc123", sub)[0].app_url()), (juice_waf::STEP, crate::engine::juice::Home::open_to("abc123", sub)[0].waf_app_url())] {
         assert!(entries.iter().any(|e| e.step_id == step && matches!(&e.change, Change::Created { delete_url, .. } if *delete_url == url)), "{step}: {entries:?}");
     }
     assert!(identity::on_record(&journal, "abc123").unwrap(), "Save cost removes the servers, and their sensor's record goes only with them");
@@ -656,7 +656,7 @@ async fn a_subscription_without_container_apps_has_no_juice_shop_to_adopt() {
 async fn what_another_lab_took_over_is_left_to_it() {
     use crate::engine::{juice, juice_waf, undo::UndoOutcome};
     let sub = "22222222-2222-2222-2222-222222222222";
-    for (app, url) in [("e7lab-juice-shop", juice::shop_url(sub)), ("e7lab-juice-waf", juice_waf::home_app_url(sub)), ("e7lab-juice-waf", juice_waf::home_group_url(sub))] {
+    for (app, url) in [("e7lab-juice-shop", juice::Home::open_to("abc123", sub)[0].app_url()), ("e7lab-juice-waf", crate::engine::juice::Home::open_to("abc123", sub)[0].waf_app_url()), ("e7lab-juice-waf", juice_waf::FrontDoor::open_to("abc123", sub)[0].group_url())] {
         // The last: tagged for a lab whose resource group is gone, so it would bill for nobody.
         for (user, deletes) in [("20261224-1313", 0), ("abc123", 1), ("20261201-0900", 1)] {
             let api = FakeApi::lenient();

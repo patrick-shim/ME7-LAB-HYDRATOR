@@ -26,7 +26,7 @@ pub const XDR_CONNECTOR_KIND: &str = "MicrosoftThreatProtection";
 const DATA_CONNECTORS_API: &str = "2025-07-01-preview";
 
 fn workspace_url(ctx: &StepCtx<'_>) -> String {
-    format!("{}/providers/Microsoft.OperationalInsights/workspaces/law-e7lab-{}", ctx.lab.rg_url(), ctx.lab.lab_id)
+    format!("{}/providers/Microsoft.OperationalInsights/workspaces/{}", ctx.lab.rg_url(), ctx.lab.workspace_name())
 }
 
 fn onboarding_url(ctx: &StepCtx<'_>) -> String {
@@ -71,11 +71,11 @@ impl Step for SentinelOnboard {
     async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
         ctx.require_output("workspaceId")?;
         Ok(match ctx.get_opt_registered(&onboarding_url(ctx)).await? {
-            Some(_) => Inspection::Done { evidence: format!("Sentinel is on for law-e7lab-{}.", ctx.lab.lab_id) },
+            Some(_) => Inspection::Done { evidence: format!("Sentinel is on for {}.", ctx.lab.workspace_name()) },
             None => Inspection::Needed {
                 changes: vec![
                     "Register the Microsoft.SecurityInsights resource provider on the subscription (if needed)".into(),
-                    format!("Onboard workspace law-e7lab-{} to Microsoft Sentinel (31-day free trial on new workspaces)", ctx.lab.lab_id),
+                    format!("Onboard workspace {} to Microsoft Sentinel (31-day free trial on new workspaces)", ctx.lab.workspace_name()),
                 ],
             },
         })
@@ -87,7 +87,7 @@ impl Step for SentinelOnboard {
             .call(Method::Put, &onboarding_url(ctx), Some(json!({ "properties": { "customerManagedKey": false } })))
             .await?;
         ctx.record(Change::Created {
-            label: format!("Microsoft Sentinel on law-e7lab-{}", ctx.lab.lab_id),
+            label: format!("Microsoft Sentinel on {}", ctx.lab.workspace_name()),
             delete_url: onboarding_url(ctx),
             purge_url: None,
         })?;
@@ -177,7 +177,7 @@ impl Step for DefenderPortalConnect {
                 changes: vec![
                     "Sign in with your admin account (Security Administrator, and Owner on the lab subscription)".into(),
                     "Defender portal > System > Settings > Microsoft Sentinel > SIEM workspaces".into(),
-                    format!("On law-e7lab-{}, choose Connect (keep your existing primary workspace; choose Connect and set as primary only if there is none)", ctx.lab.lab_id),
+                    format!("On {}, choose Connect (keep your existing primary workspace; choose Connect and set as primary only if there is none)", ctx.lab.workspace_name()),
                     "Already shows Connected in the portal? Choose Do it for me: it reads the portal directly. Check now alone waits for the Defender XDR connector, which can take a few minutes to appear on a new workspace".into(),
                 ],
             }
@@ -266,7 +266,7 @@ impl Step for DefenderUrbac {
         attested(ctx, vec![
             "Defender portal > System > Permissions > Microsoft Defender XDR > Roles > Workload settings".into(),
             "Activate unified RBAC for every workload listed (Endpoints, Office 365, Identity, Cloud Apps and each Microsoft Sentinel workspace); Perception needs at least one and works best with all".into(),
-            format!("Optional: create a lab role for group LAB-E7-{} with security operations read and respond permissions", ctx.lab.lab_id),
+            format!("Optional: create a lab role for group {} with security operations read and respond permissions", ctx.lab.group_name()),
         ])
     }
 
@@ -615,7 +615,7 @@ impl Step for Perception {
         }
         attested(ctx, vec![
             "Defender portal > Perception > Set up Perception (needs Security Administrator)".into(),
-            format!("Step 1: review Estimate costs, then Enable pay as you go. When it asks where to bill, pick this lab's subscription and resource group rg-e7lab-{}. Billed per agent outcome; budgets only notify, so pick few agents for a lab", ctx.lab.lab_id),
+            format!("Step 1: review Estimate costs, then Enable pay as you go. When it asks where to bill, pick this lab's subscription and resource group {}. Billed per agent outcome; budgets only notify, so pick few agents for a lab", ctx.lab.resource_group()),
             "Step 2: confirm Defender RBAC shows Active".into(),
             "Step 3: pick the agents, set run/view access (lab-analyst for run/view), Set up agents > Start Perception".into(),
             "Then Perception > Agents > Set up on each agent listed as ready for setup: the Recon Agent, and the Incident Remediation Agent and the Threat Hunting Agent (both in preview) when your tenant offers them".into(),

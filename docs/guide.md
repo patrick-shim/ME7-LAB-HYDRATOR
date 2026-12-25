@@ -1,6 +1,6 @@
 # Run a lab
 
-How to build a lab with E7 Lab Hydrator, use it, and take it down again. Installing the app is in the [install guide](install-for-colleagues.md); what each step builds is in the [lab reference](lab-reference.md).
+How to build a lab with Microsoft ME7 Lab Hydrator, use it, and take it down again. Installing the app is in the [install guide](install-for-colleagues.md); what each step builds is in the [lab reference](lab-reference.md).
 
 The left menu holds the app's pages:
 
@@ -22,11 +22,11 @@ A first lab goes **Labs → Connect → Lab options → Hydrate**, then **Overvi
 
 On **Labs** (in the lab picker, **Add your lab…**, or **Add or manage labs…** when there is a lab already), enter the lab tenant's ID or one of its verified domains (for example `contoso-lab.onmicrosoft.com`) and choose **Add lab**. Use the lab tenant, not your employee home tenant.
 
-The app gives the lab an id from the date and local time it is made, for example `20261221-1930` for a lab made on 21 December 2026 at about 19:30 (labs made before version 1.0.40 keep their six random characters, such as `l4bfe4`). Everything the lab creates carries it in its name, a tag or a marker, so you can tell which lab a resource belongs to ([names and markers](lab-reference.md#names-and-markers)). After a Dehydrate that removed the whole lab, the next Hydrate builds a new lab with a new id for the time it starts. A tenant holds one lab: if another of your computers already runs one there, this computer continues it after you sign in ([details](#one-lab-from-several-computers)).
+The app gives the lab an id from the date and local time it is made, for example `261221-1930` for a lab made on 21 December 2026 at about 19:30 (a lab made by an earlier version keeps [its id and names](lab-reference.md#labs-made-by-an-earlier-version)). Everything the lab creates carries it in its name, a tag or a marker, so you can tell which lab a resource belongs to ([names and markers](lab-reference.md#names-and-markers)). After a Dehydrate that removed the whole lab, the next Hydrate builds a new lab with a new id for the time it starts. A tenant holds one lab: if another of your computers already runs one there, this computer continues it after you sign in ([details](#one-lab-from-several-computers)).
 
 ## 2. Connect
 
-1. **Set up tenant**, once per tenant. Sign in as a Global Administrator of the lab tenant (**Cancel** stops it; nothing changes before the sign-in finishes). Setup creates an app registration tagged `e7-lab-hydrator` and consents to its permissions for your account only. It reuses the lab's own registration when it finds one that nobody else owns or has consented to, and stops with what to undo when someone has added an owner or a secret to it. The permissions and why each is needed are in [setup](setup.md). To use a registration an admin made instead, choose **Advanced: use an app registration an admin already made**.
+1. **Set up tenant**, once per tenant. Sign in as a Global Administrator of the lab tenant (**Cancel** stops it; nothing changes before the sign-in finishes). Setup creates an app registration tagged `me7-lab-hydrator` and consents to its permissions for your account only. It reuses the lab's own registration when it finds one that nobody else owns or has consented to, and stops with what to undo when someone has added an owner or a secret to it. The permissions and why each is needed are in [setup](setup.md). To use a registration an admin made instead, choose **Advanced: use an app registration an admin already made**.
 2. **Open sign-ins and portals in**: the Edge profile signed in to the lab tenant, an **Edge InPrivate window** (nothing saved; best on a shared or work computer), or the default browser.
 3. **Sign in with Microsoft**, with MFA as usual. The app keeps the sign-in in Windows Credential Manager or the macOS Keychain, so it signs in by itself after a restart or an update; **Sign out** forgets it. **Sign in again** picks up a role you just activated in PIM, or another account of the tenant. When the tenant asks for more verification for Azure, Foundry or Exchange Online, the browser opens for it before a run, never in the middle of one.
 4. **Choose the Azure subscription** that pays for the lab. You need Owner on it: if you are not, the first Hydrate step tries to assign it, and otherwise says what a subscription Owner must do.
@@ -108,13 +108,13 @@ Overview says how the lab is doing. The pages under **Try the lab** are for tryi
 
 ### VM and users
 
-- **Start the VM**, then **Open Windows App (web)**. Sign in as yourself or as a persona, and choose the **E7 lab `<id>`** desktop. On a single-session desktop, sign out rather than disconnect.
+- **Start the VM**, then **Open Windows App (web)**. Sign in as yourself or as a persona, and choose the **ME7 lab `<id>`** desktop. On a single-session desktop, sign out rather than disconnect.
 - **Access pass** gives a persona a Temporary Access Pass, valid for 8 hours (or as the tenant's pass policy allows). It is shown once, never stored, and cleared from the clipboard a minute after you copy it. The personas also work without the VM, in any browser.
 - **Stop the VM** deallocates it, which stops compute charges. Shutting down inside Windows does not.
 
 ### Agent chat
 
-Chat with the lab's Foundry agent `e7lab-<id>-helpdesk`, an IT helpdesk agent. With the MCP server option, ask it about the weather: the app shows the tool call it made through Azure AI Gateway. The same agent is in Microsoft 365 Copilot (**Agents**) and Teams (**Apps**); part 3 opens both once it is published ([where to chat with it](follow-up-guide.md#the-sample-agent-where-to-chat-with-it)).
+Chat with the lab's Foundry agent `me7lab-<id>-helpdesk`, an IT helpdesk agent. With the MCP server option, ask it about the weather: the app shows the tool call it made through Azure AI Gateway. The same agent is in Microsoft 365 Copilot (**Agents**) and Teams (**Apps**); part 3 opens both once it is published ([where to chat with it](follow-up-guide.md#the-sample-agent-where-to-chat-with-it)).
 
 ### Threat signals
 

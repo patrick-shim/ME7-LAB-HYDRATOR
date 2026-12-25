@@ -33,7 +33,7 @@ fn allow_prompt_to_front() {
 
 /// The script's result line.
 pub(crate) fn parse(stdout: &str) -> Option<Value> {
-    stdout.lines().rev().find_map(|line| line.trim().strip_prefix("E7LAB-RESULT:")).and_then(|json| serde_json::from_str(json).ok())
+    stdout.lines().rev().find_map(|line| line.trim().strip_prefix("ME7LAB-RESULT:")).and_then(|json| serde_json::from_str(json).ok())
 }
 
 /// The shell that runs the script. On Windows that is Windows PowerShell,
@@ -51,7 +51,7 @@ pub async fn run<F>(check_only: bool, skip_powershell: bool, mut progress: F) ->
 where
     F: FnMut(String) + Send,
 {
-    let dir = std::env::temp_dir().join(format!("e7lab-prereqs-{}", uuid::Uuid::new_v4().simple()));
+    let dir = std::env::temp_dir().join(format!("me7lab-prereqs-{}", uuid::Uuid::new_v4().simple()));
     tokio::fs::create_dir_all(&dir).await.map_err(|_| "Could not create a temporary folder for the PowerShell check.")?;
     let script = dir.join("prereqs.ps1");
     tokio::fs::write(&script, SCRIPT).await.map_err(|_| "Could not write the PowerShell check script.")?;
@@ -79,7 +79,7 @@ where
         command.env("NO_COLOR", "1").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
         let owner = OWNER_WINDOW.load(std::sync::atomic::Ordering::Relaxed);
         if owner != 0 {
-            command.env("E7LAB_OWNER_HWND", owner.to_string());
+            command.env("ME7LAB_OWNER_HWND", owner.to_string());
         }
         // The window's computer check runs this on every start: no console
         // window may flash up.
@@ -128,7 +128,7 @@ where
                 }
                 let text = String::from_utf8_lossy(&raw);
                 let line = text.trim();
-                if line.starts_with("E7LAB-RESULT:") {
+                if line.starts_with("ME7LAB-RESULT:") {
                     result = parse(line);
                 } else if !line.is_empty() {
                     if line.contains("\"id\":\"powershell\"") {
@@ -223,7 +223,7 @@ mod tests {
         assert!(SCRIPT.contains("--id Microsoft.PowerShell --exact --source winget"), "winget as the last resort");
         assert!(SCRIPT.contains("-Scope CurrentUser") && !SCRIPT.contains("-Scope AllUsers"));
         assert!(SCRIPT.contains("exit 0") && !SCRIPT.contains("exit 1"), "the install never fails because of this check");
-        assert!(SCRIPT.contains("E7LAB-RESULT:"));
+        assert!(SCRIPT.contains("ME7LAB-RESULT:"));
     }
 
     #[test]
@@ -270,7 +270,7 @@ mod tests {
         let release = include_str!("../../.github/workflows/release.yml");
         assert!(release.contains("windows-universal:") && release.contains("needs: [check, build, windows-universal, install-test]"), "the release waits for the combined installer");
         assert!(release.contains("src-tauri/installer/universal.nsi") && release.contains("/DX64_SETUP=") && release.contains("/DARM64_SETUP="), "the combined installer is built from both setups");
-        assert!(release.contains("E7-Lab-Hydrator-windows-setup.exe"), "the release notes offer the one Windows file");
+        assert!(release.contains("ME7-Lab-Hydrator-windows-setup.exe"), "the release notes offer the one Windows file");
         let latest = include_str!("../../scripts/latest-json.mjs");
         assert!(latest.contains("windows-x64-setup.exe") && latest.contains("windows-arm64-setup.exe") && !latest.contains("windows-setup.exe`"), "updates stay per chip");
     }

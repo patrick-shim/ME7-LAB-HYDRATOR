@@ -197,7 +197,7 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
   !define MUI_HEADERIMAGE
 !endif
 
-; Installer header image (E7 Lab Hydrator: on the right, next to the page title)
+; Installer header image (Microsoft ME7 Lab Hydrator: on the right, next to the page title)
 !if "${HEADERIMAGE}" != ""
   !define MUI_HEADERIMAGE_BITMAP "${HEADERIMAGE}"
   !define MUI_HEADERIMAGE_RIGHT
@@ -219,15 +219,15 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 !define MUI_LANGDLL_REGISTRY_ROOT "HKCU"
 !define MUI_LANGDLL_REGISTRY_KEY "${MANUPRODUCTKEY}"
 !define MUI_LANGDLL_REGISTRY_VALUENAME "Installer Language"
-; E7 Lab Hydrator: the language screen shows every time someone watches the
+; Microsoft ME7 Lab Hydrator: the language screen shows every time someone watches the
 ; install (the last choice preselected), so it can also change the window's
 ; language (lang.nsh, Install section).
 !define MUI_LANGDLL_ALWAYSSHOW
 
 ; Installer pages, must be ordered as they appear
 ; 1. Welcome Page
-!define MUI_WELCOMEPAGE_TITLE "$(e7WelcomeTitle)"
-!define MUI_WELCOMEPAGE_TEXT "$(e7WelcomeText)"
+!define MUI_WELCOMEPAGE_TITLE "$(me7WelcomeTitle)"
+!define MUI_WELCOMEPAGE_TEXT "$(me7WelcomeText)"
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
 !insertmacro MUI_PAGE_WELCOME
 
@@ -246,7 +246,7 @@ VIAddVersionKey "ProductVersion" "${VERSION}"
 ; 4. Custom page to ask user if he wants to reinstall/uninstall
 ;    only if a previous installation was detected
 !include "pages\reinstall.nsh"
-; E7 Lab Hydrator: an upgrade installs over the existing copy in place, with
+; Microsoft ME7 Lab Hydrator: an upgrade installs over the existing copy in place, with
 ; no "Already Installed / uninstall first" question. Install rewrites the
 ; files and the registry entries, so a missing or broken old uninstaller
 ; never matters. App data and the stored sign-in are left alone.
@@ -257,10 +257,10 @@ Function SkipReinstallPage
 FunctionEnd
 
 ; 5. Choose install directory page
-; E7 Lab Hydrator: a folder this setup cannot write to (it runs as you), or
-; one OneDrive syncs, is refused with what to choose instead (E7CheckDir).
+; Microsoft ME7 Lab Hydrator: a folder this setup cannot write to (it runs as you), or
+; one OneDrive syncs, is refused with what to choose instead (ME7CheckDir).
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
-!define MUI_PAGE_CUSTOMFUNCTION_LEAVE E7CheckDir
+!define MUI_PAGE_CUSTOMFUNCTION_LEAVE ME7CheckDir
 !insertmacro MUI_PAGE_DIRECTORY
 
 ; 6. Start menu shortcut page
@@ -275,33 +275,34 @@ FunctionEnd
 ; 7. Installation page
 !insertmacro MUI_PAGE_INSTFILES
 
-; E7 Lab Hydrator: 7b. Getting your PC ready (prereqs-page.nsh): PowerShell 7,
+; Microsoft ME7 Lab Hydrator: 7b. Getting your PC ready (prereqs-page.nsh): PowerShell 7,
 ; the modules and WebView2, checked and installed live, with Retry.
 !include "${TAURIDIR}\installer\webview2-check.nsh"
 !include "${TAURIDIR}\installer\install-log.nsh"
+!include "${TAURIDIR}\installer\earlier-name.nsh"
 !include "${TAURIDIR}\installer\prereqs-page.nsh"
-Page custom E7PrereqsPageCreate E7PrereqsPageLeave
+Page custom ME7PrereqsPageCreate ME7PrereqsPageLeave
 
 ; 8. Finish page
 ;
-; E7 Lab Hydrator: the installation page goes straight on to "Getting your PC
+; Microsoft ME7 Lab Hydrator: the installation page goes straight on to "Getting your PC
 ; ready", which shows what happens next.
-!define MUI_FINISHPAGE_TITLE "$(e7FinishTitle)"
-!define MUI_FINISHPAGE_TEXT "$(e7FinishText)"
+!define MUI_FINISHPAGE_TITLE "$(me7FinishTitle)"
+!define MUI_FINISHPAGE_TEXT "$(me7FinishText)"
 ; Use show readme button in the finish page as a button create a desktop shortcut
 !define MUI_FINISHPAGE_SHOWREADME
 !define MUI_FINISHPAGE_SHOWREADME_TEXT "$(createDesktop)"
 !define MUI_FINISHPAGE_SHOWREADME_FUNCTION CreateOrUpdateDesktopShortcut
-; E7 Lab Hydrator: off unless ticked. The Start menu entry is enough, and a
+; Microsoft ME7 Lab Hydrator: off unless ticked. The Start menu entry is enough, and a
 ; Desktop that OneDrive syncs would carry the shortcut to other PCs.
 !define MUI_FINISHPAGE_SHOWREADME_NOTCHECKED
 ; Show run app after installation.
 !define MUI_FINISHPAGE_RUN
 !define MUI_FINISHPAGE_RUN_FUNCTION RunMainBinary
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
-; E7 Lab Hydrator: without WebView2 the app's window cannot open, so the
+; Microsoft ME7 Lab Hydrator: without WebView2 the app's window cannot open, so the
 ; page says what to do instead of starting it.
-!define MUI_PAGE_CUSTOMFUNCTION_SHOW E7FinishShow
+!define MUI_PAGE_CUSTOMFUNCTION_SHOW ME7FinishShow
 ; Allow hooks to `!undef` or redefine the finish page defines above
 !ifmacrodef NSIS_HOOK_PREFINISHPAGE
   !insertmacro NSIS_HOOK_PREFINISHPAGE
@@ -339,7 +340,7 @@ LangString choowHowToInstall 0 ""
 {{#each language_files}}
   !include "{{this}}"
 {{/each}}
-; E7 Lab Hydrator: our own pages' text in each language.
+; Microsoft ME7 Lab Hydrator: our own pages' text in each language.
 !include "${TAURIDIR}\installer\lang.nsh"
 
 Function .onInit
@@ -358,18 +359,18 @@ Function .onInit
     StrCpy $UpdateMode 1
   ${EndIf}
 
-  ; E7 Lab Hydrator: one setup at a time. While Windows Security checks a new
+  ; Microsoft ME7 Lab Hydrator: one setup at a time. While Windows Security checks a new
   ; download nothing shows for a while, and a second double-click would start
   ; a second setup (two copies, two administrator prompts). An unattended one
   ; (or the app's own update) waits up to 5 minutes for the other instead.
-  System::Call 'kernel32::CreateMutexW(p 0, i 1, w "E7LabHydratorSetup") p .r0 ?e'
+  System::Call 'kernel32::CreateMutexW(p 0, i 1, w "ME7LabHydratorSetup") p .r0 ?e'
   Pop $1
   ${If} $1 = 183
     ${If} ${Silent}
     ${OrIf} $PassiveMode = 1
       System::Call 'kernel32::WaitForSingleObject(p r0, i 300000) i .r2'
     ${Else}
-      MessageBox MB_OK|MB_ICONINFORMATION "$(e7SetupRunning)"
+      MessageBox MB_OK|MB_ICONINFORMATION "$(me7SetupRunning)"
       SetErrorLevel 7
       Abort
     ${EndIf}
@@ -385,6 +386,7 @@ Function .onInit
   !endif
 
   !insertmacro SetContext
+  Call ME7FindEarlier
 
   ${If} $INSTDIR != "${PLACEHOLDER_INSTALL_DIR}"
     ; Remember the install dir passed with `/D=`,
@@ -410,7 +412,6 @@ Function .onInit
 
     Call RestorePreviousInstallLocation
   ${EndIf}
-
 
   !if "${INSTALLMODE}" == "both"
     !insertmacro MULTIUSER_INIT
@@ -445,9 +446,9 @@ Function .onInit
 FunctionEnd
 
 ; Sections run in the order they are declared,
-; so this has to stay above `Section Install`. E7 Lab Hydrator: our own copy,
+; so this has to stay above `Section Install`. Microsoft ME7 Lab Hydrator: our own copy,
 ; which never stops the install over WebView2 (see the file).
-!include "${TAURIDIR}\installer\webview2-e7.nsh"
+!include "${TAURIDIR}\installer\webview2-me7.nsh"
 
 ; Size of the installation in KB and the amount of files and directories
 ; it contains, only the size is used but `${GetSize}` needs all three
@@ -456,27 +457,26 @@ Var InstalledFileCount
 Var InstalledDirCount
 
 ; Sets $R7 to 1 while a lab run (Hydrate, Dehydrate or a cleanup, in the
-; window or the command line) holds its lab's lock file open. A .running note
-; whose .lock opens alone was left by a crash: it is removed, so it never
-; warns again.
-!macro E7_LAB_RUN_HELD
-  StrCpy $R7 0
+; window or the command line) holds its lab's lock file open, in the data
+; folder DATA. A .running note whose .lock opens alone was left by a crash: it
+; is removed, so it never warns again.
+!macro ME7_LAB_RUN_HELD DATA
   ClearErrors
-  FindFirst $R5 $R6 "$LOCALAPPDATA\E7LabHydrator\locks\*.running"
+  FindFirst $R5 $R6 "${DATA}\locks\*.running"
   ${DoUntil} ${Errors}
     ${If} $R6 != ""
       StrCpy $R8 $R6 -8
-      System::Call 'kernel32::CreateFileW(w "$LOCALAPPDATA\E7LabHydrator\locks\$R8.lock", i 0x40000000, i 0, p 0, i 3, i 0x80, p 0) p .R9 ?e'
+      System::Call 'kernel32::CreateFileW(w "${DATA}\locks\$R8.lock", i 0x40000000, i 0, p 0, i 3, i 0x80, p 0) p .R9 ?e'
       Pop $R4
       ${If} $R9 == -1
         ${If} $R4 == 2
-          Delete "$LOCALAPPDATA\E7LabHydrator\locks\$R6"
+          Delete "${DATA}\locks\$R6"
         ${Else}
           StrCpy $R7 1
         ${EndIf}
       ${Else}
         System::Call 'kernel32::CloseHandle(p R9)'
-        Delete "$LOCALAPPDATA\E7LabHydrator\locks\$R6"
+        Delete "${DATA}\locks\$R6"
       ${EndIf}
     ${EndIf}
     ClearErrors
@@ -485,13 +485,36 @@ Var InstalledDirCount
   FindClose $R5
 !macroend
 
+; Waits up to 20 seconds for the program EXE to end. Windows does not let
+; anyone write to a program that runs (error 32); any other answer, such as no
+; such file, needs no waiting.
+!macro ME7_WAIT_UNTIL_CLOSED EXE
+  ${For} $R8 1 80
+    System::Call 'kernel32::CreateFileW(w "${EXE}", i 0x40000000, i 1, p 0, i 3, i 0x80, p 0) p .R9 ?e'
+    Pop $R4
+    ${If} $R9 != -1
+      System::Call 'kernel32::CloseHandle(p R9)'
+      ${ExitFor}
+    ${EndIf}
+    ${If} $R4 <> 32
+      ${ExitFor}
+    ${EndIf}
+    Sleep 250
+  ${Next}
+  ${If} $R8 > 1
+    ${ME7Log} "Waited for ${EXE} to close (check $R8 of 80)."
+  ${EndIf}
+!macroend
+
 ; Never cuts a lab run off: asks when someone watches, else stops (exit code 5).
-!macro E7_LAB_RUN_CHECK WHAT
-  !insertmacro E7_LAB_RUN_HELD
+!macro ME7_LAB_RUN_CHECK WHAT
+  StrCpy $R7 0
+  !insertmacro ME7_LAB_RUN_HELD "$LOCALAPPDATA\ME7LabHydrator"
+  !insertmacro ME7_LAB_RUN_HELD "${EARLIER_DATA}"
   ${If} $R7 == 1
     ${If} ${Silent}
     ${OrIf} $PassiveMode = 1
-      DetailPrint "$(e7LabRunUnattended)"
+      DetailPrint "$(me7LabRunUnattended)"
       SetErrorLevel 5
       Abort
     ${EndIf}
@@ -502,9 +525,9 @@ Var InstalledDirCount
 
 Section Install
   SetOutPath $INSTDIR
-  ${E7Log} "Setup ${VERSION} (${ARCH}) started. Folder: $INSTDIR. Command line: $CMDLINE"
-  ${If} $E7WebView2Failed = 1
-    ${E7Log} "WebView2 is missing and could not be installed (installer result: $Webview2InstallExitCode$Webview2DownloadResult). The files install anyway."
+  ${ME7Log} "Setup ${VERSION} (${ARCH}) started. Folder: $INSTDIR. Command line: $CMDLINE"
+  ${If} $ME7WebView2Failed = 1
+    ${ME7Log} "WebView2 is missing and could not be installed (installer result: $Webview2InstallExitCode$Webview2DownloadResult). The files install anyway."
   ${EndIf}
 
   !ifmacrodef NSIS_HOOK_PREINSTALL
@@ -515,12 +538,24 @@ Section Install
   ; command line) would be cut off in the middle of a change when the app is
   ; closed below. Asked when someone watches the install; a silent or
   ; passive install (the updater's) stops instead, and leaves the app as it is.
-  !insertmacro E7_LAB_RUN_CHECK e7LabRunInstall
+  !insertmacro ME7_LAB_RUN_CHECK me7LabRunInstall
 
 
+  ; The updater starts this setup and only then ends the app. An app that is
+  ; still on its way out cannot be closed by anyone else, so an update that
+  ; looked too early stopped with "could not close the app".
+  ${If} $UpdateMode = 1
+    !insertmacro ME7_WAIT_UNTIL_CLOSED "$INSTDIR\${MAINBINARYNAME}.exe"
+    ${If} $EarlierDir != ""
+      !insertmacro ME7_WAIT_UNTIL_CLOSED "$EarlierDir\${EARLIER_EXE}"
+    ${EndIf}
+  ${EndIf}
   !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
+  ${If} $EarlierDir != ""
+    !insertmacro CheckIfAppIsRunning "$EarlierDir\${EARLIER_EXE}" "${EARLIER_NAME}"
+  ${EndIf}
 
-  ; E7 Lab Hydrator: the language chosen on the first screen is the window's
+  ; Microsoft ME7 Lab Hydrator: the language chosen on the first screen is the window's
   ; language too (the app reads ui-language; it can be changed in the app).
   ; An update or an unattended install keeps the one there.
   ${If} $UpdateMode <> 1
@@ -534,14 +569,14 @@ Section Install
     ${ElseIf} $LANGUAGE = 1041
       StrCpy $R9 "ja"
     ${EndIf}
-    CreateDirectory "$LOCALAPPDATA\E7LabHydrator"
+    CreateDirectory "$LOCALAPPDATA\ME7LabHydrator"
     ClearErrors
-    FileOpen $R8 "$LOCALAPPDATA\E7LabHydrator\ui-language" w
+    FileOpen $R8 "$LOCALAPPDATA\ME7LabHydrator\ui-language" w
     ${IfNot} ${Errors}
       FileWrite $R8 $R9
       FileClose $R8
     ${EndIf}
-    ${E7Log} "Window language chosen in setup: $R9."
+    ${ME7Log} "Window language chosen in setup: $R9."
   ${EndIf}
 
   ; Copy main executable
@@ -624,18 +659,20 @@ Section Install
   !insertmacro MUI_STARTMENU_WRITE_END
 
   ; Create desktop shortcut for silent and passive installers
-  ; because finish page will be skipped. E7 Lab Hydrator: not on a Desktop
+  ; because finish page will be skipped. Microsoft ME7 Lab Hydrator: not on a Desktop
   ; that OneDrive syncs (it would show up, broken, on the person's other PCs).
   ${If} $PassiveMode = 1
   ${OrIf} ${Silent}
-    Call E7DesktopOnOneDrive
+    Call ME7DesktopOnOneDrive
     ${If} $R9 = 1
     ${AndIf} $UpdateMode <> 1
-      DetailPrint "$(e7NoShortcutOneDrive)"
+      DetailPrint "$(me7NoShortcutOneDrive)"
     ${Else}
       Call CreateOrUpdateDesktopShortcut
     ${EndIf}
   ${EndIf}
+
+  Call ME7RemoveEarlier
 
   ; PowerShell 7 and the optional PowerShell modules, installed
   ; when missing (prereqs.ps1). It never fails the installation. Skip it
@@ -648,7 +685,7 @@ Section Install
   ${If} ${Errors}
   ${AndIf} $UpdateMode <> 1
   ${AndIf} ${FileExists} "$INSTDIR\prereqs.ps1"
-    DetailPrint "$(e7CheckingExtras)"
+    DetailPrint "$(me7CheckingExtras)"
     ; 64-bit Windows PowerShell where there is one (this installer is 32-bit).
     StrCpy $R8 "$WINDIR\System32\WindowsPowerShell\v1.0\powershell.exe"
     ${If} ${FileExists} "$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe"
@@ -659,13 +696,13 @@ Section Install
     ; administrator approval).
     ${If} $PassiveMode = 1
     ${OrIf} ${Silent}
-      DetailPrint "$(e7UnattendedNoPwsh)"
+      DetailPrint "$(me7UnattendedNoPwsh)"
       nsExec::ExecToLog '"$R8" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\prereqs.ps1" -SkipPowerShell'
       Pop $R7
-      ${E7Log} "Prerequisites check (unattended) ended: $R7. Details: prerequisites.log"
+      ${ME7Log} "Prerequisites check (unattended) ended: $R7. Details: prerequisites.log"
     ${Else}
       ; An install someone watches runs it on the next page, live, with Retry.
-      DetailPrint "$(e7ExtrasNextPage)"
+      DetailPrint "$(me7ExtrasNextPage)"
     ${EndIf}
   ${EndIf}
 
@@ -673,9 +710,9 @@ Section Install
     !insertmacro NSIS_HOOK_POSTINSTALL
   !endif
 
-  ${E7Log} "Files installed."
+  ${ME7Log} "Files installed."
   ; An install someone watches: its details list too (the page is still open).
-  Call E7LogDetails
+  Call ME7LogDetails
 
   ; Auto close this page for passive mode
   ${If} $PassiveMode = 1
@@ -691,8 +728,8 @@ Var LaunchArgs
 ; file) leaves its reason in install.log for support.
 Function .onInstFailed
   GetErrorLevel $0
-  ${E7Log} "Setup ${VERSION} did not finish (exit code $0)."
-  Call E7LogDetails
+  ${ME7Log} "Setup ${VERSION} did not finish (exit code $0)."
+  Call ME7LogDetails
 FunctionEnd
 
 Function .onInstSuccess
@@ -741,7 +778,7 @@ FunctionEnd
 Var DeepLinkCommand
 {{/if}}
 
-Var E7KeepLabs
+Var ME7KeepLabs
 
 Section Uninstall
 
@@ -750,7 +787,7 @@ Section Uninstall
   !endif
 
   ${If} $UpdateMode <> 1
-    !insertmacro E7_LAB_RUN_CHECK e7LabRunUninstall
+    !insertmacro ME7_LAB_RUN_CHECK me7LabRunUninstall
   ${EndIf}
 
   !insertmacro CheckIfAppIsRunning "$INSTDIR\${MAINBINARYNAME}.exe" "${PRODUCTNAME}"
@@ -759,12 +796,13 @@ Section Uninstall
   ; Credential Manager, not in the data folder), while the app is still here
   ; to remove them. Labs still saved on this computer are kept unless you say
   ; otherwise: their record is what Dehydrate undoes the tenant from.
-  StrCpy $E7KeepLabs 0
+  StrCpy $ME7KeepLabs 0
   ${If} $DeleteAppDataCheckboxState = 1
   ${AndIf} $UpdateMode <> 1
     nsExec::Exec '"$INSTDIR\${MAINBINARYNAME}.exe" cli forget-sign-ins'
     Pop $R0
-    ${If} ${FileExists} "$LOCALAPPDATA\E7LabHydrator\labs.json"
+    ${If} ${FileExists} "$LOCALAPPDATA\ME7LabHydrator\labs.json"
+    ${OrIf} ${FileExists} "${EARLIER_DATA}\labs.json"
       ${If} ${Silent}
       ${OrIf} $PassiveMode = 1
         ; No one to ask: keep them, as the question below does by default,
@@ -772,11 +810,11 @@ Section Uninstall
         ClearErrors
         ${GetOptions} $CMDLINE "/DELETELABS" $R1
         ${If} ${Errors}
-          StrCpy $E7KeepLabs 1
+          StrCpy $ME7KeepLabs 1
         ${EndIf}
       ${Else}
-        MessageBox MB_YESNO|MB_ICONEXCLAMATION|MB_DEFBUTTON2 "$(e7KeepLabs)" IDYES +2
-        StrCpy $E7KeepLabs 1
+        MessageBox MB_YESNO|MB_ICONEXCLAMATION|MB_DEFBUTTON2 "$(me7KeepLabs)" IDYES +2
+        StrCpy $ME7KeepLabs 1
       ${EndIf}
     ${EndIf}
   ${EndIf}
@@ -882,8 +920,9 @@ Section Uninstall
     RmDir /r "$APPDATA\${BUNDLEID}"
     RmDir /r "$LOCALAPPDATA\${BUNDLEID}"
     ; Labs and their journal live here (profiles.rs data_dir)
-    ${If} $E7KeepLabs <> 1
-      RmDir /r "$LOCALAPPDATA\E7LabHydrator"
+    ${If} $ME7KeepLabs <> 1
+      RmDir /r "$LOCALAPPDATA\ME7LabHydrator"
+      RmDir /r "${EARLIER_DATA}"
     ${EndIf}
   ${EndIf}
 
@@ -920,6 +959,12 @@ Function RestorePreviousInstallLocation
   ${EndIf}
 
   ReadRegStr $PreviousInstallDir SHCTX "${MANUPRODUCTKEY}" ""
+  ; Microsoft ME7 Lab Hydrator: a folder chosen for the app under its earlier
+  ; name is kept too; the standard one had that name and is not.
+  ${If} $PreviousInstallDir == ""
+  ${AndIf} $EarlierDir != "$LOCALAPPDATA\${EARLIER_NAME}"
+    StrCpy $PreviousInstallDir $EarlierDir
+  ${EndIf}
   StrCmp $PreviousInstallDir "" +2 0
     StrCpy $INSTDIR $PreviousInstallDir
 FunctionEnd
@@ -935,8 +980,8 @@ Function un.SkipIfPassive
   ${IfThen} $PassiveMode = 1  ${|} Abort ${|}
 FunctionEnd
 
-; E7 Lab Hydrator: $R9 = 1 when the Desktop is in a OneDrive folder.
-Function E7DesktopOnOneDrive
+; Microsoft ME7 Lab Hydrator: $R9 = 1 when the Desktop is in a OneDrive folder.
+Function ME7DesktopOnOneDrive
   StrCpy $R9 0
   ${StrCase} $R8 "$DESKTOP" "L"
   ${StrLoc} $R7 "$R8" "\onedrive" ">"
@@ -945,8 +990,8 @@ Function E7DesktopOnOneDrive
   ${EndIf}
 FunctionEnd
 
-; E7 Lab Hydrator: $R9 = 1 when $INSTDIR is the folder $R8 or inside it.
-Function E7IsUnder
+; Microsoft ME7 Lab Hydrator: $R9 = 1 when $INSTDIR is the folder $R8 or inside it.
+Function ME7IsUnder
   StrCpy $R9 0
   ${If} $R8 != ""
     StrLen $R7 "$R8\"
@@ -957,23 +1002,23 @@ Function E7IsUnder
   ${EndIf}
 FunctionEnd
 
-; E7 Lab Hydrator: leave check of the folder page. This setup runs as the
+; Microsoft ME7 Lab Hydrator: leave check of the folder page. This setup runs as the
 ; person (no administrator), and the app updates itself in place, so the
 ; folder must be one they can write to and one OneDrive does not sync.
-Function E7CheckDir
+Function ME7CheckDir
   StrCpy $R5 ""
   StrCpy $R8 "$PROGRAMFILES"
-  Call E7IsUnder
+  Call ME7IsUnder
   ${If} $R9 = 1
     StrCpy $R5 "admin"
   ${EndIf}
   StrCpy $R8 "$PROGRAMFILES64"
-  Call E7IsUnder
+  Call ME7IsUnder
   ${If} $R9 = 1
     StrCpy $R5 "admin"
   ${EndIf}
   StrCpy $R8 "$WINDIR"
-  Call E7IsUnder
+  Call ME7IsUnder
   ${If} $R9 = 1
     StrCpy $R5 "admin"
   ${EndIf}
@@ -993,35 +1038,35 @@ Function E7CheckDir
       CreateDirectory "$INSTDIR"
     ${EndIf}
     ClearErrors
-    FileOpen $R3 "$INSTDIR\e7-write-test.tmp" w
+    FileOpen $R3 "$INSTDIR\me7-write-test.tmp" w
     ${If} ${Errors}
       StrCpy $R5 "write"
     ${Else}
       FileClose $R3
-      Delete "$INSTDIR\e7-write-test.tmp"
+      Delete "$INSTDIR\me7-write-test.tmp"
     ${EndIf}
     ${If} $R4 = 1
       RMDir "$INSTDIR"
     ${EndIf}
   ${EndIf}
   ${If} $R5 == "admin"
-    MessageBox MB_OK|MB_ICONEXCLAMATION "$(e7DirAdmin)"
+    MessageBox MB_OK|MB_ICONEXCLAMATION "$(me7DirAdmin)"
     Abort
   ${ElseIf} $R5 == "onedrive"
-    MessageBox MB_OK|MB_ICONEXCLAMATION "$(e7DirOneDrive)"
+    MessageBox MB_OK|MB_ICONEXCLAMATION "$(me7DirOneDrive)"
     Abort
   ${ElseIf} $R5 == "write"
-    MessageBox MB_OK|MB_ICONEXCLAMATION "$(e7DirWrite)"
+    MessageBox MB_OK|MB_ICONEXCLAMATION "$(me7DirWrite)"
     Abort
   ${EndIf}
 FunctionEnd
 
-; E7 Lab Hydrator: the finish page when WebView2 is still missing.
-Function E7FinishShow
-  !insertmacro E7_WEBVIEW2_VERSION
+; Microsoft ME7 Lab Hydrator: the finish page when WebView2 is still missing.
+Function ME7FinishShow
+  !insertmacro ME7_WEBVIEW2_VERSION
   ${If} $0 == ""
     SendMessage $mui.FinishPage.Run ${BM_SETCHECK} 0 0
     EnableWindow $mui.FinishPage.Run 0
-    SendMessage $mui.FinishPage.Text ${WM_SETTEXT} 0 "STR:$(e7FinishNoWebView2)"
+    SendMessage $mui.FinishPage.Text ${WM_SETTEXT} 0 "STR:$(me7FinishNoWebView2)"
   ${EndIf}
 FunctionEnd

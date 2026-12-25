@@ -1,10 +1,10 @@
-# E7 Lab Hydrator
+# Microsoft ME7 Lab Hydrator
 
-![E7 Lab Hydrator](docs/img/hero.png)
+![Microsoft ME7 Lab Hydrator](docs/img/hero.png)
 
 [![Release](https://img.shields.io/github/v/release/patrick-shim/ME7-LAB-HYDRATOR?label=release)](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest) ![Windows x64](https://img.shields.io/badge/Windows-x64-0f6cbd) ![Windows ARM64](https://img.shields.io/badge/Windows-ARM64-0f6cbd) ![macOS](https://img.shields.io/badge/macOS-Apple%20silicon-555555) [![License: MIT](https://img.shields.io/badge/license-MIT-236c64)](LICENSE)
 
-**E7 Lab Hydrator builds a complete Microsoft 365 E7 lab in a test tenant you administer, and takes it down again.** Choose a tenant and an Azure subscription and press **Hydrate**. About 35 minutes later (allow two hours with every lab option on) the lab has role-based users, a managed Windows 11 desktop, Sentinel and Defender connected, Global Secure Access, a Foundry agent with its own Entra Agent ID in Teams and Microsoft 365 Copilot, and Microsoft Perception ready to use. **Dehydrate** removes it all and checks that nothing still bills.
+**Microsoft ME7 Lab Hydrator builds a complete Microsoft 365 E7 lab in a test tenant you administer, and takes it down again.** Choose a tenant and an Azure subscription and press **Hydrate**. About 35 minutes later (allow two hours with every lab option on) the lab has role-based users, a managed Windows 11 desktop, Sentinel and Defender connected, Global Secure Access, a Foundry agent with its own Entra Agent ID in Teams and Microsoft 365 Copilot, and Microsoft Perception ready to use. **Dehydrate** removes it all and checks that nothing still bills.
 
 It is for Microsoft colleagues who demo, learn and test E7 security and AI scenarios, so their time goes into the scenarios rather than into building the lab.
 
@@ -48,9 +48,9 @@ A desktop app for Windows (x64 and ARM64) and macOS (Apple silicon), its window 
 
 | Your computer | Download |
 | --- | --- |
-| Windows (Intel, AMD or ARM) | [E7-Lab-Hydrator-windows-setup.exe](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest/download/E7-Lab-Hydrator-windows-setup.exe), which installs the version for your PC's chip |
-| Windows, one chip only | [Intel or AMD (x64)](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest/download/E7-Lab-Hydrator-windows-x64-setup.exe) or [ARM64](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest/download/E7-Lab-Hydrator-windows-arm64-setup.exe) |
-| Mac with Apple silicon | [E7-Lab-Hydrator-macos-apple-silicon.dmg](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest/download/E7-Lab-Hydrator-macos-apple-silicon.dmg) |
+| Windows (Intel, AMD or ARM) | [ME7-Lab-Hydrator-windows-setup.exe](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest/download/ME7-Lab-Hydrator-windows-setup.exe), which installs the version for your PC's chip |
+| Windows, one chip only | [Intel or AMD (x64)](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest/download/ME7-Lab-Hydrator-windows-x64-setup.exe) or [ARM64](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest/download/ME7-Lab-Hydrator-windows-arm64-setup.exe) |
+| Mac with Apple silicon | [ME7-Lab-Hydrator-macos-apple-silicon.dmg](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest/download/ME7-Lab-Hydrator-macos-apple-silicon.dmg) |
 
 The installers are not code-signed yet, so Windows and macOS warn once: choose **Keep anyway** and **Run anyway** on Windows, or run one Terminal line on a Mac. The [install guide](docs/install-for-colleagues.md) shows each click. After that the app updates itself.
 
@@ -99,9 +99,9 @@ Details are in the [lab reference](docs/lab-reference.md#what-the-lab-costs).
 | [Command line](docs/cli.md) | Every command, its options and output |
 | [Getting help](docs/support.md) | Diagnostics, common problems, what has been tested |
 | [Architecture](docs/architecture.md), [window design](docs/design.md), [authentication](docs/authentication.md), [build](docs/build.md) | How the app is built, and how to build it yourself |
-| [Release notes](docs/releases/1.0.61.md) | What changed in this version |
+| [Release notes](docs/releases/1.0.62.md) | What changed in this version |
 
-This overview is also available as [Word](docs/E7-Lab-Overview.docx) and [PDF](docs/E7-Lab-Overview.pdf).
+This overview is also available as [Word](docs/ME7-Lab-Overview.docx) and [PDF](docs/ME7-Lab-Overview.pdf).
 
 ## Safety and privacy
 
@@ -127,6 +127,6 @@ Only installers built by this repository's GitHub Actions release workflow, from
 
 ## Author
 
-E7 Lab Hydrator is designed, written and maintained solely by **Patrick Shim** ([patrickshim@microsoft.com](mailto:patrickshim@microsoft.com)).
+Microsoft ME7 Lab Hydrator is designed, written and maintained solely by **Patrick Shim** ([patrickshim@microsoft.com](mailto:patrickshim@microsoft.com)).
 
 Copyright © 2026 Patrick Shim. Released under the [MIT License](LICENSE).

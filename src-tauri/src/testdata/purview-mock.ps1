@@ -54,7 +54,7 @@ function Get-FakeToken([string]$Audience) {
 }
 $global:ExchangeToken = Get-FakeToken 'https://outlook.office365.com'
 $global:ComplianceToken = Get-FakeToken 'https://ps.compliance.protection.outlook.com'
-$env:E7LAB_EXCHANGE_TOKEN = $global:ExchangeToken
-$env:E7LAB_COMPLIANCE_TOKEN = $global:ComplianceToken
+$env:ME7LAB_EXCHANGE_TOKEN = $global:ExchangeToken
+$env:ME7LAB_COMPLIANCE_TOKEN = $global:ComplianceToken
 & $Script -Organization lab.example
 foreach ($call in $global:Calls) { "CALL: $call" }

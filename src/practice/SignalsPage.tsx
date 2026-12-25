@@ -89,10 +89,12 @@ export function AlertsCheck({ labId, disabled, why }: { labId: string; disabled:
     </div>
     {problem && <div className="notice turn" role="status"><Icon name="warning" size={17} /><div>{tx(problem)}</div></div>}
     {alerts && <ul className="alerts-list" role="status">{alerts.kinds.map(item => <li key={item.kind}>
-      <Icon name={item.count > 0 ? "check" : "hourglass"} size={13} /> <strong>{t(ALERT_KINDS[item.kind].name)}</strong>{": "}
+      <Icon name={item.count > 0 || item.earlier > 0 ? "check" : "hourglass"} size={13} /> <strong>{t(ALERT_KINDS[item.kind].name)}</strong>{": "}
       {item.count > 0
         ? (item.count === 1 ? t("1 alert") : t("{count} alerts", { count: item.count })) + (item.last ? " " + t("(newest {time})", { time: time(item.last) }) : "")
-        : t(ALERT_KINDS[item.kind].wait)}
+        : item.earlier > 0 && item.last
+          ? t("Nothing new since this set. Defender often raises no second alert for the same test on the same VM: use the one an earlier test raised on the lab VM ({time}).", { time: time(item.last) })
+          : t(ALERT_KINDS[item.kind].wait)}
     </li>)}</ul>}
   </div>;
 }

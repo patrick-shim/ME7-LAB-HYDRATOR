@@ -5,8 +5,8 @@
 //! - The second Juice Shop runs in the Juice Shop home next to the first, as
 //!   its own app, so a test of one leaves the other as it was. Dehydrate and
 //!   Save cost remove it.
-//! - Front Door and its WAF policy live in their own resource group,
-//!   rg-e7lab-juice-waf, outside the lab. Front Door bills a base fee every
+//! - Front Door and its WAF policy live in their own resource group (see
+//!   [`FrontDoor`]), outside the lab. Front Door bills a base fee every
 //!   month, so Dehydrate removes them unless you choose to keep them. The
 //!   endpoint's address comes back the same (the name is reused within the
 //!   tenant), so your CNAME keeps working; a new Front Door asks for a new
@@ -20,11 +20,12 @@
 //!   records to add and reads them back from public DNS.
 
 use super::journal::{Change, Journal, StepState};
-use super::juice::{self, DnsRecord, RecordStatus};
+use super::juice::{self, DnsRecord, Home, RecordStatus};
 use super::mcp::{finish_or_again, needs_put, not_chosen, state, text, wait_ready};
+use super::naming::{self, Names};
 use super::perception::{Agent, Holder};
 use super::secops::register_provider;
-use super::{Inspection, LabOptions, Reversibility, Step, StepCtx, StepInfo, StepMode};
+use super::{Inspection, LabContext, LabOptions, Reversibility, Step, StepCtx, StepInfo, StepMode};
 use crate::api::{Method, ARM};
 use async_trait::async_trait;
 use serde_json::{json, Value};
@@ -38,17 +39,9 @@ pub const DOMAIN_STEP: &str = "juice-waf-domain";
 /// Door bills every month.
 pub const HOME_STEP: &str = "juice-waf-home";
 
-/// The second Juice Shop, in the Juice Shop home.
-pub const APP_NAME: &str = "e7lab-juice-waf";
-pub const RG: &str = "rg-e7lab-juice-waf";
-pub const PROFILE: &str = "afd-e7lab-juice-waf";
-pub const ENDPOINT: &str = "e7lab-juice-waf";
-/// Front Door WAF policy names allow letters and digits only.
-pub const POLICY: &str = "e7labjuicewaf";
 const ORIGIN_GROUP: &str = "juice-shop";
 const ORIGIN: &str = "juice-shop";
 const ROUTE: &str = "juice-shop";
-const SECURITY_POLICY: &str = "e7lab-juice-waf";
 const CDN_API: &str = "api-version=2024-02-01";
 const WAF_API: &str = "api-version=2024-02-01";
 const RG_API: &str = "api-version=2021-04-01";
@@ -154,56 +147,153 @@ fn chosen(ctx: &StepCtx<'_>) -> bool {
 
 // ------------------------------------------------------------ addresses
 
-fn rg_url(ctx: &StepCtx<'_>) -> String {
-    format!("{ARM}/subscriptions/{}/resourceGroups/{RG}", ctx.lab.subscription_id)
+/// Front Door in front of the second Juice Shop: its resource group, its
+/// profile and its WAF policy. Its names are fixed, so your host name keeps
+/// working when Dehydrate keeps it. One made before 1.0.62 keeps the names it
+/// was made with, also for the labs of today (as [`Home`] does).
+#[derive(Clone, Debug, PartialEq)]
+pub struct FrontDoor {
+    names: Names,
+    subscription_id: String,
 }
 
-fn policy_url(ctx: &StepCtx<'_>) -> String {
-    format!("{}/providers/Microsoft.Network/FrontDoorWebApplicationFirewallPolicies/{POLICY}?{WAF_API}", rg_url(ctx))
-}
+impl FrontDoor {
+    /// The Front Doors a subscription can have, of the names of today first.
+    pub fn all(subscription_id: &str) -> Vec<FrontDoor> {
+        [Names::Today, Names::Earlier].map(|names| FrontDoor { names, subscription_id: subscription_id.to_owned() }).into()
+    }
 
-fn cdn(ctx: &StepCtx<'_>, path: &str) -> String {
-    format!("{}/providers/Microsoft.Cdn/profiles/{PROFILE}{path}?{CDN_API}", rg_url(ctx))
-}
+    /// The Front Doors lab `lab_id` may use in a subscription, the preferred
+    /// one first.
+    pub fn open_to(lab_id: &str, subscription_id: &str) -> Vec<FrontDoor> {
+        let mut doors = FrontDoor::all(subscription_id);
+        doors.retain(|door| super::is_me7(lab_id) || door.names == Names::Earlier);
+        doors
+    }
 
-fn profile_url(ctx: &StepCtx<'_>) -> String {
-    cdn(ctx, "")
-}
+    /// The Front Door a lab uses: the first one there is, or else the one
+    /// its Hydrate makes.
+    pub async fn of(api: &dyn super::Api, lab: &LabContext) -> Result<FrontDoor, String> {
+        let mut doors = FrontDoor::open_to(&lab.lab_id, &lab.subscription_id);
+        let there = juice::first_group(api, doors.iter().map(FrontDoor::group_url)).await?;
+        Ok(doors.swap_remove(there))
+    }
 
-fn endpoint_url(ctx: &StepCtx<'_>) -> String {
-    cdn(ctx, &format!("/afdEndpoints/{ENDPOINT}"))
-}
+    /// The Front Door on a lab's record, or else the one its Hydrate makes.
+    pub fn on_record(journal: &Journal, lab_id: &str) -> Result<FrontDoor, String> {
+        let entries = journal.open_entries(lab_id)?;
+        let mut all = FrontDoor::open_to(lab_id, "");
+        let recorded = all.iter().position(|front_door| {
+            let group = format!("/resourcegroups/{}?", front_door.group());
+            entries.iter().any(|e| matches!(&e.change, Change::Created { delete_url, .. } if delete_url.to_ascii_lowercase().contains(&group)))
+        });
+        Ok(all.swap_remove(recorded.unwrap_or(0)))
+    }
 
-fn origin_group_url(ctx: &StepCtx<'_>) -> String {
-    cdn(ctx, &format!("/originGroups/{ORIGIN_GROUP}"))
-}
+    pub fn group(&self) -> String {
+        self.names.name("rg-me7lab-juice-waf")
+    }
 
-fn origin_url(ctx: &StepCtx<'_>) -> String {
-    cdn(ctx, &format!("/originGroups/{ORIGIN_GROUP}/origins/{ORIGIN}"))
-}
+    pub fn profile(&self) -> String {
+        self.names.name("afd-me7lab-juice-waf")
+    }
 
-fn domain_url(ctx: &StepCtx<'_>, host: &str) -> String {
-    cdn(ctx, &format!("/customDomains/{}", domain_name(host)))
-}
+    fn endpoint(&self) -> String {
+        self.names.name("me7lab-juice-waf")
+    }
 
-fn route_url(ctx: &StepCtx<'_>) -> String {
-    cdn(ctx, &format!("/afdEndpoints/{ENDPOINT}/routes/{ROUTE}"))
-}
+    /// Front Door WAF policy names allow letters and digits only.
+    pub fn policy(&self) -> String {
+        self.names.name("me7labjuicewaf")
+    }
 
-fn security_url(ctx: &StepCtx<'_>) -> String {
-    cdn(ctx, &format!("/securityPolicies/{SECURITY_POLICY}"))
-}
+    fn base(&self) -> String {
+        format!("{ARM}/subscriptions/{}/resourceGroups/{}", self.subscription_id, self.group())
+    }
 
-fn app_url(ctx: &StepCtx<'_>) -> String {
-    format!("{}/providers/Microsoft.App/containerApps/{APP_NAME}?{}", juice::home_rg_url(ctx), juice::APP_API)
+    /// Its resource group, as the lab's record names it.
+    pub fn group_url(&self) -> String {
+        format!("{}?{RG_API}", self.base())
+    }
+
+    pub fn policy_url(&self) -> String {
+        format!("{}/providers/Microsoft.Network/FrontDoorWebApplicationFirewallPolicies/{}?{WAF_API}", self.base(), self.policy())
+    }
+
+    fn cdn(&self, path: &str) -> String {
+        format!("{}/providers/Microsoft.Cdn/profiles/{}{path}?{CDN_API}", self.base(), self.profile())
+    }
+
+    /// Its profile: what bills.
+    pub fn profile_url(&self) -> String {
+        self.cdn("")
+    }
+
+    fn endpoint_url(&self) -> String {
+        self.cdn(&format!("/afdEndpoints/{}", self.endpoint()))
+    }
+
+    fn origin_group_url(&self) -> String {
+        self.cdn(&format!("/originGroups/{ORIGIN_GROUP}"))
+    }
+
+    fn origin_url(&self) -> String {
+        self.cdn(&format!("/originGroups/{ORIGIN_GROUP}/origins/{ORIGIN}"))
+    }
+
+    fn domain_url(&self, host: &str) -> String {
+        self.cdn(&format!("/customDomains/{}", domain_name(host)))
+    }
+
+    fn route_url(&self) -> String {
+        self.cdn(&format!("/afdEndpoints/{}/routes/{ROUTE}", self.endpoint()))
+    }
+
+    fn security_url(&self) -> String {
+        self.cdn(&format!("/securityPolicies/{}", self.names.name("me7lab-juice-waf")))
+    }
+
+    pub fn label(&self) -> String {
+        format!("Azure Front Door {} and WAF policy {} (resource group {})", self.profile(), self.policy(), self.group())
+    }
+
+    fn tags(&self) -> Value {
+        juice::home_tags(self.names, "juice-waf")
+    }
+
+    /// The WAF policy as it starts, and as Reset WAF puts it back: switched on,
+    /// Detection mode (it logs, blocks nothing), no custom rules. Premium also
+    /// has Microsoft's default rule set and bot protection, in the same mode.
+    pub fn policy_body(&self, premium: bool) -> Value {
+        json!({
+            "location": "Global",
+            "tags": self.tags(),
+            "sku": { "name": sku(premium) },
+            "properties": {
+                "policySettings": { "enabledState": "Enabled", "mode": "Detection" },
+                "customRules": { "rules": [] },
+                "managedRules": { "managedRuleSets": managed_rule_sets(premium) }
+            }
+        })
+    }
+
+    pub fn profile_body(&self, premium: bool) -> Value {
+        json!({ "location": "Global", "tags": self.tags(), "sku": { "name": sku(premium) }, "properties": { "originResponseTimeoutSeconds": 60 } })
+    }
+
+    /// The same name in the same tenant gets the same address again, so a
+    /// Front Door made after Dehydrate keeps your CNAME working.
+    pub fn endpoint_body(&self) -> Value {
+        json!({ "location": "Global", "tags": self.tags(), "properties": { "enabledState": "Enabled", "autoGeneratedDomainNameLabelScope": "TenantReuse" } })
+    }
 }
 
 /// The access of one of the agent's principals (its identity or its agent
 /// user): on the WAF policy alone, under a name of its own.
-fn grant_url(ctx: &StepCtx<'_>, principal: &str) -> String {
+fn grant_url(ctx: &StepCtx<'_>, door: &FrontDoor, principal: &str) -> String {
     format!(
         "{ARM}{}/providers/Microsoft.Authorization/roleAssignments/{}?{ROLE_API}",
-        arm_id(&policy_url(ctx)),
+        arm_id(&door.policy_url()),
         super::steps::role_assignment_name(&ctx.lab.lab_id, principal, NETWORK_CONTRIBUTOR)
     )
 }
@@ -222,42 +312,15 @@ pub fn domain_name(host: &str) -> String {
 
 // ------------------------------------------------------------ bodies
 
-fn home_tags() -> Value {
-    json!({ "e7lab-home": "juice-waf", "managed-by": "E7 Lab Hydrator" })
-}
-
-/// The WAF policy as it starts, and as Reset WAF puts it back: switched on,
-/// Detection mode (it logs, blocks nothing), no custom rules. Premium also
-/// has Microsoft's default rule set and bot protection, in the same mode.
-pub fn policy_body(premium: bool) -> Value {
-    let managed = if premium {
+fn managed_rule_sets(premium: bool) -> Value {
+    if premium {
         json!([
             { "ruleSetType": "Microsoft_DefaultRuleSet", "ruleSetVersion": "2.1", "ruleSetAction": "Block" },
             { "ruleSetType": "Microsoft_BotManagerRuleSet", "ruleSetVersion": "1.0" }
         ])
     } else {
         json!([])
-    };
-    json!({
-        "location": "Global",
-        "tags": home_tags(),
-        "sku": { "name": sku(premium) },
-        "properties": {
-            "policySettings": { "enabledState": "Enabled", "mode": "Detection" },
-            "customRules": { "rules": [] },
-            "managedRules": { "managedRuleSets": managed }
-        }
-    })
-}
-
-pub fn profile_body(premium: bool) -> Value {
-    json!({ "location": "Global", "tags": home_tags(), "sku": { "name": sku(premium) }, "properties": { "originResponseTimeoutSeconds": 60 } })
-}
-
-/// The same name in the same tenant gets the same address again, so a
-/// Front Door made after Dehydrate keeps your CNAME working.
-pub fn endpoint_body() -> Value {
-    json!({ "location": "Global", "tags": home_tags(), "properties": { "enabledState": "Enabled", "autoGeneratedDomainNameLabelScope": "TenantReuse" } })
+    }
 }
 
 /// One origin: no health probes (Front Door's advice for a single origin).
@@ -331,13 +394,12 @@ pub fn policy_summary(policy: &Value) -> String {
 
 /// Whether the policy is as the lab built it (or Reset WAF put it back).
 pub fn at_start(policy: &Value) -> bool {
-    let premium = text(policy, "/sku/name") == sku(true);
-    let start = policy_body(premium);
+    let start = managed_rule_sets(text(policy, "/sku/name") == sku(true));
     text(policy, "/properties/policySettings/mode") == "Detection"
         && text(policy, "/properties/policySettings/enabledState") != "Disabled"
         && policy.pointer("/properties/customRules/rules").and_then(Value::as_array).is_none_or(Vec::is_empty)
         && policy.pointer("/properties/managedRules/managedRuleSets").and_then(Value::as_array).map_or(0, Vec::len)
-            == start.pointer("/properties/managedRules/managedRuleSets").and_then(Value::as_array).map_or(0, Vec::len)
+            == start.as_array().map_or(0, Vec::len)
 }
 
 // ------------------------------------------------------------ DNS records
@@ -391,8 +453,9 @@ pub fn note(record: &DnsRecord) -> String {
 
 /// Front Door's endpoint address and the host name's validation value and state.
 async fn front_door(ctx: &StepCtx<'_>, host: &str) -> Result<(String, String, String), String> {
-    let endpoint = ctx.get_opt_registered(&endpoint_url(ctx)).await?.map(|e| text(&e, "/properties/hostName")).unwrap_or_default();
-    let domain = ctx.get_opt_registered(&domain_url(ctx, host)).await?;
+    let door = FrontDoor::of(ctx.api, ctx.lab).await?;
+    let endpoint = ctx.get_opt_registered(&door.endpoint_url()).await?.map(|e| text(&e, "/properties/hostName")).unwrap_or_default();
+    let domain = ctx.get_opt_registered(&door.domain_url(host)).await?;
     let token = domain.as_ref().map(|d| text(d, "/properties/validationProperties/validationToken")).unwrap_or_default();
     let state = domain.as_ref().map(validation).unwrap_or_default();
     Ok((endpoint, token, state))
@@ -443,33 +506,33 @@ async fn risk_agent(ctx: &StepCtx<'_>) -> Result<RiskAgent, String> {
 /// Whether one of the agent's principals can change the policy: the lab's
 /// grant to it is there, or one like it (another lab made it, under its own
 /// name).
-async fn agent_can_change(ctx: &StepCtx<'_>, principal: &str) -> Result<bool, String> {
-    if ctx.api.get_opt(&grant_url(ctx, principal)).await.map_err(|e| e.to_string())?.is_some() {
+async fn agent_can_change(ctx: &StepCtx<'_>, door: &FrontDoor, principal: &str) -> Result<bool, String> {
+    if ctx.api.get_opt(&grant_url(ctx, door, principal)).await.map_err(|e| e.to_string())?.is_some() {
         return Ok(true);
     }
-    let list = format!("{ARM}{}/providers/Microsoft.Authorization/roleAssignments?{ROLE_API}&$filter=principalId%20eq%20'{principal}'", arm_id(&policy_url(ctx)));
+    let list = format!("{ARM}{}/providers/Microsoft.Authorization/roleAssignments?{ROLE_API}&$filter=principalId%20eq%20'{principal}'", arm_id(&door.policy_url()));
     let listed = ctx.api.list(&list).await.map_err(|e| e.to_string())?;
     Ok(listed.iter().any(|a| text(a, "/properties/roleDefinitionId").to_ascii_lowercase().ends_with(NETWORK_CONTRIBUTOR)))
 }
 
 /// The name of a grant on the lab's record. The identity's is the name
 /// labs' records hold; the agent user's grant is a record of its own.
-fn grant_label(holder: Holder) -> String {
+fn grant_label(policy: &str, holder: Holder) -> String {
     match holder {
-        Holder::Identity => format!("Network Contributor on WAF policy {POLICY} for Perception's {RISK_AGENT}"),
-        Holder::User => format!("Network Contributor on WAF policy {POLICY} for the agent user of Perception's {RISK_AGENT}"),
+        Holder::Identity => format!("Network Contributor on WAF policy {policy} for Perception's {RISK_AGENT}"),
+        Holder::User => format!("Network Contributor on WAF policy {policy} for the agent user of Perception's {RISK_AGENT}"),
     }
 }
 
 /// Gives one of the agent's principals Network Contributor on the policy
 /// unless it has it, recorded once with Front Door so it goes when the
 /// policy goes. Says whether it made the grant.
-async fn grant_holder(ctx: &StepCtx<'_>, holder: Holder, principal: &str) -> Result<bool, String> {
-    if agent_can_change(ctx, principal).await? {
+async fn grant_holder(ctx: &StepCtx<'_>, door: &FrontDoor, holder: Holder, principal: &str) -> Result<bool, String> {
+    if agent_can_change(ctx, door, principal).await? {
         return Ok(false);
     }
-    let url = grant_url(ctx, principal);
-    let label = grant_label(holder);
+    let url = grant_url(ctx, door, principal);
+    let label = grant_label(&door.policy(), holder);
     // Already on record when an earlier try lost Azure's answer: not twice.
     let entry = record_home(ctx, &label, &url)?;
     // As for the agents' other Azure roles: an identity is a service
@@ -514,50 +577,52 @@ async fn grant_holder(ctx: &StepCtx<'_>, holder: Holder, principal: &str) -> Res
 /// yet gets the identity's grant now and the agent user's on a later run.
 /// An agent whose name two identities carry gets nothing yet. Says who may
 /// change the policy.
-pub(super) async fn grant_agent(ctx: &StepCtx<'_>) -> Result<String, String> {
+pub(super) async fn grant_agent(ctx: &StepCtx<'_>, door: &FrontDoor) -> Result<String, String> {
+    let policy = door.policy();
     let agent = match risk_agent(ctx).await {
         Ok(RiskAgent::Found(agent)) => agent,
         Ok(RiskAgent::Absent) => return Ok(format!("Perception's {RISK_AGENT} is not in this tenant yet: once Perception's agents are set up, choose Continue hydrating to let it change the WAF policy.")),
         // Each sentence is a text of its own.
         Ok(RiskAgent::Unclear) => {
             return Ok([
-                format!("More than one agent identity carries the name {RISK_AGENT}, so the app grants nothing on WAF policy {POLICY} until it is clear which one is Perception's."),
+                format!("More than one agent identity carries the name {RISK_AGENT}, so the app grants nothing on WAF policy {policy} until it is clear which one is Perception's."),
                 "In Entra ID > Agent identities, rename the other one or ask its owner to, then choose Continue hydrating.".to_owned(),
             ]
             .join(" "))
         }
         Err(e) => return Ok(format!("Could not look for Perception's {RISK_AGENT} ({e}): choose Continue hydrating to try again.")),
     };
-    let mut granted = grant_holder(ctx, Holder::Identity, &agent.identity.id).await?;
+    let mut granted = grant_holder(ctx, door, Holder::Identity, &agent.identity.id).await?;
     let Some(user) = &agent.user else {
         // Each sentence is a text of its own.
         return Ok([
-            format!("Perception's {RISK_AGENT} has no agent user yet, so only its identity has Network Contributor on WAF policy {POLICY}."),
+            format!("Perception's {RISK_AGENT} has no agent user yet, so only its identity has Network Contributor on WAF policy {policy}."),
             "Perception signs in to Azure as the agent user: once the agent has one, choose Continue hydrating to give it the same access.".to_owned(),
         ]
         .join(" "));
     };
-    granted |= grant_holder(ctx, Holder::User, &user.id).await?;
+    granted |= grant_holder(ctx, door, Holder::User, &user.id).await?;
     Ok(if granted {
-        format!("Perception's {RISK_AGENT} may now change WAF policy {POLICY} (Network Contributor on that policy only, for its identity and its agent user).")
+        format!("Perception's {RISK_AGENT} may now change WAF policy {policy} (Network Contributor on that policy only, for its identity and its agent user).")
     } else {
-        format!("Perception's {RISK_AGENT} may change WAF policy {POLICY}.")
+        format!("Perception's {RISK_AGENT} may change WAF policy {policy}.")
     })
 }
 
 /// The plan's line for the access the agent still lacks, or None when its
 /// identity and its agent user (if it has one) can both change the policy.
 /// A whole text for each case.
-async fn access_to_give(ctx: &StepCtx<'_>, agent: &Agent) -> Result<Option<String>, String> {
-    let identity = !agent_can_change(ctx, &agent.identity.id).await?;
+async fn access_to_give(ctx: &StepCtx<'_>, door: &FrontDoor, agent: &Agent) -> Result<Option<String>, String> {
+    let policy = door.policy();
+    let identity = !agent_can_change(ctx, door, &agent.identity.id).await?;
     let user = match &agent.user {
-        Some(user) => !agent_can_change(ctx, &user.id).await?,
+        Some(user) => !agent_can_change(ctx, door, &user.id).await?,
         None => false,
     };
     Ok(match (identity, user) {
-        (true, true) => Some(format!("Let Perception's {RISK_AGENT} change WAF policy {POLICY}: its identity and its agent user get Network Contributor on that policy only")),
-        (true, false) => Some(format!("Let Perception's {RISK_AGENT} change WAF policy {POLICY}: Network Contributor on that policy only")),
-        (false, true) => Some(format!("Let the agent user of Perception's {RISK_AGENT} change WAF policy {POLICY}, as Perception signs in to Azure as the agent user (Network Contributor on that policy only)")),
+        (true, true) => Some(format!("Let Perception's {RISK_AGENT} change WAF policy {policy}: its identity and its agent user get Network Contributor on that policy only")),
+        (true, false) => Some(format!("Let Perception's {RISK_AGENT} change WAF policy {policy}: Network Contributor on that policy only")),
+        (false, true) => Some(format!("Let the agent user of Perception's {RISK_AGENT} change WAF policy {policy}, as Perception signs in to Azure as the agent user (Network Contributor on that policy only)")),
         (false, false) => None,
     })
 }
@@ -585,34 +650,9 @@ pub fn host_steps_start_over(journal: &Journal, lab_id: &str, dns: &str, domain:
     Ok(())
 }
 
-/// Front Door's resource group in subscription `subscription_id`, as the
-/// lab's record names it.
-pub fn home_group_url(subscription_id: &str) -> String {
-    format!("{ARM}/subscriptions/{subscription_id}/resourceGroups/{RG}?{RG_API}")
-}
-
-/// The second Juice Shop in subscription `subscription_id`: its tag names
-/// the lab Front Door serves.
-pub fn home_app_url(subscription_id: &str) -> String {
-    format!("{ARM}/subscriptions/{subscription_id}/resourceGroups/{}/providers/Microsoft.App/containerApps/{APP_NAME}?{}", juice::HOME_RG, juice::APP_API)
-}
-
-pub fn shop_label() -> String {
-    format!("OWASP Juice Shop {APP_NAME}")
-}
-
-/// Front Door's profile in subscription `subscription_id`: what bills.
-pub fn home_profile_url(subscription_id: &str) -> String {
-    format!("{ARM}/subscriptions/{subscription_id}/resourceGroups/{RG}/providers/Microsoft.Cdn/profiles/{PROFILE}?{CDN_API}")
-}
-
 /// Whether a resource group read from Azure is Front Door's, made by the app.
 pub fn is_home_group(group: &Value) -> bool {
-    text(group, "/tags/e7lab-home") == "juice-waf"
-}
-
-pub fn home_label() -> String {
-    format!("Azure Front Door {PROFILE} and WAF policy {POLICY} (resource group {RG})")
+    juice::home_kind(group) == "juice-waf"
 }
 
 /// Dehydrate's line when you keep Front Door.
@@ -629,26 +669,26 @@ pub const DNS_KEPT: &str = "Left as is: keep these records at your DNS provider.
 /// Dehydrate's line for the DNS records once Front Door is gone.
 pub fn dns_hint(label: &str) -> String {
     let host = label.strip_prefix("DNS records for ").unwrap_or(label);
-    format!("Front Door is gone. If you will use Juice Shop behind WAF again, keep the CNAME for {host}: the next Front Door gets the same address, and the next Hydrate shows a new _dnsauth value to replace. Otherwise remove the CNAME, the _dnsauth TXT and the _msft-verify TXT records for {host}.")
+    format!("Front Door is gone. If you will not use Juice Shop behind WAF again, remove the CNAME, the _dnsauth TXT and the _msft-verify TXT records for {host}. If you will, you can leave them: the next Hydrate shows the records it needs and which of these to change.")
 }
 
 /// The resource group for Front Door, made when it is not there.
-async fn front_door_group(ctx: &StepCtx<'_>) -> Result<(), String> {
-    let url = format!("{}?{RG_API}", rg_url(ctx));
+async fn front_door_group(ctx: &StepCtx<'_>, door: &FrontDoor) -> Result<(), String> {
+    let (group, url) = (door.group(), door.group_url());
     match ctx.api.get_opt(&url).await? {
         Some(g) if text(&g, "/properties/provisioningState") == "Deleting" => {
-            Err(format!("Front Door's resource group {RG} is being deleted. Choose Continue hydrating in a few minutes: the app then makes it again."))
+            Err(format!("Front Door's resource group {group} is being deleted. Choose Continue hydrating in a few minutes: the app then makes it again."))
         }
-        Some(g) if text(&g, "/tags/e7lab-home").is_empty() => Err(format!(
-            "A resource group named {RG} exists, but E7 Lab Hydrator did not make it, so the app leaves it alone. Rename or delete it in the Azure portal, then choose Continue hydrating."
+        Some(g) if juice::home_kind(&g).is_empty() => Err(format!(
+            "A resource group named {group} exists, but Microsoft ME7 Lab Hydrator did not make it, so the app leaves it alone. Rename or delete it in the Azure portal, then choose Continue hydrating."
         )),
         Some(_) => {
-            record_home(ctx, &home_label(), &url)?;
+            record_home(ctx, &door.label(), &url)?;
             Ok(())
         }
         None => {
-            let entry = record_home(ctx, &home_label(), &url)?;
-            let body = json!({ "location": ctx.lab.options.region, "tags": home_tags() });
+            let entry = record_home(ctx, &door.label(), &url)?;
+            let body = json!({ "location": ctx.lab.options.region, "tags": door.tags() });
             if let Err(e) = ctx.api.call(Method::Put, &url, Some(body)).await {
                 if let (Some(entry), true) = (entry, e.definitely_refused()) {
                     ctx.journal.discard(entry)?;
@@ -679,8 +719,8 @@ async fn put_ready(ctx: &StepCtx<'_>, url: &str, body: Value, what: &str, again:
 }
 
 /// Deletes Front Door and its WAF policy to make them again as another tier.
-async fn remove_for_new_tier(ctx: &StepCtx<'_>) -> Result<(), String> {
-    for (url, what) in [(profile_url(ctx), "Front Door"), (policy_url(ctx), "the WAF policy")] {
+async fn remove_for_new_tier(ctx: &StepCtx<'_>, door: &FrontDoor) -> Result<(), String> {
+    for (url, what) in [(door.profile_url(), "Front Door"), (door.policy_url(), "the WAF policy")] {
         ctx.note(format!("Removing {what} to make it again as the tier chosen in Lab options…"));
         ctx.api.delete(&url).await.map_err(|e| format!("Could not remove {what}: {e}"))?;
         let mut gone = false;
@@ -704,26 +744,27 @@ pub struct JuiceWaf;
 /// address in Azure.
 async fn second_shop(ctx: &StepCtx<'_>) -> Result<String, String> {
     let id = &ctx.lab.lab_id;
+    let home = Home::of(ctx).await?;
     let env = ctx
         .api
-        .get_opt(&juice::environment_url(ctx))
+        .get_opt(&home.environment_url())
         .await?
         .filter(|e| state(e) == "Succeeded")
         .ok_or("Your Juice Shop home is not ready yet. Choose Continue hydrating: the Juice Shop step makes it first.")?;
     let env_id = text(&env, "/id");
     let region = Some(text(&env, "/location")).filter(|l| !l.is_empty()).unwrap_or_else(|| ctx.lab.options.region.clone());
-    let url = app_url(ctx);
+    let url = home.waf_app_url();
     let existing = ctx.api.get_opt(&url).await?;
     if let Some(app) = &existing {
         if let Some(owner) = juice::owner_of(ctx, app, STEP).await? {
-            return Err(in_use_by(&owner));
+            return Err(in_use_by(&home.waf_app(), &owner));
         }
     }
-    let current = existing.as_ref().is_some_and(|app| state(app) == "Succeeded" && text(app, "/properties/template/containers/0/image") == juice::IMAGE && text(app, "/tags/e7lab") == *id);
+    let current = existing.as_ref().is_some_and(|app| state(app) == "Succeeded" && text(app, "/properties/template/containers/0/image") == juice::IMAGE && naming::lab_of(app) == id);
     let app = if current && ctx.recorded(&url)? {
         existing.expect("checked above")
     } else {
-        let entry = if ctx.recorded(&url)? { None } else { Some(ctx.record_first(&Change::Created { label: shop_label(), delete_url: url.clone(), purge_url: None })?) };
+        let entry = if ctx.recorded(&url)? { None } else { Some(ctx.record_first(&Change::Created { label: home.waf_app_label(), delete_url: url.clone(), purge_url: None })?) };
         if let Err(e) = ctx.api.call(Method::Put, &url, Some(juice::app_body(id, &region, &env_id, &[]))).await {
             if let Some(entry) = entry {
                 ctx.abandon(entry, &e)?;
@@ -744,7 +785,7 @@ impl Step for JuiceWaf {
     fn info(&self) -> StepInfo {
         StepInfo {
             id: STEP, stage: "Security operations", title: "Run a second Juice Shop behind Azure Front Door's WAF",
-            why: "Perception's Protect web app playbook tests a web app, then has its Web App Risk Reduction Agent propose WAF rule changes and, once you approve, make them. It changes only Azure Front Door WAF policies. So a second OWASP Juice Shop runs behind Azure Front Door with WAF policy e7labjuicewaf, next to the first one, which stays without a WAF to compare. The policy starts in Detection mode with no custom rules, so the test finds what gets through; the agent's identity and its agent user get Network Contributor on that policy only (Perception signs in to Azure as the agent user). Reset WAF on Web app attack and defense puts the policy back as it was. Front Door bills a base fee every month (Standard about US$35, Premium about US$330), so Dehydrate removes it unless you choose to keep it.",
+            why: "Perception's Protect web app playbook tests a web app, then has its Web App Risk Reduction Agent propose WAF rule changes and, once you approve, make them. It changes only Azure Front Door WAF policies. So a second OWASP Juice Shop runs behind Azure Front Door with a WAF policy of its own, next to the first one, which stays without a WAF to compare. The policy starts in Detection mode with no custom rules, so the test finds what gets through; the agent's identity and its agent user get Network Contributor on that policy only (Perception signs in to Azure as the agent user). Reset WAF on Web app attack and defense puts the policy back as it was. Front Door bills a base fee every month (Standard about US$35, Premium about US$330), so Dehydrate removes it unless you choose to keep it.",
             mode: StepMode::Auto, reversibility: Reversibility::Reversible,
             learn_url: WAF_DOC,
             portal_url: None,
@@ -754,7 +795,7 @@ impl Step for JuiceWaf {
 
     async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
         if !chosen(ctx) {
-            return not_chosen(ctx, &app_url(ctx), "Juice Shop behind Azure WAF");
+            return not_chosen(ctx, &juice::recorded_or_first(ctx, Home::waf_app_url)?, "Juice Shop behind Azure WAF");
         }
         let Some(host) = host_name(&ctx.lab.options) else {
             return Ok(Inspection::Blocked { reason: "Juice Shop behind Azure WAF needs your domain: enter it with Juice Shop's host name in Lab options.".into() });
@@ -763,49 +804,51 @@ impl Step for JuiceWaf {
         let tier = tier_name(premium);
         let mut changes = Vec::new();
         let mut billable = false;
-        match ctx.get_opt_registered(&app_url(ctx)).await? {
+        let (home, door) = (Home::of(ctx).await?, FrontDoor::of(ctx.api, ctx.lab).await?);
+        let (app_name, policy_name, profile_name, group) = (home.waf_app(), door.policy(), door.profile(), door.group());
+        match ctx.get_opt_registered(&home.waf_app_url()).await? {
             None => {
                 billable = true;
-                changes.push(format!("Run a second OWASP Juice Shop {} as {APP_NAME} in your Juice Shop home, reached through Front Door", juice::VERSION));
+                changes.push(format!("Run a second OWASP Juice Shop {} as {app_name} in your Juice Shop home, reached through Front Door", juice::VERSION));
             }
-            Some(app) if text(&app, "/tags/e7lab") != ctx.lab.lab_id && state(&app) == "Succeeded" => {
+            Some(app) if naming::lab_of(&app) != ctx.lab.lab_id && state(&app) == "Succeeded" => {
                 if let Some(owner) = juice::owner_of(ctx, &app, STEP).await? {
-                    return Ok(Inspection::Blocked { reason: in_use_by(&owner) });
+                    return Ok(Inspection::Blocked { reason: in_use_by(&app_name, &owner) });
                 }
-                changes.push(format!("Take over Juice Shop {APP_NAME}, left by an earlier lab, for this lab"));
+                changes.push(format!("Take over Juice Shop {app_name}, left by an earlier lab, for this lab"));
             }
-            Some(app) if state(&app) != "Succeeded" => changes.push(finish_or_again(&format!("Juice Shop {APP_NAME}"), &app)),
-            Some(app) if text(&app, "/properties/template/containers/0/image") != juice::IMAGE => changes.push(format!("Update Juice Shop {APP_NAME} to version {}", juice::VERSION)),
+            Some(app) if state(&app) != "Succeeded" => changes.push(finish_or_again(&format!("Juice Shop {app_name}"), &app)),
+            Some(app) if text(&app, "/properties/template/containers/0/image") != juice::IMAGE => changes.push(format!("Update Juice Shop {app_name} to version {}", juice::VERSION)),
             Some(_) => {}
         }
-        let policy = ctx.get_opt_registered(&policy_url(ctx)).await?;
-        let profile = ctx.get_opt_registered(&profile_url(ctx)).await?;
+        let policy = ctx.get_opt_registered(&door.policy_url()).await?;
+        let profile = ctx.get_opt_registered(&door.profile_url()).await?;
         let wrong_tier = [&policy, &profile].iter().any(|r| r.as_ref().is_some_and(|r| !text(r, "/sku/name").is_empty() && text(r, "/sku/name") != sku(premium)));
         if wrong_tier {
             billable = true;
-            changes.push(format!("Make Front Door and WAF policy {POLICY} again as {tier}, the tier chosen in Lab options: the host name gets a new _dnsauth value to replace at your DNS provider"));
+            changes.push(format!("Make Front Door and WAF policy {policy_name} again as {tier}, the tier chosen in Lab options: the host name gets a new _dnsauth value to replace at your DNS provider"));
         } else {
             match &policy {
                 None => {
                     billable = true;
-                    changes.push(format!("Create WAF policy {POLICY} ({tier}): Detection mode, no custom rules yet, so the pen test finds what gets through and Perception's agent has rules to add"));
+                    changes.push(format!("Create WAF policy {policy_name} ({tier}): Detection mode, no custom rules yet, so the pen test finds what gets through and Perception's agent has rules to add"));
                 }
-                Some(p) if needs_put(Some(p)) => changes.push(finish_or_again(&format!("WAF policy {POLICY}"), p)),
+                Some(p) if needs_put(Some(p)) => changes.push(finish_or_again(&format!("WAF policy {policy_name}"), p)),
                 Some(_) => {}
             }
             match &profile {
                 None => {
                     billable = true;
-                    changes.push(format!("Create Azure Front Door {tier} {PROFILE} in resource group {RG}, with your host name {host} and Front Door's free certificate"));
+                    changes.push(format!("Create Azure Front Door {tier} {profile_name} in resource group {group}, with your host name {host} and Front Door's free certificate"));
                 }
                 Some(_) => {
                     let parts = [
-                        (endpoint_url(ctx), "its endpoint"),
-                        (origin_group_url(ctx), "its origin group"),
-                        (origin_url(ctx), "its origin"),
-                        (domain_url(ctx, &host), "your host name"),
-                        (route_url(ctx), "its route"),
-                        (security_url(ctx), "the WAF policy's link to it"),
+                        (door.endpoint_url(), "its endpoint"),
+                        (door.origin_group_url(), "its origin group"),
+                        (door.origin_url(), "its origin"),
+                        (door.domain_url(&host), "your host name"),
+                        (door.route_url(), "its route"),
+                        (door.security_url(), "the WAF policy's link to it"),
                     ];
                     let mut missing = Vec::new();
                     for (url, what) in parts {
@@ -819,27 +862,27 @@ impl Step for JuiceWaf {
                         }
                     }
                     if !missing.is_empty() {
-                        changes.push(format!("Finish Front Door {PROFILE}: {}", missing.join(", ")));
+                        changes.push(format!("Finish Front Door {profile_name}: {}", missing.join(", ")));
                     }
                 }
             }
         }
         if ctx.output(RESET_KEY)?.is_some() && policy.is_some() {
-            changes.push(format!("Put WAF policy {POLICY} back as it started: Detection mode, no custom rules"));
+            changes.push(format!("Put WAF policy {policy_name} back as it started: Detection mode, no custom rules"));
         }
         // Perception's agents may not be readable yet (consent), or two
         // identities may carry the agent's name: the run says so, and the
         // plan lists the access once the agent is found.
         if policy.is_some() {
             if let Ok(RiskAgent::Found(agent)) = risk_agent(ctx).await {
-                changes.extend(access_to_give(ctx, &agent).await?);
+                changes.extend(access_to_give(ctx, &door, &agent).await?);
             }
         }
         if changes.is_empty() {
-            let endpoint = ctx.get_opt_registered(&endpoint_url(ctx)).await?.map(|e| text(&e, "/properties/hostName")).unwrap_or_default();
+            let endpoint = ctx.get_opt_registered(&door.endpoint_url()).await?.map(|e| text(&e, "/properties/hostName")).unwrap_or_default();
             let summary = policy.as_ref().map(policy_summary).unwrap_or_default();
             return Ok(Inspection::Done {
-                evidence: format!("Juice Shop runs behind Azure Front Door {tier} at https://{endpoint}, with WAF policy {POLICY} ({summary})."),
+                evidence: format!("Juice Shop runs behind Azure Front Door {tier} at https://{endpoint}, with WAF policy {policy_name} ({summary})."),
             });
         }
         if billable {
@@ -863,51 +906,54 @@ impl Step for JuiceWaf {
             register_provider(ctx, provider).await?;
         }
 
+        let door = FrontDoor::of(ctx.api, ctx.lab).await?;
+        let (policy_name, profile_name, endpoint_name) = (door.policy(), door.profile(), door.endpoint());
+
         // 1. The second Juice Shop, in the Juice Shop home.
         let fqdn = second_shop(ctx).await?;
 
         // 2. Front Door's resource group, and Front Door made again when the tier changed.
-        front_door_group(ctx).await?;
-        let policy = ctx.get_opt_registered(&policy_url(ctx)).await?;
-        let profile = ctx.get_opt_registered(&profile_url(ctx)).await?;
+        front_door_group(ctx, &door).await?;
+        let policy = ctx.get_opt_registered(&door.policy_url()).await?;
+        let profile = ctx.get_opt_registered(&door.profile_url()).await?;
         if [&policy, &profile].iter().any(|r| r.as_ref().is_some_and(|r| !text(r, "/sku/name").is_empty() && text(r, "/sku/name") != sku(premium))) {
-            remove_for_new_tier(ctx).await?;
+            remove_for_new_tier(ctx, &door).await?;
         }
 
         // 3. The WAF policy: written only when it is missing, failed or to be
         // reset, so the agent's changes stay.
         let reset = ctx.output(RESET_KEY)?.is_some();
-        let policy = put_ready(ctx, &policy_url(ctx), policy_body(premium), &format!("WAF policy {POLICY}"), reset).await?;
+        let policy = put_ready(ctx, &door.policy_url(), door.policy_body(premium), &format!("WAF policy {policy_name}"), reset).await?;
         if reset {
-            ctx.note(format!("WAF policy {POLICY} is back as it started: {}.", policy_summary(&policy)));
+            ctx.note(format!("WAF policy {policy_name} is back as it started: {}.", policy_summary(&policy)));
         }
 
         // 4. Front Door, from the profile down to the WAF policy's link.
-        put_ready(ctx, &profile_url(ctx), profile_body(premium), &format!("Azure Front Door {tier} {PROFILE}"), false).await?;
-        let endpoint = put_ready(ctx, &endpoint_url(ctx), endpoint_body(), &format!("Front Door endpoint {ENDPOINT}"), false).await?;
-        let group = put_ready(ctx, &origin_group_url(ctx), origin_group_body(), "Front Door's origin group", false).await?;
-        let origin = ctx.get_opt_registered(&origin_url(ctx)).await?;
+        put_ready(ctx, &door.profile_url(), door.profile_body(premium), &format!("Azure Front Door {tier} {profile_name}"), false).await?;
+        let endpoint = put_ready(ctx, &door.endpoint_url(), door.endpoint_body(), &format!("Front Door endpoint {endpoint_name}"), false).await?;
+        let group = put_ready(ctx, &door.origin_group_url(), origin_group_body(), "Front Door's origin group", false).await?;
+        let origin = ctx.get_opt_registered(&door.origin_url()).await?;
         let moved = origin.as_ref().is_some_and(|o| !text(o, "/properties/hostName").eq_ignore_ascii_case(&fqdn));
-        put_ready(ctx, &origin_url(ctx), origin_body(&fqdn), "Front Door's origin (the second Juice Shop)", moved).await?;
-        let domain = put_ready(ctx, &domain_url(ctx, &host), domain_body(&host), &format!("your host name {host} in Front Door"), false).await?;
+        put_ready(ctx, &door.origin_url(), origin_body(&fqdn), "Front Door's origin (the second Juice Shop)", moved).await?;
+        let domain = put_ready(ctx, &door.domain_url(&host), domain_body(&host), &format!("your host name {host} in Front Door"), false).await?;
         if needs_new_token(&validation(&domain)) {
             ctx.note(format!("Front Door's check of {host} ended as {}: asking for a new _dnsauth value…", validation(&domain)));
-            let refresh = format!("{}/refreshValidationToken?{CDN_API}", domain_url(ctx, &host).split('?').next().unwrap_or_default());
+            let refresh = format!("{}/refreshValidationToken?{CDN_API}", door.domain_url(&host).split('?').next().unwrap_or_default());
             ctx.api.call(Method::Post, &refresh, None).await.map_err(|e| format!("Could not ask Front Door for a new _dnsauth value: {e}"))?;
-            wait_ready(ctx, &domain_url(ctx, &host), &format!("your host name {host} in Front Door"), 10).await?;
+            wait_ready(ctx, &door.domain_url(&host), &format!("your host name {host} in Front Door"), 10).await?;
         }
-        let domain_id = arm_id(&domain_url(ctx, &host));
-        let endpoint_id = arm_id(&endpoint_url(ctx));
-        let route = ctx.get_opt_registered(&route_url(ctx)).await?;
+        let domain_id = arm_id(&door.domain_url(&host));
+        let endpoint_id = arm_id(&door.endpoint_url());
+        let route = ctx.get_opt_registered(&door.route_url()).await?;
         let route_again = route.as_ref().is_some_and(|r| !lists_all(r, "/properties/customDomains", std::slice::from_ref(&domain_id)));
-        put_ready(ctx, &route_url(ctx), route_body(&text(&group, "/id"), std::slice::from_ref(&domain_id)), "Front Door's route", route_again).await?;
+        put_ready(ctx, &door.route_url(), route_body(&text(&group, "/id"), std::slice::from_ref(&domain_id)), "Front Door's route", route_again).await?;
         let linked = [endpoint_id, domain_id];
-        let link = ctx.get_opt_registered(&security_url(ctx)).await?;
+        let link = ctx.get_opt_registered(&door.security_url()).await?;
         let link_again = link.as_ref().is_some_and(|l| !lists_all(l, "/properties/parameters/associations/0/domains", &linked));
-        put_ready(ctx, &security_url(ctx), security_body(&text(&policy, "/id"), &linked), &format!("WAF policy {POLICY}'s link to Front Door"), link_again).await?;
+        put_ready(ctx, &door.security_url(), security_body(&text(&policy, "/id"), &linked), &format!("WAF policy {policy_name}'s link to Front Door"), link_again).await?;
 
         // 5. The agent may change the policy: its identity and its agent user.
-        let agent = grant_agent(ctx).await?;
+        let agent = grant_agent(ctx, &door).await?;
         // The reset is finished only now: until here a failure leaves it to
         // be done again, with the panel and Reset WAF still there.
         ctx.journal.delete_output(&id, RESET_KEY)?;
@@ -930,15 +976,15 @@ impl Step for JuiceWaf {
         }
         let summary = policy_summary(&policy);
         Ok(if answered {
-            format!("Juice Shop {} answers through Azure Front Door {tier} at {origin}, behind WAF policy {POLICY} ({summary}). {agent}", juice::VERSION)
+            format!("Juice Shop {} answers through Azure Front Door {tier} at {origin}, behind WAF policy {policy_name} ({summary}). {agent}", juice::VERSION)
         } else {
-            format!("Azure Front Door {tier} is set up with WAF policy {POLICY} ({summary}); {origin} does not answer yet, as a new Front Door can take up to 20 minutes to reach all its sites. The next steps check your host name. {agent}")
+            format!("Azure Front Door {tier} is set up with WAF policy {policy_name} ({summary}); {origin} does not answer yet, as a new Front Door can take up to 20 minutes to reach all its sites. The next steps check your host name. {agent}")
         })
     }
 }
 
-fn in_use_by(owner: &str) -> String {
-    format!("Juice Shop {APP_NAME} is still used by lab {owner}, and one Juice Shop behind WAF serves one lab. Dehydrate lab {owner} first, or turn Juice Shop behind WAF off in this lab's options.")
+fn in_use_by(app: &str, owner: &str) -> String {
+    format!("Juice Shop {app} is still used by lab {owner}, and one Juice Shop behind WAF serves one lab. Dehydrate lab {owner} first, or turn Juice Shop behind WAF off in this lab's options.")
 }
 
 /// What the DNS step says while it waits for you, each sentence a text of
@@ -1043,7 +1089,7 @@ impl Step for JuiceWafDomain {
             return Ok(Inspection::Done { evidence: NOT_CHOSEN.into() });
         }
         let Some(host) = host_name(&ctx.lab.options) else { return Ok(Inspection::Done { evidence: NOT_CHOSEN.into() }) };
-        let Some(domain) = ctx.get_opt_registered(&domain_url(ctx, &host)).await? else {
+        let Some(domain) = ctx.get_opt_registered(&FrontDoor::of(ctx.api, ctx.lab).await?.domain_url(&host)).await? else {
             return Ok(Inspection::Needed { changes: vec![format!("Wait for Front Door to check {host} and issue its free certificate (from a few minutes up to an hour)")] });
         };
         let origin = format!("https://{host}");
@@ -1066,7 +1112,7 @@ impl Step for JuiceWafDomain {
 
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
         let host = host_name(&ctx.lab.options).ok_or("Juice Shop behind Azure WAF needs your domain in Lab options.")?;
-        let url = domain_url(ctx, &host);
+        let url = FrontDoor::of(ctx.api, ctx.lab).await?.domain_url(&host);
         let origin = format!("https://{host}");
         let mut last = String::new();
         for attempt in 0..DOMAIN_POLLS {
@@ -1117,6 +1163,10 @@ pub fn done_text(host: &str) -> String {
 mod tests {
     use super::*;
 
+    fn door() -> FrontDoor {
+        FrontDoor::open_to("261226-0930", "s").remove(0)
+    }
+
     fn options(waf: bool, host: &str, tier: &str) -> LabOptions {
         LabOptions {
             juice_shop: true, juice_domain: "contoso.com".into(), juice_host: "juice".into(),
@@ -1148,13 +1198,13 @@ mod tests {
 
     #[test]
     fn the_waf_policy_starts_in_detection_mode_with_no_rules() {
-        let standard = policy_body(false);
+        let standard = door().policy_body(false);
         assert_eq!(standard["sku"]["name"], "Standard_AzureFrontDoor");
         assert_eq!(standard["location"], "Global");
         assert_eq!(standard["properties"]["policySettings"]["mode"], "Detection");
         assert_eq!(standard["properties"]["customRules"]["rules"], json!([]));
         assert_eq!(standard["properties"]["managedRules"]["managedRuleSets"], json!([]), "managed rule sets are Premium only");
-        let premium = policy_body(true);
+        let premium = door().policy_body(true);
         assert_eq!(premium["sku"]["name"], "Premium_AzureFrontDoor");
         // Version 2.x of the default rule set needs an action (Microsoft Q&A 1414195).
         assert_eq!(premium["properties"]["managedRules"]["managedRuleSets"][0]["ruleSetAction"], "Block");
@@ -1165,12 +1215,12 @@ mod tests {
         assert!(!at_start(&changed));
         assert_eq!(policy_summary(&changed), "Mode: Prevention, custom rules: 1");
         assert_eq!(policy_summary(&premium), "Mode: Detection, custom rules: 0, managed rule sets: 2");
-        assert!(POLICY.chars().all(|c| c.is_ascii_alphanumeric()) && POLICY.starts_with(char::is_alphabetic));
+        assert!(door().policy().chars().all(|c| c.is_ascii_alphanumeric()) && door().policy().starts_with(char::is_alphabetic));
     }
 
     #[test]
     fn front_door_keeps_its_address_and_reaches_the_second_juice_shop_over_https() {
-        assert_eq!(endpoint_body()["properties"]["autoGeneratedDomainNameLabelScope"], "TenantReuse");
+        assert_eq!(door().endpoint_body()["properties"]["autoGeneratedDomainNameLabelScope"], "TenantReuse");
         let origin = origin_body("e7lab-juice-waf.happy-sky.eastus2.azurecontainerapps.io");
         assert_eq!(origin["properties"]["originHostHeader"], origin["properties"]["hostName"]);
         assert_eq!(origin["properties"]["enforceCertificateNameCheck"], true);
@@ -1222,6 +1272,6 @@ mod tests {
         assert_eq!(monthly_usd(&options(true, "", "premium")), 342);
         assert_eq!(MONTHLY_USD, 47);
         assert_eq!(front_door_usd("premium"), PREMIUM_USD);
-        assert!(dns_hint("DNS records for juice-waf.contoso.com").contains("keep the CNAME for juice-waf.contoso.com"));
+        assert!(dns_hint("DNS records for juice-waf.contoso.com").contains("remove the CNAME, the _dnsauth TXT and the _msft-verify TXT records for juice-waf.contoso.com"));
     }
 }

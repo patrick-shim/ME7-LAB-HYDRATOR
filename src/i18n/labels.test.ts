@@ -32,7 +32,7 @@ describe("what the lab made, by name", () => {
     expect(txIn("ko", "Removing User lab-alex@contoso.onmicrosoft.com…")).toBe("사용자 lab-alex@contoso.onmicrosoft.com 제거 중…");
     expect(txIn("ja", "Removing Group LAB-E7-ab12-Analysts…")).toBe("グループ LAB-E7-ab12-Analysts を削除しています…");
     expect(txIn("ko", "Log Analytics workspace law-e7-ab12 (deleted with the resource group)")).toBe(
-      "Log Analytics workspace law-e7-ab12(리소스 그룹과 함께 삭제됨)",
+      "Log Analytics 작업 영역 law-e7-ab12(리소스 그룹과 함께 삭제됨)",
     );
     expect(txIn("ko", "Agent 'E7 Lab helpdesk ab12' in Teams and Microsoft 365 Copilot (your organization)")).toContain("(조직 전체)");
   });

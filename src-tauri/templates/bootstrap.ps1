@@ -6,37 +6,37 @@ param(
     # it (tagged) and it passes the same checks as any other tagged app.
     [string]$KnownAppId = ''
 )
-# E7 Lab Hydrator per-tenant bootstrap.
+# Microsoft ME7 Lab Hydrator per-tenant bootstrap.
 #
 # Creates (or reuses) a single-tenant public-client app registration named
-# "E7 Lab Hydrator" in YOUR tenant, and grants the delegated permissions it
+# "Microsoft ME7 Lab Hydrator" in YOUR tenant, and grants the delegated permissions it
 # needs to YOU only (consentType Principal), not to every user in the tenant.
-# The app signs the admin in and passes the token in E7LAB_GRAPH_TOKEN; the
+# The app signs the admin in and passes the token in ME7LAB_GRAPH_TOKEN; the
 # script then uses plain Graph web calls. Run by hand without it, the Microsoft
 # Graph PowerShell module's own sign-in is used, so no client ID has to exist
 # beforehand. Run with -RemoveAppId to delete the registration.
 #
-# Output: one JSON line on stdout, prefixed with "E7LAB-RESULT:".
+# Output: one JSON line on stdout, prefixed with "ME7LAB-RESULT:".
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 # Plain text errors: the app shows them as-is, so no colour escape codes.
 if ($PSStyle) { $PSStyle.OutputRendering = 'PlainText' }
 
-function Write-Step([string]$Text) { [Console]::Error.WriteLine("E7LAB-STEP: $Text") }
+function Write-Step([string]$Text) { [Console]::Error.WriteLine("ME7LAB-STEP: $Text") }
 
 # Any failure: one clean line the app can show, with the script line number.
 trap {
     $line = $_.InvocationInfo.ScriptLineNumber
-    [Console]::Error.WriteLine("E7LAB-ERROR: $($_.Exception.Message) (bootstrap.ps1 line $line)")
+    [Console]::Error.WriteLine("ME7LAB-ERROR: $($_.Exception.Message) (bootstrap.ps1 line $line)")
     exit 1
 }
 
-if ($env:E7LAB_GRAPH_TOKEN) {
+if ($env:ME7LAB_GRAPH_TOKEN) {
     # The app signed the admin in already (its own browser flow), so plain
     # Graph web calls do. No PowerShell module and nothing from the PowerShell
     # Gallery, which some organisations block.
-    $script:GraphToken = $env:E7LAB_GRAPH_TOKEN
-    Remove-Item Env:E7LAB_GRAPH_TOKEN
+    $script:GraphToken = $env:ME7LAB_GRAPH_TOKEN
+    Remove-Item Env:ME7LAB_GRAPH_TOKEN
     if ($PSVersionTable.PSVersion.Major -lt 6) {
         [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
     }
@@ -107,7 +107,9 @@ if ($env:E7LAB_GRAPH_TOKEN) {
     Connect-MgGraph -TenantId $TenantId -Scopes 'Application.ReadWrite.All', 'DelegatedPermissionGrant.ReadWrite.All' -NoWelcome
     $context = Get-MgContext
 }
-$tag = 'e7-lab-hydrator'
+$tag = 'me7-lab-hydrator'
+# The tag before 1.0.62: such a registration is reused and gets today's name and tag.
+$earlierTag = 'e7-lab-hydrator'
 
 function Get-Sp([string]$AppId) {
     (Invoke-MgGraphRequest -Method GET -Uri "v1.0/servicePrincipals?`$filter=appId eq '$AppId'&`$select=id,appId,oauth2PermissionScopes").value | Select-Object -First 1
@@ -129,7 +131,7 @@ function Add-Sp([string]$AppId) {
 if ($RemoveAppId) {
     $app = (Invoke-MgGraphRequest -Method GET -Uri "v1.0/applications?`$filter=appId eq '$RemoveAppId'&`$select=id,appId,displayName,tags").value | Select-Object -First 1
     $kept = ''
-    if ($app -and ($app.tags -contains $tag)) {
+    if ($app -and ($app.tags -contains $tag -or $app.tags -contains $earlierTag)) {
         # The tag is public: delete only a registration you alone own.
         $meId = if ($script:Claims -and $script:Claims.oid) { [string]$script:Claims.oid } else { [string](Invoke-MgGraphRequest -Method GET -Uri 'v1.0/me?$select=id').id }
         $owners = @((Invoke-MgGraphRequest -Method GET -Uri "v1.0/applications/$($app.id)/owners?`$select=id").value | ForEach-Object { [string]$_.id })
@@ -157,7 +159,7 @@ if ($RemoveAppId) {
         }
     }
     Disconnect-MgGraph | Out-Null
-    Write-Output ('E7LAB-RESULT:' + (@{ removed = $true; tenantId = $context.TenantId; kept = $kept } | ConvertTo-Json -Compress))
+    Write-Output ('ME7LAB-RESULT:' + (@{ removed = $true; tenantId = $context.TenantId; kept = $kept } | ConvertTo-Json -Compress))
     exit 0
 }
 
@@ -237,7 +239,7 @@ $armScope = @($armSp.oauth2PermissionScopes) | Where-Object { $_.value -eq 'user
 if (-not $armScope) { throw 'Could not find the Azure Service Management user_impersonation permission in this tenant.' }
 
 $body = @{
-    displayName            = 'E7 Lab Hydrator'
+    displayName            = 'Microsoft ME7 Lab Hydrator'
     signInAudience         = 'AzureADMyOrg'
     isFallbackPublicClient = $true
     tags                   = @($tag)
@@ -270,7 +272,7 @@ if ($perceptionScope) {
 # and its only redirect is the public-client http://localhost. Anything else
 # is left alone and a new app is created.
 function Test-LabAppSafe($App, [string[]]$OwnerIds, [int]$FederatedCount, [string]$MeId) {
-    if (-not (@($App.tags) -contains 'e7-lab-hydrator')) { return 'tenant setup did not create it (it has no e7-lab-hydrator tag)' }
+    if (-not (@($App.tags | Where-Object { $_ -in 'me7-lab-hydrator', 'e7-lab-hydrator' }).Count)) { return 'tenant setup did not create it (it has no me7-lab-hydrator tag)' }
     if (@($OwnerIds).Count -gt 0 -and -not ($OwnerIds -contains $MeId)) { return 'you are not an owner' }
     if (@($OwnerIds | Where-Object { $_ -ne $MeId }).Count -gt 0) { return 'other accounts also own it' }
     if (@($App.passwordCredentials).Count -gt 0 -or @($App.keyCredentials).Count -gt 0) { return 'it has secrets or certificates' }
@@ -304,7 +306,7 @@ if ($KnownAppId) {
     $knownApp = (Invoke-MgGraphRequest -Method GET -Uri "v1.0/applications?`$filter=appId eq '$KnownAppId'&`$select=$select").value | Select-Object -First 1
     if ($knownApp) {
         $why = Get-ReuseRefusal $knownApp
-        if ($why -and (@($knownApp.tags) -contains $tag) -and $why -ne 'you are not an owner') {
+        if ($why -and (@($knownApp.tags) -contains $tag -or @($knownApp.tags) -contains $earlierTag) -and $why -ne 'you are not an owner') {
             # The lab's own registration, changed since: a second one would
             # leave this one (and your consent to it) behind.
             throw "The lab's app registration $($knownApp.appId) ($($knownApp.displayName)) was changed after tenant setup made it: $why. Undo that change under App registrations in the Entra admin center, or delete the registration there, then choose Set up this tenant again."
@@ -317,7 +319,7 @@ if ($KnownAppId) {
     }
 }
 if (-not $existing) {
-    foreach ($candidate in @((Invoke-MgGraphRequest -Method GET -Uri "v1.0/applications?`$filter=tags/any(t:t eq '$tag')&`$select=$select").value)) {
+    foreach ($candidate in @((Invoke-MgGraphRequest -Method GET -Uri "v1.0/applications?`$filter=tags/any(t:t eq '$tag') or tags/any(t:t eq '$earlierTag')&`$select=$select").value)) {
         if ($knownApp -and $candidate.id -eq $knownApp.id) { continue }
         $why = Get-ReuseRefusal $candidate
         # Another admin's lab may sign in with one nobody owns: that stays theirs.
@@ -400,4 +402,4 @@ try {
 $tenantId = if ($org) { [string]$org.id } else { [string]$context.TenantId }
 $tenantName = if ($org) { [string]$org.displayName } else { '' }
 Disconnect-MgGraph | Out-Null
-Write-Output ('E7LAB-RESULT:' + (@{ appId = $appId; tenantId = $tenantId; tenantName = $tenantName } | ConvertTo-Json -Compress))
+Write-Output ('ME7LAB-RESULT:' + (@{ appId = $appId; tenantId = $tenantId; tenantName = $tenantName } | ConvertTo-Json -Compress))

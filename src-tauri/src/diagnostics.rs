@@ -85,7 +85,7 @@ pub fn save(journal: &crate::engine::journal::Journal, profiles: &crate::profile
         return Err("That is not a lab ID.".into());
     }
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
-    let name = if lab_id.is_empty() { format!("E7-Lab-diagnostics-computer-{stamp}") } else { format!("E7-Lab-diagnostics-{lab_id}-{stamp}") };
+    let name = if lab_id.is_empty() { format!("ME7-Lab-diagnostics-computer-{stamp}") } else { format!("ME7-Lab-diagnostics-{lab_id}-{stamp}") };
     let work = std::env::temp_dir().join(&name);
     std::fs::create_dir_all(&work).map_err(|e| format!("Could not prepare the diagnostics folder: {e}"))?;
     let redacted = |value: &Value| crate::activitylog::redact(&serde_json::to_string_pretty(value).unwrap_or_default());
@@ -150,10 +150,10 @@ mod tests {
     #[test]
     fn a_folder_with_hangul_in_its_name_is_zipped() {
         let base = std::env::temp_dir().join(format!("진단-診断-{}", uuid::Uuid::new_v4().simple()));
-        let work = base.join("E7-Lab-diagnostics-test");
+        let work = base.join("ME7-Lab-diagnostics-test");
         std::fs::create_dir_all(&work).unwrap();
         std::fs::write(work.join("computer.json"), "{}").unwrap();
-        match zip_folder(&work, "E7-Lab-diagnostics-test.zip") {
+        match zip_folder(&work, "ME7-Lab-diagnostics-test.zip") {
             Ok(zip) => assert!(std::fs::metadata(&zip).unwrap().len() > 0),
             // No tar on this machine: nothing to check.
             Err(e) if e.contains("did not start") => {}

@@ -969,40 +969,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
-name = "e7-lab-hydrator"
-version = "1.0.61"
-dependencies = [
- "arboard",
- "async-trait",
- "base64 0.22.1",
- "chrono",
- "dirs 5.0.1",
- "ed25519-dalek",
- "futures-util",
- "keyring",
- "minisign-verify",
- "oauth2",
- "quick-xml",
- "reqwest 0.12.28",
- "rusqlite",
- "semver",
- "serde",
- "serde_json",
- "serde_path_to_error",
- "subtle",
- "tauri",
- "tauri-build",
- "tauri-plugin-notification",
- "tauri-plugin-single-instance",
- "tauri-plugin-updater",
- "tokio",
- "tokio-util",
- "url",
- "uuid",
- "webbrowser",
-]
-
-[[package]]
 name = "ed25519"
 version = "3.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2363,6 +2329,40 @@ dependencies = [
  "log",
  "tendril",
  "web_atoms",
+]
+
+[[package]]
+name = "me7-lab-hydrator"
+version = "1.0.62"
+dependencies = [
+ "arboard",
+ "async-trait",
+ "base64 0.22.1",
+ "chrono",
+ "dirs 5.0.1",
+ "ed25519-dalek",
+ "futures-util",
+ "keyring",
+ "minisign-verify",
+ "oauth2",
+ "quick-xml",
+ "reqwest 0.12.28",
+ "rusqlite",
+ "semver",
+ "serde",
+ "serde_json",
+ "serde_path_to_error",
+ "subtle",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-notification",
+ "tauri-plugin-single-instance",
+ "tauri-plugin-updater",
+ "tokio",
+ "tokio-util",
+ "url",
+ "uuid",
+ "webbrowser",
 ]
 
 [[package]]

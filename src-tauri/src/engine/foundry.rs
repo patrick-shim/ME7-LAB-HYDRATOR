@@ -31,7 +31,7 @@ fn state(value: &Value) -> String {
 /// (`<name>.services.ai.azure.com`), unique in all of Azure, so a dated
 /// lab's name ends with the start of its tenant's id (`global_tail`).
 pub fn account_name(lab_id: &str, tenant_id: &str) -> String {
-    format!("aif-e7lab-{lab_id}{}", super::global_tail(lab_id, tenant_id))
+    super::naming::named(lab_id, format!("aif-me7lab-{lab_id}{}", super::global_tail(lab_id, tenant_id)))
 }
 
 pub fn project_name(lab_id: &str) -> String {
@@ -49,8 +49,8 @@ pub fn lab_account_url(lab: &super::LabContext) -> String {
 
 pub fn deleted_account_url(ctx: &StepCtx<'_>) -> String {
     format!(
-        "{ARM}/subscriptions/{}/providers/Microsoft.CognitiveServices/locations/{}/resourceGroups/rg-e7lab-{}/deletedAccounts/{}?{API}",
-        ctx.lab.subscription_id, ctx.lab.options.region, ctx.lab.lab_id, account_name(&ctx.lab.lab_id, &ctx.lab.tenant_id)
+        "{ARM}/subscriptions/{}/providers/Microsoft.CognitiveServices/locations/{}/resourceGroups/{}/deletedAccounts/{}?{API}",
+        ctx.lab.subscription_id, ctx.lab.options.region, ctx.lab.resource_group(), account_name(&ctx.lab.lab_id, &ctx.lab.tenant_id)
     )
 }
 
@@ -69,7 +69,7 @@ pub fn account_body(lab_id: &str, tenant_id: &str, region: &str) -> Value {
         "kind": "AIServices",
         "sku": { "name": "S0" },
         "identity": { "type": "SystemAssigned" },
-        "tags": { "e7lab": lab_id },
+        "tags": { (super::naming::tag(lab_id)): lab_id },
         "properties": {
             "customSubDomainName": account_name(lab_id, tenant_id),
             "allowProjectManagement": true,
@@ -226,10 +226,10 @@ impl Step for FoundryProject {
         let body = json!({
             "location": ctx.lab.options.region,
             "identity": { "type": "SystemAssigned" },
-            "tags": { "e7lab": ctx.lab.lab_id },
+            "tags": { (super::naming::tag(&ctx.lab.lab_id)): ctx.lab.lab_id },
             "properties": {
-                "displayName": format!("E7 Lab {}", ctx.lab.lab_id),
-                "description": "Hands-on lab project. Managed by E7 Lab Hydrator."
+                "displayName": super::naming::named(&ctx.lab.lab_id, format!("ME7 Lab {}", ctx.lab.lab_id)),
+                "description": super::naming::named(&ctx.lab.lab_id, "Hands-on lab project. Managed by Microsoft ME7 Lab Hydrator.")
             }
         });
         create_and_wait(ctx, &url, body, format!("Foundry project {}", project_name(&ctx.lab.lab_id)), None, "The Foundry project").await?;
@@ -383,7 +383,7 @@ impl Step for FoundryAccess {
 
 /// The lab agent's usual name.
 pub fn agent_name(lab_id: &str) -> String {
-    format!("e7lab-{lab_id}-helpdesk")
+    super::naming::named(lab_id, format!("me7lab-{lab_id}-helpdesk"))
 }
 
 /// Where the lab keeps its agent's name once it moved off the usual one.
@@ -447,7 +447,7 @@ fn project_made(project: &Value) -> Option<chrono::DateTime<chrono::Utc>> {
 pub fn agent_body(lab_id: &str, name: &str) -> Value {
     json!({
         "name": name,
-        "description": format!("E7 Lab {lab_id} sample IT helpdesk agent. Managed by E7 Lab Hydrator."),
+        "description": super::naming::named(lab_id, format!("ME7 Lab {lab_id} sample IT helpdesk agent. Managed by Microsoft ME7 Lab Hydrator.")),
         "definition": {
             "kind": "prompt",
             "model": MODEL,
@@ -791,9 +791,11 @@ pub const ALL_AGENTS_URL: &str = "https://admin.cloud.microsoft/?#/agents/all";
 const REPO_URL: &str = "https://github.com/patrick-shim/ME7-LAB-HYDRATOR";
 /// What was published: scope|agent identity|title id|app version.
 pub const PUBLISHED_KEY: &str = "agentPublished";
-/// Set once the published app carries the E7 icons (see [`publish_body`]):
+/// Set once the published app carries the lab's icons (see [`publish_body`]):
 /// an agent published before without them is published again once.
 pub const ICON_KEY: &str = "agentPublishedIcon";
+/// Only recorded, never shown. It stays as it is when the icon is drawn anew,
+/// so an agent that has the lab's icon is not published again for it.
 pub const ICON_MARK: &str = "e7";
 /// The Teams app's icons: 192x192 in color, full square (Teams rounds it),
 /// and a 32x32 white outline on transparent. Sources in icons/agent/*.svg.
@@ -802,7 +804,7 @@ const OUTLINE_ICON: &[u8] = include_bytes!("../../icons/agent/outline.png");
 
 /// The agent's name in Teams and Microsoft 365 Copilot (Teams allows 30 characters).
 pub fn published_name(lab_id: &str) -> String {
-    format!("E7 Lab helpdesk {lab_id}")
+    super::naming::named(lab_id, format!("ME7 Lab helpdesk {lab_id}"))
 }
 
 /// Shared: only you, under Your agents, with no approval. Tenant: everyone in
@@ -828,9 +830,9 @@ pub fn publish_body(lab_id: &str, scope: &str, version: &str) -> Value {
         "publishScope": scope,
         "publishAsAutopilot": false,
         "appVersion": version,
-        "shortDescription": format!("Sample IT helpdesk agent of E7 lab {lab_id}."),
-        "fullDescription": format!("The sample IT helpdesk agent of E7 lab {lab_id}, a Microsoft Foundry prompt agent on {MODEL}. It answers questions about signing in, devices and Microsoft 365, and the weather when the lab has its weather MCP server. Made by E7 Lab Hydrator; Dehydrate deletes it."),
-        "developerName": "E7 Lab Hydrator",
+        "shortDescription": super::naming::named(lab_id, format!("Sample IT helpdesk agent of ME7 lab {lab_id}.")),
+        "fullDescription": super::naming::named(lab_id, format!("The sample IT helpdesk agent of ME7 lab {lab_id}, a Microsoft Foundry prompt agent on {MODEL}. It answers questions about signing in, devices and Microsoft 365, and the weather when the lab has its weather MCP server. Made by Microsoft ME7 Lab Hydrator; Dehydrate deletes it.")),
+        "developerName": super::naming::named(lab_id, "Microsoft ME7 Lab Hydrator"),
         "developerWebsiteUrl": REPO_URL,
         "privacyUrl": format!("{REPO_URL}#safety-and-privacy"),
         "termsOfUseUrl": format!("{REPO_URL}/blob/main/LICENSE"),
@@ -896,9 +898,9 @@ impl Step for AgentPublish {
             let name = ctx.agent_name()?;
             return Ok(Inspection::Needed {
                 changes: vec![if scope == "Tenant" {
-                    format!("Publish agent {name} again as '{}' with the E7 icon instead of Microsoft's default one: a new app version, which waits for your approval again", published_name(lab))
+                    format!("Publish agent {name} again as '{}' with the lab's icon instead of Microsoft's default one: a new app version, which waits for your approval again", published_name(lab))
                 } else {
-                    format!("Publish agent {name} again as '{}' with the E7 icon instead of Microsoft's default one", published_name(lab))
+                    format!("Publish agent {name} again as '{}' with the lab's icon instead of Microsoft's default one", published_name(lab))
                 }],
             });
         }
@@ -991,7 +993,7 @@ impl Step for AgentPublish {
         } else {
             format!("Published '{}' for you (app version {version}). Find it in Microsoft 365 Copilot under Agents > Your agents, or in Teams under Apps; a new agent can take up to an hour to show there.", published_name(&lab))
         };
-        let done = if icons { done } else { with_note(done, "Microsoft refused the E7 icon, so the app shows Microsoft's default icon.".into()) };
+        let done = if icons { done } else { with_note(done, "Microsoft refused the lab's icon, so the app shows Microsoft's default icon.".into()) };
         // A new agent leaves a new set behind: try it.
         ctx.journal.delete_output(&lab, super::published::TIDY_KEY)?;
         let left = super::published::leftovers(ctx.api, &lab, &ctx.lab.tenant_id, &identity, &version).await;

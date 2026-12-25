@@ -2,12 +2,12 @@
 //! what Microsoft keeps of it once the agent is made again or deleted.
 //!
 //! Naming rule: everything the lab makes for its agent carries the lab id.
-//! - Foundry agent: `e7lab-<lab>-helpdesk` (with a time added when Foundry
+//! - Foundry agent: `me7lab-<lab>-helpdesk` (with a time added when Foundry
 //!   keeps an old one, see foundry.rs).
-//! - Teams and Microsoft 365 Copilot app: `E7 Lab helpdesk <lab>`.
+//! - Teams and Microsoft 365 Copilot app: `ME7 Lab helpdesk <lab>`.
 //! - Entra agent blueprint: Foundry names it, and the name cannot be changed:
 //!   `<resource>-<project>-<agent>-<first 5 characters of the agent's id>-AgentIdentityBlueprint`,
-//!   such as `aif-e7lab-<lab>-lab-<lab>-e7lab-<lab>-helpdesk-f6f74-AgentIdentityBlueprint`.
+//!   such as `aif-me7lab-<lab>-lab-<lab>-me7lab-<lab>-helpdesk-f6f74-AgentIdentityBlueprint`.
 //!   The agent's Entra agent identity sits under it. The project has one of
 //!   its own: `<resource>-<project>-AgentIdentityBlueprint`.
 //!

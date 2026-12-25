@@ -868,7 +868,7 @@ async fn signals_ask_for_sample_alerts_of_the_plans_that_are_on_and_are_sent_onc
     assert_eq!(mail.pointer("/message/toRecipients/0/emailAddress/address"), Some(&json!("admin@contoso.onmicrosoft.com")));
     assert_eq!(mail.pointer("/message/toRecipients").and_then(|v| v.as_array()).map(Vec::len), Some(1));
     let body = mail.pointer("/message/body/content").and_then(|v| v.as_str()).unwrap();
-    assert!(body.contains("https://www.example.com/") && body.contains("E7 lab test message") && body.contains("harmless"), "{body}");
+    assert!(body.contains("https://www.example.com/") && body.contains("ME7 Lab test message") && body.contains("harmless"), "{body}");
     assert!(!body.contains("<script"), "{body}");
     let body = api.calls_matching(Method::Post, "simulate")[0].clone().unwrap();
     assert_eq!(body, json!({"properties": {"kind": "Bundles", "bundles": ["KeyVaults", "StorageAccounts"]}}));

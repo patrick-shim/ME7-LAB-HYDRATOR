@@ -13,7 +13,7 @@ fn s(value: &Value, key: &str) -> String {
 }
 
 pub fn protection_policy_name(lab_id: &str) -> String {
-    format!("E7 Lab {lab_id} AI agent protection")
+    super::naming::named(lab_id, format!("ME7 Lab {lab_id} AI agent protection"))
 }
 
 fn choice(id: &str, value: u8) -> Value {
@@ -32,7 +32,7 @@ fn choice(id: &str, value: u8) -> Value {
 pub fn protection_policy_body(lab_id: &str) -> Value {
     json!({
         "name": protection_policy_name(lab_id),
-        "description": "Defender runtime protection for AI agents on lab devices, in audit mode. Managed by E7 Lab Hydrator.",
+        "description": super::naming::named(lab_id, "Defender runtime protection for AI agents on lab devices, in audit mode. Managed by Microsoft ME7 Lab Hydrator."),
         "platforms": "windows10",
         "technologies": "mdm,microsoftSense",
         "roleScopeTagIds": ["0"],
@@ -194,7 +194,7 @@ try {
     $ProgressPreference = 'SilentlyContinue'
     $arch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
     $url = if ($arch -eq 'ARM64') { 'https://go.microsoft.com/fwlink/?LinkID=851034&clcid=0x409&arch=arm64' } else { '__PACKAGE_URL__' }
-    $file = Join-Path $env:TEMP "e7lab-updateplatform-$PID.exe"
+    $file = Join-Path $env:TEMP "me7lab-updateplatform-$PID.exe"
     try {
       [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
       Invoke-WebRequest -Uri $url -OutFile $file -UseBasicParsing
@@ -484,7 +484,7 @@ impl LocalAgents {
 
     async fn query(ctx: &StepCtx<'_>) -> Result<Result<Vec<String>, String>, String> {
         // Every VM of this lab, by the start of its name, as the step's
-        // advanced hunting queries show it: a rebuilt VM is e7lab-<id>-2, and
+        // advanced hunting queries show it: a rebuilt VM is me7lab-<id>-2, and
         // Defender may report the computer name with its domain. Records from
         // before the current VM was built (a replaced VM) don't count.
         let vms = super::hunting::LabVms::of(ctx.journal, &ctx.lab.lab_id)?;

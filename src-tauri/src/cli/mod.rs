@@ -1,7 +1,7 @@
-//! Headless mode for end-to-end testing: `e7-lab-hydrator cli <command> ...`.
+//! Headless mode for end-to-end testing: `me7-lab-hydrator cli <command> ...`.
 //!
 //! `sign-in --remember`, and the window's sign-in, keep the refresh token in the system keychain (Windows Credential Manager, macOS Keychain)
-//! (target "E7LabHydrator", user "refresh:<lab>") so later commands run without
+//! (target "ME7LabHydrator", user "refresh:<lab>") so later commands run without
 //! a browser. `forget-sign-in` deletes it. Tokens are never printed.
 
 // Output nobody reads any more (a pipe to `head` or `Select-Object -First`
@@ -56,14 +56,14 @@ use args::{check_usage, parse_args};
 use help::usage;
 use run::run;
 
-/// Entry point for `e7-lab-hydrator cli ...`. Returns the process exit code.
+/// Entry point for `me7-lab-hydrator cli ...`. Returns the process exit code.
 pub fn main(args: Vec<String>) -> i32 {
     if args.first().is_some_and(|a| matches!(a.as_str(), "help" | "--help" | "-h" | "/?")) {
         usage(true);
         return 0;
     }
     if args.first().is_some_and(|a| matches!(a.as_str(), "version" | "--version" | "-V")) {
-        println!("E7 Lab Hydrator {}", env!("CARGO_PKG_VERSION"));
+        println!("Microsoft ME7 Lab Hydrator {}", env!("CARGO_PKG_VERSION"));
         return 0;
     }
     let parsed = match parse_args(&args).and_then(|parsed| check_usage(&parsed).map(|()| parsed)) {

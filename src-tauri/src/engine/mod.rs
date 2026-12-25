@@ -40,6 +40,7 @@ pub mod juice_waf;
 pub mod licenses;
 pub mod preflight;
 pub mod mcp;
+pub mod naming;
 pub mod perception;
 pub mod perception_cost;
 pub mod perception_evidence;
@@ -100,8 +101,9 @@ use std::time::Duration;
 #[serde(rename_all = "camelCase")]
 pub struct LabContext {
     /// The lab's id, used in names: the date and local time the lab was
-    /// made (`20261221-1930`), or six random characters for labs made
-    /// before 1.0.40. See `dated`, `short_id` and `global_tail`.
+    /// made (`261226-0930`), in an earlier form for labs made before 1.0.62
+    /// (`20261221-1930`) and before 1.0.40 (six random characters). See
+    /// `dated`, `short_id` and `global_tail`.
     pub lab_id: String,
     pub tenant_id: String,
     pub default_domain: String,
@@ -133,7 +135,7 @@ impl From<&str> for OtherLab {
 
 impl LabContext {
     pub fn resource_group(&self) -> String {
-        format!("rg-e7lab-{}", self.lab_id)
+        naming::named(&self.lab_id, format!("rg-me7lab-{}", self.lab_id))
     }
 
     pub fn rg_url(&self) -> String {
@@ -146,7 +148,12 @@ impl LabContext {
     }
 
     pub fn group_name(&self) -> String {
-        format!("LAB-E7-{}", self.lab_id)
+        naming::named(&self.lab_id, format!("LAB-ME7-{}", self.lab_id))
+    }
+
+    /// The Log Analytics workspace.
+    pub fn workspace_name(&self) -> String {
+        naming::named(&self.lab_id, format!("law-me7lab-{}", self.lab_id))
     }
 
     pub fn vm_name(&self) -> String {
@@ -502,17 +509,29 @@ pub const NEEDS_PORTAL: &str = "NEEDS_PORTAL:";
 /// its end, a few times, before it counts as failed.
 pub const SETTLING: &str = "SETTLING:";
 
-/// A lab id made from the date and the local time the lab was made, on the
-/// computer that made it: `YYYYMMDD-HHMM`, such as `20261221-1930` (1.0.40
-/// on). Labs made before keep their six random characters and the names
-/// they were built with.
-pub fn dated(lab_id: &str) -> bool {
+/// `days` digits, a hyphen and the time as four digits.
+fn date_and_time(lab_id: &str, days: usize) -> bool {
     let b = lab_id.as_bytes();
-    b.len() == 13 && b.iter().enumerate().all(|(i, c)| if i == 8 { *c == b'-' } else { c.is_ascii_digit() })
+    b.len() == days + 5 && b.iter().enumerate().all(|(i, c)| if i == days { *c == b'-' } else { c.is_ascii_digit() })
+}
+
+/// A lab id of today, made from the date and the local time the lab was
+/// made, on the computer that made it: `YYMMDD-HHMM`, such as `261226-0930`
+/// (1.0.62 on). Its names say ME7; labs with an id of an earlier form keep
+/// the E7 names they were built with (see [`naming`]).
+pub fn is_me7(lab_id: &str) -> bool {
+    date_and_time(lab_id, 6)
+}
+
+/// A lab id made from the date and time: today's `YYMMDD-HHMM`, or
+/// `YYYYMMDD-HHMM` (1.0.40 to 1.0.61). Labs made before 1.0.40 keep their
+/// six random characters.
+pub fn dated(lab_id: &str) -> bool {
+    is_me7(lab_id) || date_and_time(lab_id, 8)
 }
 
 /// Whether `id` has the form of a lab id: the letters and digits of an
-/// earlier lab, or a dated `YYYYMMDD-HHMM`. For ids read from the tenant
+/// earlier lab, or a dated one. For ids read from the tenant
 /// (a tag, a persona's marker), before they go into a name or an address.
 pub fn is_lab_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 32 && !id.starts_with('-') && !id.ends_with('-') && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
@@ -523,7 +542,8 @@ pub fn is_lab_id(id: &str) -> bool {
 /// for an earlier one.
 pub fn short_id(lab_id: &str) -> String {
     if dated(lab_id) {
-        lab_id[4..].to_owned()
+        // The year goes: two digits today, four before.
+        lab_id[lab_id.len() - 9..].to_owned()
     } else {
         lab_id.to_owned()
     }
@@ -548,13 +568,22 @@ pub fn global_tail(lab_id: &str, tenant_id: &str) -> String {
 
 /// The lab VM's first name (and Windows host name). Windows computer names
 /// are limited to 15 characters, and a rebuild may add -2 to -9 (see
-/// `SessionHost::choose_vm_name`), so the name is at most 12: `e7-MMDD-HHMM`
-/// for a dated id, `e7lab-` and the id for an earlier one.
+/// [`vm_name_base`]), so the name is at most 13: `me7-MMDD-HHMM`. Labs made
+/// before have `e7-MMDD-HHMM`, or `e7lab-` and their six characters.
 pub fn default_vm_name(lab_id: &str) -> String {
-    if dated(lab_id) {
-        return format!("e7-{}", short_id(lab_id));
+    if is_me7(lab_id) {
+        format!("me7-{}", short_id(lab_id))
+    } else if dated(lab_id) {
+        format!("e7-{}", short_id(lab_id))
+    } else {
+        format!("e7lab-{lab_id}").chars().take(15).collect()
     }
-    format!("e7lab-{lab_id}").chars().take(15).collect()
+}
+
+/// What every name of the lab's VM starts with: a rebuild that finds the
+/// first name taken tries this with `-2` to `-9` at its end.
+pub fn vm_name_base(lab_id: &str) -> String {
+    default_vm_name(lab_id).chars().take(if is_me7(lab_id) { 13 } else { 12 }).collect()
 }
 
 /// How long one step may take to read before the plan shows it as not read.

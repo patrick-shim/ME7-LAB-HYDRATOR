@@ -98,7 +98,7 @@ pub(super) fn tenant_choice(args: &Args, items: &[crate::engine::TenantWideItem]
 /// while it works.
 pub(super) async fn through_app(endpoint: &crate::control::Endpoint, args: &Args, command: &str) -> Result<(), String> {
     // First, because what follows waits for the window.
-    println!("APP E7 Lab Hydrator window (version {}, process {}): {command}", endpoint.version, endpoint.pid);
+    println!("APP Microsoft ME7 Lab Hydrator window (version {}, process {}): {command}", endpoint.version, endpoint.pid);
     let mut follow = Follow::new(args);
     let mut undo = Value::Null;
     if command == "dehydrate" {
@@ -335,4 +335,4 @@ fn print_lines(lines: impl IntoIterator<Item = String>) {
 }
 
 /// Starts the answer when the open window has no sign-in for the lab.
-pub(super) const WINDOW_NOT_SIGNED_IN: &str = "The E7 Lab Hydrator window is open but not signed in to lab";
+pub(super) const WINDOW_NOT_SIGNED_IN: &str = "The Microsoft ME7 Lab Hydrator window is open but not signed in to lab";

@@ -25,7 +25,7 @@ pub(crate) fn valid_org(org: &str) -> bool {
 
 /// The script's result line.
 pub(crate) fn parse(stdout: &str) -> Option<Value> {
-    stdout.lines().rev().find_map(|line| line.trim().strip_prefix("E7LAB-RESULT:")).and_then(|json| serde_json::from_str(json).ok())
+    stdout.lines().rev().find_map(|line| line.trim().strip_prefix("ME7LAB-RESULT:")).and_then(|json| serde_json::from_str(json).ok())
 }
 
 pub async fn read(tokens: &dyn TokenSource, org: &str) -> Result<ApiResponse, ApiError> {
@@ -34,7 +34,7 @@ pub async fn read(tokens: &dyn TokenSource, org: &str) -> Result<ApiResponse, Ap
     }
     let exchange = tokens.token(Audience::Exchange).await?;
     let compliance = tokens.token(Audience::Compliance).await?;
-    let dir = std::env::temp_dir().join(format!("e7lab-purview-{}", uuid::Uuid::new_v4()));
+    let dir = std::env::temp_dir().join(format!("me7lab-purview-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).map_err(|_| ApiError::Failed("Could not prepare the Purview check.".into()))?;
     let script = dir.join("purview-read.ps1");
     std::fs::write(&script, SCRIPT).map_err(|_| ApiError::Failed("Could not prepare the Purview check.".into()))?;
@@ -47,8 +47,8 @@ pub async fn read(tokens: &dyn TokenSource, org: &str) -> Result<ApiResponse, Ap
             .arg("-Organization")
             .arg(org)
             .env("NO_COLOR", "1")
-            .env("E7LAB_EXCHANGE_TOKEN", &exchange)
-            .env("E7LAB_COMPLIANCE_TOKEN", &compliance)
+            .env("ME7LAB_EXCHANGE_TOKEN", &exchange)
+            .env("ME7LAB_COMPLIANCE_TOKEN", &compliance)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -96,7 +96,7 @@ mod tests {
 
     #[test]
     fn reads_the_result_line_and_never_runs_a_set_cmdlet() {
-        let body = parse("noise\nE7LAB-RESULT:{\"audit\":true,\"policies\":[]}\n").unwrap();
+        let body = parse("noise\nME7LAB-RESULT:{\"audit\":true,\"policies\":[]}\n").unwrap();
         assert_eq!(body["audit"], true);
         for line in SCRIPT.lines().filter(|l| !l.trim_start().starts_with('#')) {
             for verb in ["Set-", "New-", "Remove-", "Enable-", "Disable-"] {
@@ -132,7 +132,7 @@ mod tests {
             // computer can have more than one PowerShell 7).
             let state = dir.join(format!("state-{}-{mode}", shell.replace(['/', '\\', ':', '.', ' '], "_")));
             let out = std::process::Command::new(shell)
-                .env("E7LAB_STATE_DIR", &state)
+                .env("ME7LAB_STATE_DIR", &state)
                 .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
                 .arg(&mock)
                 .arg("-Script")

@@ -25,9 +25,9 @@ pub(super) fn stop(id: String) -> Result<(), String> {
 
 /// `cli plan`.
 pub(super) async fn plan(state: &AppState, id: String) -> Result<(), String> {
-    let ctx = crate::lab_context(state, &id).await?;
+    let (ctx, record) = crate::nextlab::planned(state, crate::lab_context(state, &id).await?).await?;
     let api = crate::engine_api(state, &id, true);
-    let plan = engine::plan(&ctx, &api, &state.journal, &engine::steps::catalog()).await?;
+    let plan = engine::plan(&ctx, &api, record.as_ref().unwrap_or(&state.journal), &engine::steps::catalog()).await?;
     print(&serde_json::to_value(&plan).unwrap_or_default());
     for line in engine::change_summary(&plan) {
         println!("{line}");
@@ -119,7 +119,7 @@ pub(super) async fn check_edr_api(state: &AppState, id: String) -> Result<(), St
     // Creates an unassigned EDR policy by API, reads it back, deletes it.
     let api = crate::engine_api(state, &id, true);
     let base = format!("{}/beta/deviceManagement/configurationPolicies", crate::api::GRAPH);
-    let body = engine::steps::edr_policy_body(&format!("E7 Lab {id} EDR onboarding (api check)"));
+    let body = engine::steps::edr_policy_body(&format!("{} (api check)", engine::steps::edr_policy_name(&id)));
     let created = crate::api::Api::call(&api, crate::api::Method::Post, &base, Some(body)).await.map_err(|e| e.to_string())?;
     let pid = created.get("id").and_then(Value::as_str).unwrap_or_default().to_owned();
     let settings = crate::api::Api::get(&api, &format!("{base}/{pid}/settings")).await.map_err(|e| e.to_string())?;

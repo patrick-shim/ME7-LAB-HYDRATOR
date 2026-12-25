@@ -32,7 +32,7 @@ impl<'a> Perception<'a> {
         let hello = json!({
             "protocolVersion": MCP_VERSION,
             "capabilities": {},
-            "clientInfo": { "name": "e7-lab-hydrator", "version": env!("CARGO_PKG_VERSION") },
+            "clientInfo": { "name": "me7-lab-hydrator", "version": env!("CARGO_PKG_VERSION") },
         });
         perception.request("initialize", hello).await?;
         api.call(Method::Post, PERCEPTION_MCP, Some(json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }))).await?;

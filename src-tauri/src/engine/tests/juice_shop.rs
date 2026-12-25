@@ -143,7 +143,7 @@ async fn dehydrate_removes_juice_shop_but_keeps_its_home_and_dns_records() {
     let api = FakeApi::lenient();
     let journal = Journal::in_memory().unwrap();
     let base = "https://management.azure.com/subscriptions/22222222-2222-2222-2222-222222222222/";
-    journal.record("abc123", HOME_STEP, &Change::Created { label: super::juice::home_label(), delete_url: format!("{base}{HOME_ENV_URL}?api-version=2024-03-01"), purge_url: None }).unwrap();
+    journal.record("abc123", HOME_STEP, &Change::Created { label: super::juice::Home::open_to("abc123", "")[0].label(), delete_url: format!("{base}{HOME_ENV_URL}?api-version=2024-03-01"), purge_url: None }).unwrap();
     journal.record("abc123", "juice-shop", &Change::Created { label: "OWASP Juice Shop e7lab-juice-shop".into(), delete_url: format!("{base}{HOME_APP_URL}?api-version=2024-03-01"), purge_url: None }).unwrap();
     journal.record("abc123", "juice-dns", &Change::Manual { label: "DNS records for juice.contoso.com".into(), undo_hint: "x".into(), portal_url: "https://learn.microsoft.com".into() }).unwrap();
     let report = dehydrate(&juice_lab(), &api, &journal, &[HOME_STEP.to_owned()], |_| {}).await.unwrap();
@@ -156,7 +156,7 @@ async fn dehydrate_removes_juice_shop_but_keeps_its_home_and_dns_records() {
     // Remove chosen: the home goes too, and the DNS records are to remove.
     let api = FakeApi::lenient();
     let journal2 = Journal::in_memory().unwrap();
-    journal2.record("abc123", HOME_STEP, &Change::Created { label: super::juice::home_label(), delete_url: format!("{base}{HOME_ENV_URL}?api-version=2024-03-01"), purge_url: None }).unwrap();
+    journal2.record("abc123", HOME_STEP, &Change::Created { label: super::juice::Home::open_to("abc123", "")[0].label(), delete_url: format!("{base}{HOME_ENV_URL}?api-version=2024-03-01"), purge_url: None }).unwrap();
     journal2.record("abc123", "juice-dns", &Change::Manual { label: "DNS records for juice.contoso.com".into(), undo_hint: "x".into(), portal_url: "https://learn.microsoft.com".into() }).unwrap();
     let report = dehydrate(&juice_lab(), &api, &journal2, &[], |_| {}).await.unwrap();
     assert_eq!(api.calls_matching(Method::Delete, HOME_ENV_URL).len(), 1);
@@ -242,7 +242,7 @@ async fn removing_the_home_lists_the_dns_records_even_when_this_lab_did_not_reco
     let api = FakeApi::lenient();
     let journal = Journal::in_memory().unwrap();
     let base = "https://management.azure.com/subscriptions/22222222-2222-2222-2222-222222222222/";
-    journal.record("abc123", HOME_STEP, &Change::Created { label: super::juice::home_label(), delete_url: format!("{base}{HOME_ENV_URL}?api-version=2024-03-01"), purge_url: None }).unwrap();
+    journal.record("abc123", HOME_STEP, &Change::Created { label: super::juice::Home::open_to("abc123", "")[0].label(), delete_url: format!("{base}{HOME_ENV_URL}?api-version=2024-03-01"), purge_url: None }).unwrap();
     let report = dehydrate(&juice_host_lab(), &api, &journal, &[], |_| {}).await.unwrap();
     assert_eq!(api.calls_matching(Method::Delete, HOME_ENV_URL).len(), 1);
     let dns: Vec<_> = report.residuals.iter().filter(|r| r.label == "DNS records for juice.contoso.com").collect();
@@ -252,7 +252,7 @@ async fn removing_the_home_lists_the_dns_records_even_when_this_lab_did_not_reco
     // Kept: nothing to remove at the DNS provider.
     let api = FakeApi::lenient();
     let journal = Journal::in_memory().unwrap();
-    journal.record("abc123", HOME_STEP, &Change::Created { label: super::juice::home_label(), delete_url: format!("{base}{HOME_ENV_URL}?api-version=2024-03-01"), purge_url: None }).unwrap();
+    journal.record("abc123", HOME_STEP, &Change::Created { label: super::juice::Home::open_to("abc123", "")[0].label(), delete_url: format!("{base}{HOME_ENV_URL}?api-version=2024-03-01"), purge_url: None }).unwrap();
     let report = dehydrate(&juice_host_lab(), &api, &journal, &[HOME_STEP.to_owned()], |_| {}).await.unwrap();
     assert!(report.residuals.iter().all(|r| !r.label.starts_with("DNS records")), "{:?}", report.residuals);
 }

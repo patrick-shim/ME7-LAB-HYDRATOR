@@ -2,7 +2,7 @@
   "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
   "contentVersion": "1.0.0.0",
   "metadata": {
-    "description": "E7 Lab Hydrator: pooled Azure Virtual Desktop host pool (multi-session up to 4 users, or single-session with one user at a time) with one Entra-joined, Intune-enrolled Windows 11 Enterprise session host. No public IP."
+    "description": "Microsoft ME7 Lab Hydrator: pooled Azure Virtual Desktop host pool (multi-session up to 4 users, or single-session with one user at a time) with one Entra-joined, Intune-enrolled Windows 11 Enterprise session host. No public IP."
   },
   "parameters": {
     "location": { "type": "string" },
@@ -19,12 +19,12 @@
     "maxSessionLimit": { "type": "int", "defaultValue": 4 }
   },
   "variables": {
-    "tags": { "e7lab": "[parameters('labId')]", "managed-by": "E7 Lab Hydrator" },
-    "hostPoolName": "[concat('hp-e7lab-', parameters('labId'))]",
-    "appGroupName": "[concat('dag-e7lab-', parameters('labId'))]",
-    "workspaceName": "[concat('ws-e7lab-', parameters('labId'))]",
-    "vnetName": "[concat('vnet-e7lab-', parameters('labId'))]",
-    "nsgName": "[concat('nsg-e7lab-', parameters('labId'))]",
+    "tags": { "me7lab": "[parameters('labId')]", "managed-by": "Microsoft ME7 Lab Hydrator" },
+    "hostPoolName": "[concat('hp-me7lab-', parameters('labId'))]",
+    "appGroupName": "[concat('dag-me7lab-', parameters('labId'))]",
+    "workspaceName": "[concat('ws-me7lab-', parameters('labId'))]",
+    "vnetName": "[concat('vnet-me7lab-', parameters('labId'))]",
+    "nsgName": "[concat('nsg-me7lab-', parameters('labId'))]",
     "nicName": "[concat(parameters('vmName'), '-nic')]",
     "subnetId": "[resourceId('Microsoft.Network/virtualNetworks/subnets', variables('vnetName'), 'hosts')]",
     "intuneMdmId": "0000000a-0000-0000-c000-000000000000"
@@ -65,7 +65,7 @@
       "location": "[parameters('location')]",
       "tags": "[variables('tags')]",
       "properties": {
-        "friendlyName": "[concat('E7 lab ', parameters('labId'))]",
+        "friendlyName": "[concat('ME7 lab ', parameters('labId'))]",
         "hostPoolType": "Pooled",
         "loadBalancerType": "BreadthFirst",
         "preferredAppGroupType": "Desktop",
@@ -87,7 +87,7 @@
       "tags": "[variables('tags')]",
       "dependsOn": [ "[resourceId('Microsoft.DesktopVirtualization/hostPools', variables('hostPoolName'))]" ],
       "properties": {
-        "friendlyName": "E7 lab desktop",
+        "friendlyName": "ME7 lab desktop",
         "applicationGroupType": "Desktop",
         "hostPoolArmPath": "[resourceId('Microsoft.DesktopVirtualization/hostPools', variables('hostPoolName'))]"
       }
@@ -100,7 +100,7 @@
       "tags": "[variables('tags')]",
       "dependsOn": [ "[resourceId('Microsoft.DesktopVirtualization/applicationGroups', variables('appGroupName'))]" ],
       "properties": {
-        "friendlyName": "[concat('E7 lab ', parameters('labId'))]",
+        "friendlyName": "[concat('ME7 lab ', parameters('labId'))]",
         "applicationGroupReferences": [ "[resourceId('Microsoft.DesktopVirtualization/applicationGroups', variables('appGroupName'))]" ]
       }
     },
@@ -137,7 +137,7 @@
         },
         "osProfile": {
           "computerName": "[parameters('vmName')]",
-          "adminUsername": "e7labadmin",
+          "adminUsername": "me7labadmin",
           "adminPassword": "[parameters('adminPassword')]",
           "windowsConfiguration": { "enableAutomaticUpdates": true, "provisionVMAgent": true }
         },

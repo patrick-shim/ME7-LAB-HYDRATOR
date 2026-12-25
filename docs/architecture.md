@@ -1,6 +1,6 @@
 # How the app works
 
-E7 Lab Hydrator is a desktop app (Tauri v2): a React and TypeScript window over a Rust engine. It runs on your computer and talks only to Microsoft's sign-in and APIs for the tenant and subscription you signed in to, and to GitHub for its own updates. There is no server of its own.
+Microsoft ME7 Lab Hydrator is a desktop app (Tauri v2): a React and TypeScript window over a Rust engine. It runs on your computer and talks only to Microsoft's sign-in and APIs for the tenant and subscription you signed in to, and to GitHub for its own updates. There is no server of its own.
 
 ![How the app works: the window, engine, journal and command line on your computer, and the Microsoft services they call](img/app-architecture.png)
 
@@ -17,6 +17,6 @@ E7 Lab Hydrator is a desktop app (Tauri v2): a React and TypeScript window over 
 
 **Microsoft services it calls:** Microsoft Entra sign-in, Microsoft Graph (users, groups, licenses, roles, Intune, Global Secure Access, Agent ID, the Teams app catalog), Azure Resource Manager (the resource group, the desktop, Log Analytics, Sentinel, Foundry, Azure AI Gateway, Container Apps, Defender for Cloud, Defender EASM, Cost Management, and Run Command on the lab's servers), Defender EASM's own API, Perception's MCP server (to start a pen test, or Protect against a threat on a new article), the Foundry and Agent 365 APIs, Defender for Identity's sensors (Microsoft Graph), the Defender portal and advanced hunting, and Purview and Exchange Online PowerShell (read only, optional).
 
-**Where data stays:** the journal, the activity log, the lab's settings and diagnostics are on your computer (`%LOCALAPPDATA%\E7LabHydrator` on Windows, `~/Library/Application Support/E7LabHydrator` on a Mac). A few markers are kept in the tenant itself, on the lab group, so that any of your computers can continue or remove the lab.
+**Where data stays:** the journal, the activity log, the lab's settings and diagnostics are on your computer (`%LOCALAPPDATA%\ME7LabHydrator` on Windows, `~/Library/Application Support/ME7LabHydrator` on a Mac). A few markers are kept in the tenant itself, on the lab group, so that any of your computers can continue or remove the lab.
 
 The source is in this repository: `src/` is the window, `src-tauri/src/engine/` the steps, `src-tauri/src/cli/` the command line. Building it is described in [build](build.md).

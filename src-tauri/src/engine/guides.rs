@@ -1,6 +1,7 @@
 //! Click-by-click portal instructions for the parts Microsoft exposes only in
-//! a portal. Text may hold {lab}, {group}, {workspace} and {domain}; the app
-//! fills them in. Each item names the page, the exact control and the value.
+//! a portal. Text may hold {lab}, {title} (what its display names start with),
+//! {slug} (what its Azure names hold), {group}, {workspace} and {domain}; the
+//! app fills them in. Each item names the page, the exact control and the value.
 
 use serde::Serialize;
 
@@ -46,7 +47,7 @@ pub fn for_step(step_id: &str) -> Vec<GuideItem> {
                 ..item("Open Intune endpoint detection and response, then click")
             },
             GuideItem { control: Some("Platform: Windows · Profile: Endpoint detection and response"), ..item("Pick these, then click Create") },
-            GuideItem { control: Some("Name"), value: Some("E7 Lab {lab} EDR onboarding"), ..item("Type the name, then Next") },
+            GuideItem { control: Some("Name"), value: Some("{title} {lab} EDR onboarding"), ..item("Type the name, then Next") },
             GuideItem {
                 control: Some("Microsoft Defender for Endpoint client configuration package type"),
                 value: Some("Auto from connector"),
@@ -113,7 +114,7 @@ pub fn for_step(step_id: &str) -> Vec<GuideItem> {
         "agent365" => vec![
             GuideItem { url: Some("https://admin.cloud.microsoft/"), control: Some("Agents"), ..item("Sign in as a Global Administrator and open") },
             GuideItem { control: Some("Activate"), ..item("Follow the Agent 365 activation prompt, accept the terms, then click") },
-            GuideItem { control: Some("Agents > All agents"), expect: Some("Once the lab's Foundry agent is built, e7lab-{lab}-helpdesk is listed."), ..item("Open") },
+            GuideItem { control: Some("Agents > All agents"), expect: Some("Once the lab's Foundry agent is built, {slug}-{lab}-helpdesk is listed."), ..item("Open") },
             GuideItem {
                 control: Some("Copilot > Settings > Frontier"),
                 expect: Some("Agents shows a Shadow AI page, where agents found on devices such as OpenClaw appear."),
@@ -127,18 +128,18 @@ pub fn for_step(step_id: &str) -> Vec<GuideItem> {
             item("Review the permissions and accept them. This is a one-time consent for the tenant"),
             GuideItem {
                 control: Some("Agents > Tools"),
-                expect: Some("After a few minutes the lab's weather server (E7 Lab {lab} weather) is listed under MCP servers, with source AI Gateway and the lab's gateway as publisher. Refresh the page if it is not there yet."),
+                expect: Some("After a few minutes the lab's weather server ({title} {lab} weather) is listed under MCP servers, with source AI Gateway and the lab's gateway as publisher. Refresh the page if it is not there yet."),
                 ..item("Open")
             },
             item("Come back here and choose \"I've done it\"."),
         ],
         "agent-approval" => vec![
             GuideItem { url: Some("https://admin.cloud.microsoft/?#/agents/all/requested"), control: Some("Agents > Requests"), ..item("Sign in to the Microsoft 365 admin center as a Global Administrator or AI Administrator and open") },
-            GuideItem { control: Some("Approve"), expect: Some("The request leaves the list, and the agent shows under Agents > All agents."), ..item("Select E7 Lab helpdesk {lab} and choose") },
+            GuideItem { control: Some("Approve"), expect: Some("The request leaves the list, and the agent shows under Agents > All agents."), ..item("Select {title} helpdesk {lab} and choose") },
             GuideItem {
                 url: Some("https://m365.cloud.microsoft/chat"),
                 control: Some("Agents > Built by your org"),
-                expect: Some("E7 Lab helpdesk {lab} is listed; it can take up to an hour to appear."),
+                expect: Some("{title} helpdesk {lab} is listed; it can take up to an hour to appear."),
                 ..item("Open Microsoft 365 Copilot and look under")
             },
             item("Come back here and choose \"I've done it\"."),

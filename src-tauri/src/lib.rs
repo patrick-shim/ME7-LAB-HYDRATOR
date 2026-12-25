@@ -95,7 +95,7 @@ fn close_during_run(app: tauri::AppHandle, op: Operation) {
     }
 }
 
-const QUIT_MENU_ID: &str = "e7-quit";
+const QUIT_MENU_ID: &str = "me7-quit";
 
 /// The Mac's default menu with its Quit (⌘Q) replaced by one that asks first
 /// while a run is under way, as closing the window does. (The system's own
@@ -141,7 +141,7 @@ fn ask_yes_no(asked: &closing::Question) -> bool {
             fn MessageBoxW(hwnd: *mut std::ffi::c_void, text: *const u16, caption: *const u16, kind: u32) -> i32;
         }
         let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
-        let (body, caption) = (wide(&asked.text), wide("E7 Lab Hydrator"));
+        let (body, caption) = (wide(&asked.text), wide("Microsoft ME7 Lab Hydrator"));
         // MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_TOPMOST; IDYES = 6.
         // SAFETY: plain Win32 call with NUL-terminated UTF-16 strings that outlive it.
         unsafe { MessageBoxW(std::ptr::null_mut(), body.as_ptr(), caption.as_ptr(), 0x4 | 0x30 | 0x100 | 0x40000) == 6 }
@@ -158,7 +158,7 @@ fn ask_yes_no(asked: &closing::Question) -> bool {
 
 /// A message box for errors before any window exists.
 fn startup_error(message: &str) {
-    let text = format!("E7 Lab Hydrator could not start.\n\n{message}");
+    let text = format!("Microsoft ME7 Lab Hydrator could not start.\n\n{message}");
     let _ = std::fs::create_dir_all(activitylog::dir());
     let _ = std::fs::write(activitylog::dir().join("startup-error.txt"), &text);
     #[cfg(windows)]
@@ -168,7 +168,7 @@ fn startup_error(message: &str) {
             fn MessageBoxW(hwnd: *mut std::ffi::c_void, text: *const u16, caption: *const u16, kind: u32) -> i32;
         }
         let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
-        let (body, caption) = (wide(&text), wide("E7 Lab Hydrator"));
+        let (body, caption) = (wide(&text), wide("Microsoft ME7 Lab Hydrator"));
         // SAFETY: plain Win32 call with NUL-terminated UTF-16 strings that outlive it.
         unsafe {
             MessageBoxW(std::ptr::null_mut(), body.as_ptr(), caption.as_ptr(), 0x10);
@@ -177,13 +177,33 @@ fn startup_error(message: &str) {
     #[cfg(not(windows))]
     {
         let _ = std::process::Command::new("osascript")
-            .args(["-e", &format!("display alert \"E7 Lab Hydrator could not start\" message {:?} as critical", message)])
+            .args(["-e", &format!("display alert \"Microsoft ME7 Lab Hydrator could not start\" message {:?} as critical", message)])
             .status();
         eprintln!("{text}");
     }
 }
 
+/// Up to 1.0.61 the app was "E7 Lab Hydrator.app". Its updater puts a new
+/// version where the old one was, so the first start takes today's name and
+/// opens the app again from there. Where it may not be renamed (a disk image,
+/// a folder of an administrator's), it runs as it is.
+#[cfg(target_os = "macos")]
+fn take_todays_name() {
+    let Ok(program) = std::env::current_exe() else { return };
+    // <name>.app/Contents/MacOS/<program>
+    let Some(bundle) = program.ancestors().nth(3).filter(|b| b.file_name().is_some_and(|name| name == "E7 Lab Hydrator.app")) else { return };
+    let today = bundle.with_file_name("Microsoft ME7 Lab Hydrator.app");
+    if today.exists() || std::fs::rename(bundle, &today).is_err() {
+        return;
+    }
+    if std::process::Command::new("/usr/bin/open").arg("-n").arg(&today).status().is_ok_and(|s| s.success()) {
+        std::process::exit(0);
+    }
+}
+
 pub fn run() {
+    #[cfg(target_os = "macos")]
+    take_todays_name();
     install_panic_log();
     let state = match AppState::new() {
         Ok(state) => state,
@@ -247,7 +267,7 @@ pub fn run() {
             control::serve(move |command, args| commands::control_command(control_app.clone(), command, args));
             // The version in the title bar, so it is never a guess which one runs.
             if let Some(window) = app.get_webview_window("main") {
-                let _ = window.set_title(&format!("E7 Lab Hydrator {}", env!("CARGO_PKG_VERSION")));
+                let _ = window.set_title(&format!("Microsoft ME7 Lab Hydrator {}", env!("CARGO_PKG_VERSION")));
                 // Owner of the PowerShell 7 approval prompt (Fix everything).
                 #[cfg(windows)]
                 if let Ok(hwnd) = window.hwnd() {
@@ -277,7 +297,7 @@ pub fn run() {
             // On Windows the usual cause is a missing WebView2 runtime (for
             // example Windows 10 LTSC, or a PC where IT never approved it).
             let hint = if cfg!(windows) {
-                "\n\nThe app's window needs the Microsoft Edge WebView2 Runtime. If this PC does not have it, install \"Microsoft Edge WebView2 Runtime\" from Company Portal, ask IT, or run Microsoft's installer from https://go.microsoft.com/fwlink/p/?LinkId=2124703. Then start E7 Lab Hydrator again."
+                "\n\nThe app's window needs the Microsoft Edge WebView2 Runtime. If this PC does not have it, install \"Microsoft Edge WebView2 Runtime\" from Company Portal, ask IT, or run Microsoft's installer from https://go.microsoft.com/fwlink/p/?LinkId=2124703. Then start Microsoft ME7 Lab Hydrator again."
             } else {
                 ""
             };

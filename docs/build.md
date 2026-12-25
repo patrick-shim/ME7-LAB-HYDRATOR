@@ -1,4 +1,4 @@
-# Build E7 Lab Hydrator yourself
+# Build Microsoft ME7 Lab Hydrator yourself
 
 Most people should download a ready-made installer from the repository's **Releases** page (see the README). This page is for building from source.
 
@@ -48,7 +48,7 @@ npm run desktop
 | --- | --- | --- |
 | Windows x64 | `npx tauri build --target x86_64-pc-windows-msvc --bundles nsis` | `src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/` |
 | Windows ARM | `npx tauri build --target aarch64-pc-windows-msvc --bundles nsis` (clang on PATH) | `src-tauri/target/aarch64-pc-windows-msvc/release/bundle/nsis/` |
-| macOS | `npx tauri build --target aarch64-apple-darwin --bundles app`, then `scripts/make-dmg.sh <the .app> "E7 Lab Hydrator.dmg"` (Python 3.11 or later) | the .app in `src-tauri/target/aarch64-apple-darwin/release/bundle/macos/`, the .dmg where you said |
+| macOS | `npx tauri build --target aarch64-apple-darwin --bundles app`, then `scripts/make-dmg.sh <the .app> "Microsoft ME7 Lab Hydrator.dmg"` (Python 3.11 or later) | the .app in `src-tauri/target/aarch64-apple-darwin/release/bundle/macos/`, the .dmg where you said |
 
 These commands build the per-chip Windows installers only. The universal Windows installer is built by the release workflow from the x64 and ARM64 ones. The Windows installer upgrades an existing installation in place, without asking you to uninstall first.
 
@@ -68,7 +68,7 @@ The Rust tests run every step against a scripted fake of the Microsoft APIs, so 
 
 `.github/workflows/release.yml` first runs the tests and lints on the tagged commit and checks that the tag matches the version, then builds the Windows x64 and ARM64 installers, the universal Windows installer and the Mac `.dmg`, tries them on clean machines (below), and attaches them to a **draft** GitHub Release named after the version in `package.json`:
 
-1. Bump the version in `package.json` and `package-lock.json` (`npm version <version> --no-git-tag-version` changes both), `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml`, then run `cargo update -p e7-lab-hydrator` in `src-tauri` so `Cargo.lock` matches (the release build uses `--locked` and fails on a stale lock).
+1. Bump the version in `package.json` and `package-lock.json` (`npm version <version> --no-git-tag-version` changes both), `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml`, then run `cargo update -p me7-lab-hydrator` in `src-tauri` so `Cargo.lock` matches (the release build uses `--locked` and fails on a stale lock).
 2. Commit, push it to `main`, then tag that same commit and push the tag: `git tag v0.3.9 && git push origin v0.3.9` (or run the workflow by hand from the Actions tab). Push nothing that changes `.github/workflows` until the release job has finished (see "When the draft release is refused").
 
    To try the installers of a branch without a release, run the workflow by hand with **build_only** ticked (`gh workflow run release.yml --ref <branch> -f build_only=true`); the installers are then the run's artifacts `windows-x64`, `windows-arm64` and `macos-apple-silicon` (`gh run download <run id> -n windows-arm64`).
@@ -80,12 +80,12 @@ Before tagging, check:
 - [ ] `package.json`, `package-lock.json`, `tauri.conf.json`, `Cargo.toml` and `Cargo.lock` show the new version (the release's first job checks all five).
 - [ ] `docs/releases/<version>.md` exists: it becomes the "What changed" text the app shows after it updates. Write it for the people using the app (what they get, what to do after updating), with no test counts or code-structure notes.
 - [ ] The README and the guides in `docs/` (guide, lab reference, Perception, setup, support, command line) describe what changed, and the pictures in `docs/img` match the app (`npm run docs:images` renders them from `docs/img/src`).
-- [ ] Regenerate `docs/E7-Lab-Overview.docx` and `docs/E7-Lab-Overview.pdf` from the README for every release. Open both and check that bold and italic render (no literal `**` in the output).
+- [ ] Regenerate `docs/ME7-Lab-Overview.docx` and `docs/ME7-Lab-Overview.pdf` from the README for every release. Open both and check that bold and italic render (no literal `**` in the output).
 - [ ] On a test PC: install, open the lab, run **Save diagnostics** and open the zip: `status.json` shows the new version and the log has today's lines.
 
-**Install test.** Before the draft is made, the `install-test` job installs the build the way people do, on clean GitHub machines (Windows x64, Windows on ARM and a Mac with Apple silicon), and the draft is made only if every case passes. On Windows (`scripts/install-test.ps1`, with the universal installer): a first install, first start (the window with this version, WebView2 running for it, the command line reaching it), closing it, starting it again and closing it while minimized, and uninstalling. It runs again without administrator rights, with the PowerShell Gallery blocked, and without WebView2 where Windows lets the test remove it. On the Mac (`scripts/install-test-mac.sh`): the disk image with a browser's download mark and the guide's Terminal line, the one-line install (`E7LAB_ARCHIVE` points `install-mac.sh` at the build's archive), and the one-line install as a standard account. The run's summary lists each case, and the `install-test-*` artifacts hold screenshots and the app's logs. For a small fix (window text or layout, nothing the installers or the first start touch), the test can be left out: put `[skip install test]` in the tag's message (`git tag -a v1.2.3 -m "1.2.3 [skip install test]"`), or turn off **install_test** when starting the workflow by hand. The run's summary then says it was left out, and the draft is made without it.
+**Install test.** Before the draft is made, the `install-test` job installs the build the way people do, on clean GitHub machines (Windows x64, Windows on ARM and a Mac with Apple silicon), and the draft is made only if every case passes. On Windows (`scripts/install-test.ps1`, with the universal installer): a first install, first start (the window with this version, WebView2 running for it, the command line reaching it), closing it, starting it again and closing it while minimized, and uninstalling. It runs again without administrator rights, with the PowerShell Gallery blocked, and without WebView2 where Windows lets the test remove it. On the Mac (`scripts/install-test-mac.sh`): the disk image with a browser's download mark and the guide's Terminal line, the one-line install (`ME7LAB_ARCHIVE` points `install-mac.sh` at the build's archive), and the one-line install as a standard account. The run's summary lists each case, and the `install-test-*` artifacts hold screenshots and the app's logs. For a small fix (window text or layout, nothing the installers or the first start touch), the test can be left out: put `[skip install test]` in the tag's message (`git tag -a v1.2.3 -m "1.2.3 [skip install test]"`), or turn off **install_test** when starting the workflow by hand. The run's summary then says it was left out, and the draft is made without it.
 
-Assets are named `E7-Lab-Hydrator-<version>-windows-setup.exe` (one installer for both Windows chips: `src-tauri/installer/universal.nsi` carries the two below and runs the one that matches the PC, passing its command line through), `-windows-x64-setup.exe`, `-windows-arm64-setup.exe` and `-macos-apple-silicon.dmg`. The release also carries the same files without the version in the name (`E7-Lab-Hydrator-windows-setup.exe`, `E7-Lab-Hydrator-macos-apple-silicon.dmg`; these are the ones the `releases/latest/download/` links use), the update signatures (`.sig`), the Mac `.app.tar.gz` update archive, `latest.json` and `SHA256SUMS`. The updater's `latest.json` keeps pointing each installed app at the setup for its own chip. Whether they are code-signed depends on the settings below; the release notes say which, and tell people how to open them when they are not.
+Assets are named `ME7-Lab-Hydrator-<version>-windows-setup.exe` (one installer for both Windows chips: `src-tauri/installer/universal.nsi` carries the two below and runs the one that matches the PC, passing its command line through), `-windows-x64-setup.exe`, `-windows-arm64-setup.exe` and `-macos-apple-silicon.dmg`. The release also carries the same files without the version in the name (`ME7-Lab-Hydrator-windows-setup.exe`, `ME7-Lab-Hydrator-macos-apple-silicon.dmg`; these are the ones the `releases/latest/download/` links use), the update signatures (`.sig`), the Mac `.app.tar.gz` update archive, `latest.json` and `SHA256SUMS`. The updater's `latest.json` keeps pointing each installed app at the setup for its own chip. Whether they are code-signed depends on the settings below; the release notes say which, and tell people how to open them when they are not.
 
 **Supply chain.** Every GitHub action is pinned to a full commit SHA, with its version as a comment; `.github/workflows/audit.yml` fails on one that is not. The same workflow runs `npm audit` and `cargo audit` on every push, pull request and release, and every Monday on `main`; a known vulnerability stops the release build. To move an action to a new version, look up the commit of its tag (`git ls-remote --tags https://github.com/actions/checkout`), read what changed, and replace both the SHA and the comment. If an advisory cannot reach the app, list it with the reason in `src-tauri/.cargo/audit.toml` (`[advisories]`, `ignore`). The job that holds the update key restores no caches, installs with `npm ci` and builds with `--locked`; workflow tokens can only read, except in the job that makes the draft; and the NSIS compiler for the universal installer is checked against a fixed SHA-256.
 
@@ -102,7 +102,7 @@ Assets are named `E7-Lab-Hydrator-<version>-windows-setup.exe` (one installer fo
   ```xml
   <artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">
     <zip-file>
-      <pe-file path="*-setup.exe" product-name="E7 Lab Hydrator">
+      <pe-file path="*-setup.exe" product-name="Microsoft ME7 Lab Hydrator">
         <authenticode-sign />
       </pe-file>
     </zip-file>
@@ -119,7 +119,7 @@ Assets are named `E7-Lab-Hydrator-<version>-windows-setup.exe` (one installer fo
 
   ```sh
   gh run download <run id> -n release-files -D release-files
-  gh release create v<version> release-files/out/* --draft --title "E7 Lab Hydrator <version>" --notes-file release-files/notes.md --target <tagged commit>
+  gh release create v<version> release-files/out/* --draft --title "Microsoft ME7 Lab Hydrator <version>" --notes-file release-files/notes.md --target <tagged commit>
   ```
 
 - uses the optional repository secret `RELEASE_TOKEN` instead of the workflow token when it exists: a fine-grained personal access token for this repository only, with **Contents: Read and write** and an expiry date.

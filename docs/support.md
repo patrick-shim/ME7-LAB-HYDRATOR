@@ -11,11 +11,11 @@ When a step fails or something looks wrong:
 
 1. Open **Hydrate**.
 2. At the bottom, under **Something went wrong?**, choose **Save diagnostics**.
-3. The app writes `E7-Lab-diagnostics-<lab>-<date>-<time>.zip` to your Desktop on Windows (on a Mac, to the `diagnostics` folder in `~/Library/Application Support/E7LabHydrator`) and the window then says where it saved it ("Saved to <path>"). Send that file.
+3. The app writes `ME7-Lab-diagnostics-<lab>-<date>-<time>.zip` to your Desktop on Windows (on a Mac, to the `diagnostics` folder in `~/Library/Application Support/ME7LabHydrator`) and the window then says where it saved it ("Saved to <path>"). Send that file.
 
 No lab yet, or the problem is the install or this computer? Open **Readiness**, choose **Check this computer** and then **Save diagnostics** there: the zip then holds this computer's logs only.
 
-From a terminal the same zip is: `e7-lab-hydrator.exe cli diagnostics --lab <lab>`. In PowerShell use `e7lab.cmd diagnostics --lab <lab>` from the same folder: it waits for the command, so its output and exit code reach PowerShell.
+From a terminal the same zip is: `me7-lab-hydrator.exe cli diagnostics --lab <lab>`. In PowerShell use `me7lab.cmd diagnostics --lab <lab>` from the same folder: it waits for the command, so its output and exit code reach PowerShell.
 
 The zip holds:
 
@@ -30,7 +30,7 @@ It never holds passwords, access passes, tokens or cookies. For a failed Microso
 
 ## Follow a run as it happens
 
-The activity log is kept at `%LOCALAPPDATA%\E7LabHydrator\logs\<lab>.jsonl` on Windows (`~/Library/Application Support/E7LabHydrator/logs/` on macOS), written by the app window and the command line alike. Past 20 MB it moves to `<lab>.1.jsonl` and a new file starts.
+The activity log is kept at `%LOCALAPPDATA%\ME7LabHydrator\logs\<lab>.jsonl` on Windows (`~/Library/Application Support/ME7LabHydrator/logs/` on macOS), written by the app window and the command line alike. Past 20 MB it moves to `<lab>.1.jsonl` and a new file starts.
 
 - `cli log --lab <lab>`: the whole log, one line each.
 - `cli log --lab <lab> --since 30m`: the last 30 minutes.
@@ -45,7 +45,7 @@ Only one Hydrate, Dehydrate or Save cost runs on a lab at a time, across every a
 
 ## If sign-in says the application was not found (AADSTS700016)
 
-Microsoft's sign-in page shows `AADSTS700016: Application with identifier '<client ID>' was not found in the directory '<tenant>'` when the app registration this computer saved for the lab is no longer in the tenant. Each computer saves that client ID itself, so this happens on a second computer after **Remove tenant setup** was used on another one, or after the registration named **E7 Lab Hydrator** was deleted in the Entra admin center. The lab and what it built are not affected.
+Microsoft's sign-in page shows `AADSTS700016: Application with identifier '<client ID>' was not found in the directory '<tenant>'` when the app registration this computer saved for the lab is no longer in the tenant. Each computer saves that client ID itself, so this happens on a second computer after **Remove tenant setup** was used on another one, or after the registration named **Microsoft ME7 Lab Hydrator** (**E7 Lab Hydrator** if a version before 1.0.62 set up the tenant) was deleted in the Entra admin center. The lab and what it built are not affected.
 
 - **What the app does.** Before the browser opens, it asks Microsoft's sign-in service whether the registration is still there (one request that signs nobody in and changes nothing). When it is not, no browser opens: **Connect** shows step 1 as not done, names the client ID and the tenant, and offers **Find the lab's sign-in app**. Choose it and sign in as a Global Administrator: the app finds the tenant's current registration, or makes one, saves its client ID and then starts the sign-in. The same happens when the app starts with a kept sign-in, or renews access during a run, and Microsoft answers with this code.
 - **If the browser shows the error anyway** (the check got no clear answer, for example behind a proxy): choose **Cancel** on Connect, then **Set up this tenant again**.
@@ -113,10 +113,10 @@ If the certificate step says Azure could not issue the certificate, check the sa
 **Agent chat** (and `cli agent-chat`) says why it got no answer. The common reasons:
 
 - **"Foundry refused you as a user of project …"**: talking to the agent needs your Foundry User role on the lab's project. Hydrate gives that role, but a new role can take up to 30 minutes to work. Try again later.
-- **"Foundry refuses changes to agent …"** (409 "The project workspace identity changed during version creation"): the agent was left from an earlier Foundry project with the same name. Choose **Continue hydrating**: the app deletes it, makes it again and publishes it again; then approve it again in the Microsoft 365 admin center if it is shared with your organization. When Foundry cannot delete the old agent either (its delete answers 404 "Subdomain does not map to a resource"), the app makes the lab's agent under a new name, `e7lab-<id>-helpdesk-<yymmddHHMM>`, and leaves the old one listed in the Foundry project, where it costs nothing. **Agent chat** names the agent in use.
+- **"Foundry refuses changes to agent …"** (409 "The project workspace identity changed during version creation"): the agent was left from an earlier Foundry project with the same name. Choose **Continue hydrating**: the app deletes it, makes it again and publishes it again; then approve it again in the Microsoft 365 admin center if it is shared with your organization. When Foundry cannot delete the old agent either (its delete answers 404 "Subdomain does not map to a resource"), the app makes the lab's agent under a new name, `me7lab-<id>-helpdesk-<yymmddHHMM>`, and leaves the old one listed in the Foundry project, where it costs nothing. **Agent chat** names the agent in use.
 - **"The lab's sample agent is not built yet"** or **"Project … has no agent …"**: the Foundry agent step has not run, or Dehydrate removed the agent. Choose **Continue hydrating**.
 - **In Microsoft 365 Copilot or Teams, "tool_user_error: A user error occurred while executing a tool call"**: the call through the gateway did not finish. Choose **Continue hydrating**: it brings the weather server and the gateway to the lab's current settings (the server stays on, and the gateway allows about ten questions every 5 minutes). If it still happens, wait 5 minutes (the gateway's limit) and ask again.
-- **A tool line that says "Open-Meteo could not be reached"**: the agent, the gateway and the weather server work, but the server could not read the weather from Open-Meteo. Choose **Continue hydrating**, which updates the server to the lab's current version. Otherwise the error text says why, and the server's log in the Azure portal (Container App `e7lab-<id>-weather` > **Monitoring** > **Log stream**) shows each failed call.
+- **A tool line that says "Open-Meteo could not be reached"**: the agent, the gateway and the weather server work, but the server could not read the weather from Open-Meteo. Choose **Continue hydrating**, which updates the server to the lab's current version. Otherwise the error text says why, and the server's log in the Azure portal (Container App `me7lab-<id>-weather` > **Monitoring** > **Log stream**) shows each failed call.
 - **A tool line marked as failed**: the agent reached the gateway, and the gateway or the weather server refused the call. Right after Hydrate this is usually the agent's AI Gateway Tools User role, which can take up to 30 minutes to work. The error text says what the gateway answered.
 - **"The earlier conversation had ended"**: Foundry keeps a conversation for 60 days, so the app started a new one.
 
@@ -140,18 +140,18 @@ The **Cost & usage** page in the Defender portal reads costs at the billing acco
 **On a Mac, "damaged" or "cannot be opened":** this is required once after every download, because the app is not signed with an Apple Developer ID. Choose **Cancel** (not Move to Trash), make sure the app is in **Applications** (drag it there from the .dmg first), then run in Terminal:
 
 ```
-xattr -cr "/Applications/E7 Lab Hydrator.app"
+xattr -cr "/Applications/Microsoft ME7 Lab Hydrator.app"
 ```
 
-![Two steps on a Mac: drag E7 Lab Hydrator onto Applications in the disk image window, then in Terminal run xattr -cr "/Applications/E7 Lab Hydrator.app"](img/install/mac-first-run.png)
+![Two steps on a Mac: drag Microsoft ME7 Lab Hydrator onto Applications in the disk image window, then in Terminal run xattr -cr "/Applications/Microsoft ME7 Lab Hydrator.app"](img/mac-first-run.png)
 
-If the app is in Applications in your home folder, use `~/Applications/"E7 Lab Hydrator.app"` as the path. Nothing is printed when it works: the next prompt simply appears. Or open it once and choose **System Settings > Privacy & Security > Open Anyway**. "xattr: No such file" means the app is not in Applications yet.
+If the app is in Applications in your home folder, use `~/Applications/"Microsoft ME7 Lab Hydrator.app"` as the path. Nothing is printed when it works: the next prompt simply appears. Or open it once and choose **System Settings > Privacy & Security > Open Anyway**. "xattr: No such file" means the app is not in Applications yet.
 
-The Windows installer writes each run to `install.log` (the processor, WebView2, what it did and how it ended) and what it found and installed for PowerShell (PowerShell 7, the Microsoft Graph and Exchange Online modules) to `prerequisites.log`, both in the log folder (`%LOCALAPPDATA%\E7LabHydrator\logs`). If the app's window does not open after an install, `install.log` says whether WebView2 was added; install **Microsoft Edge WebView2 Runtime** from Company Portal, ask IT, or run Microsoft's installer from https://go.microsoft.com/fwlink/p/?LinkId=2124703. In the app, **Check this computer** on the **Readiness** page opens **Get this computer ready**, which checks the same items plus the network (Microsoft sign-in, Graph, Azure, the PowerShell Gallery, GitHub) and fixes what is missing; each result also goes to `logs/computer.jsonl`. `cli prereqs --check-only` reports the same without installing anything. **Save diagnostics** in that window zips these logs, with no lab needed.
+The Windows installer writes each run to `install.log` (the processor, WebView2, what it did and how it ended) and what it found and installed for PowerShell (PowerShell 7, the Microsoft Graph and Exchange Online modules) to `prerequisites.log`, both in the log folder (`%LOCALAPPDATA%\ME7LabHydrator\logs`). If the app's window does not open after an install, `install.log` says whether WebView2 was added; install **Microsoft Edge WebView2 Runtime** from Company Portal, ask IT, or run Microsoft's installer from https://go.microsoft.com/fwlink/p/?LinkId=2124703. In the app, **Check this computer** on the **Readiness** page opens **Get this computer ready**, which checks the same items plus the network (Microsoft sign-in, Graph, Azure, the PowerShell Gallery, GitHub) and fixes what is missing; each result also goes to `logs/computer.jsonl`. `cli prereqs --check-only` reports the same without installing anything. **Save diagnostics** in that window zips these logs, with no lab needed.
 
 **On a company-managed Mac**, a policy may block apps that Apple has not notarized, so neither the Terminal line nor **Open Anyway** helps. Ask IT whether they can allow the app (bundle ID `com.me7labs.hydrator`; each release's `SHA256SUMS` checks the download), or use a Mac without that policy.
 
-**The command line on a Mac**: the [command line page](cli.md) shows a short `e7lab` function for it that works wherever the app is installed (Applications, or Applications in your home folder).
+**The command line on a Mac**: the [command line page](cli.md) shows a short `me7lab` function for it that works wherever the app is installed (Applications, or Applications in your home folder).
 
 ## Updates
 

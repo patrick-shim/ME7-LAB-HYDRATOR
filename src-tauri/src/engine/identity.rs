@@ -6,13 +6,13 @@
 //! Four steps, all behind the Lab options choice "Active Directory and
 //! Defender for Identity", last in the catalog so their long waits hold up
 //! nothing else:
-//! - `identity-servers`: resource group rg-e7lab-<id>-identity with a private
+//! - `identity-servers`: resource group rg-me7lab-<id>-identity with a private
 //!   network (10.80.0.0/24, nothing reaches it from the internet), a domain
 //!   controller and a member server, both Windows Server 2025. Defender for
 //!   Servers Plan 1 on the two servers when the subscription has no plan.
 //!   Dehydrate and Save cost delete the group; Remove Active Directory
 //!   (Dehydrate page, `identity-remove`) deletes it alone.
-//! - `identity-domain`: the forest e7lab-<id>.internal, the lab's users, the
+//! - `identity-domain`: the forest me7lab-<id>.internal, the lab's users, the
 //!   auditing Defender for Identity reads, the member server joined, and a
 //!   few weak spots set up wrong on purpose (Reset the scenario sets them up
 //!   again).
@@ -79,6 +79,8 @@ pub const SENSOR_BUILT_ELSEWHERE: &str = "built-elsewhere";
 /// How Defender for Endpoint reaches the servers: "subscription:<plan>",
 /// "servers" (Plan 1 on each) or "onboarded" (the app onboards them).
 pub const MDE_KEY: &str = "identityMde";
+/// Set once the app ran the onboarding on the servers itself.
+pub const MDE_OWN_KEY: &str = "identityMdeOwn";
 /// The reminder kept on the lab's record once you turned Defender for
 /// Servers on for the whole subscription because the sensor step asked.
 pub const PLAN_REMINDER: &str = "Defender for Servers turned on for the subscription";
@@ -104,8 +106,15 @@ const PRICING_API: &str = "api-version=2024-01-01";
 pub const DC_IP: &str = "10.80.0.4";
 pub const WS_IP: &str = "10.80.0.5";
 /// The decoy account and the lab users the signals try one wrong password for.
-pub const HONEYTOKEN: &str = "e7lab-honeytoken";
-pub const EMPLOYEE: &str = "e7lab-employee";
+pub fn honeytoken(lab_id: &str) -> String {
+    super::naming::named(lab_id, "me7lab-honeytoken")
+}
+
+/// The employee whose account the signals use.
+pub fn employee(lab_id: &str) -> String {
+    super::naming::named(lab_id, "me7lab-employee")
+}
+
 const SPRAY_USERS: usize = 10;
 
 pub const LEARN_SENSOR: &str = "https://learn.microsoft.com/en-us/defender-for-identity/deploy/activate-sensor";
@@ -196,21 +205,22 @@ pub fn chosen(options: &LabOptions) -> bool {
 }
 
 pub fn rg_name(lab_id: &str) -> String {
-    format!("rg-e7lab-{lab_id}-identity")
+    super::naming::named(lab_id, format!("rg-me7lab-{lab_id}-identity"))
 }
 
 /// The Azure name of a server.
 pub fn vm_name(lab_id: &str, role: Role) -> String {
-    format!("vm-e7lab-{lab_id}-{}", role.word())
+    super::naming::named(lab_id, format!("vm-me7lab-{lab_id}-{}", role.word()))
 }
 
-/// The Windows name of a server: e7dc-<id> or e7ws-<id> (e7dc-MMDD-HHMM
-/// for a dated id), at most 15 characters. Not the start of the lab
-/// desktop's name (e7lab-<id> or e7-MMDD-HHMM): Defender's queries for the
-/// desktop match that start.
+/// The Windows name of a server: me7dc-MMDD-HHMM or me7ws-MMDD-HHMM, 15
+/// characters, as many as Windows allows (e7dc- and e7ws- before 1.0.62).
+/// Not the start of the lab desktop's name (me7-MMDD-HHMM): Defender's
+/// queries for the desktop match that start.
 pub fn computer_name(lab_id: &str, role: Role) -> String {
     if super::dated(lab_id) {
-        return format!("e7{}-{}", role.word(), super::short_id(lab_id));
+        let me7 = if super::is_me7(lab_id) { "me7" } else { "e7" };
+        return format!("{me7}{}-{}", role.word(), super::short_id(lab_id));
     }
     let id: String = lab_id.chars().filter(char::is_ascii_alphanumeric).take(10).collect();
     format!("e7{}-{}", role.word(), id).to_ascii_lowercase()
@@ -218,13 +228,13 @@ pub fn computer_name(lab_id: &str, role: Role) -> String {
 
 /// The lab's own domain, under .internal (kept for private networks: never on the internet).
 pub fn domain_name(lab_id: &str) -> String {
-    format!("e7lab-{}.internal", lab_id.to_ascii_lowercase())
+    super::naming::named(lab_id, format!("me7lab-{}.internal", lab_id.to_ascii_lowercase()))
 }
 
-/// The domain's NetBIOS name: E7LAB and the id, at most 15 characters.
+/// The domain's NetBIOS name: ME7LAB and the id, at most 15 characters.
 pub fn netbios_name(lab_id: &str) -> String {
     if super::dated(lab_id) {
-        return format!(r"E7LAB{}", super::short_id(lab_id).replace('-', ""));
+        return super::naming::named(lab_id, format!(r"ME7LAB{}", super::short_id(lab_id).replace('-', "")));
     }
     format!(r"E7LAB{}", lab_id.to_ascii_uppercase()).chars().filter(char::is_ascii_alphanumeric).take(15).collect()
 }
@@ -232,11 +242,11 @@ pub fn netbios_name(lab_id: &str) -> String {
 /// The OU the lab's users and the member server go in.
 pub fn ou_path(lab_id: &str) -> String {
     let dcs: Vec<String> = domain_name(lab_id).split('.').map(|part| format!("DC={part}")).collect();
-    format!(r"OU=E7 Lab,{}", dcs.join(","))
+    format!("OU={},{}", super::naming::named(lab_id, "ME7 Lab"), dcs.join(","))
 }
 
-fn spray_users() -> String {
-    (1..=SPRAY_USERS).map(|n| format!("e7lab-user{n:02}")).collect::<Vec<_>>().join(",")
+fn spray_users(lab_id: &str) -> String {
+    (1..=SPRAY_USERS).map(|n| super::naming::named(lab_id, format!("me7lab-user{n:02}"))).collect::<Vec<_>>().join(",")
 }
 
 fn rg_path(ctx: &StepCtx<'_>) -> String {
@@ -268,11 +278,11 @@ fn vm_url(ctx: &StepCtx<'_>, role: Role) -> String {
 }
 
 fn vnet_url(ctx: &StepCtx<'_>) -> String {
-    format!("{}/providers/Microsoft.Network/virtualNetworks/vnet-e7lab-{}-identity?{NET_API}", rg_path(ctx), ctx.lab.lab_id)
+    format!("{}/providers/Microsoft.Network/virtualNetworks/{}?{NET_API}", rg_path(ctx), super::naming::named(&ctx.lab.lab_id, format!("vnet-me7lab-{}-identity", ctx.lab.lab_id)))
 }
 
 fn deployment_url(ctx: &StepCtx<'_>, role: Role) -> String {
-    format!("{}/providers/Microsoft.Resources/deployments/e7lab-identity-{}?{DEPLOY_API}", rg_path(ctx), role.word())
+    format!("{}/providers/Microsoft.Resources/deployments/{}?{DEPLOY_API}", rg_path(ctx), super::naming::named(&ctx.lab.lab_id, format!("me7lab-identity-{}", role.word())))
 }
 
 fn text(value: &Value, pointer: &str) -> String {
@@ -383,7 +393,9 @@ async fn server_ids(ctx: &StepCtx<'_>) -> Result<Option<String>, String> {
 /// set up. It lives and dies with the server, so another computer that
 /// continues the lab sees the domain as made, and does not make the weak
 /// spots again that Perception or you have fixed since.
-const DOMAIN_TAG: &str = "e7lab-domain";
+fn domain_tag(lab_id: &str) -> String {
+    super::naming::named(lab_id, "me7lab-domain")
+}
 
 fn domain_mark(ws_id: &str, weak: &[String]) -> String {
     format!("{ws_id}|{}", weak.join(","))
@@ -391,8 +403,8 @@ fn domain_mark(ws_id: &str, weak: &[String]) -> String {
 
 /// The weak spots set up in the domain made on this domain controller with
 /// this member server, when the domain controller carries the mark.
-pub fn marked_domain(dc: &Value, ws_id: &str) -> Option<Vec<String>> {
-    let mark = text(dc, &format!("/tags/{DOMAIN_TAG}"));
+pub fn marked_domain(lab_id: &str, dc: &Value, ws_id: &str) -> Option<Vec<String>> {
+    let mark = text(dc, &format!("/tags/{}", domain_tag(lab_id)));
     let (member, weak) = mark.split_once('|')?;
     (!ws_id.is_empty() && member == ws_id).then(|| weak.split(',').filter(|s| !s.is_empty()).map(str::to_owned).collect())
 }
@@ -400,7 +412,7 @@ pub fn marked_domain(dc: &Value, ws_id: &str) -> Option<Vec<String>> {
 /// Leaves the mark. Nothing depends on it on this computer, so a tag Azure
 /// refuses is only said.
 async fn mark_domain(ctx: &StepCtx<'_>, ws_id: &str, weak: &[String]) {
-    let tags = json!({ "operation": "Merge", "properties": { "tags": { DOMAIN_TAG: domain_mark(ws_id, weak) } } });
+    let tags = json!({ "operation": "Merge", "properties": { "tags": { (domain_tag(&ctx.lab.lab_id)): domain_mark(ws_id, weak) } } });
     let url = format!("{}/providers/Microsoft.Resources/tags/default?api-version=2021-04-01", vm_url(ctx, Role::Dc));
     if let Err(e) = ctx.api.call(Method::Patch, &url, Some(tags)).await {
         ctx.note(format!("Could not note on {} that its domain is made ({e}). Only another computer that continues this lab would use the note.", vm_name(&ctx.lab.lab_id, Role::Dc)));
@@ -471,7 +483,7 @@ impl IdentityServers {
     /// off: on this computer's record, or built from another computer.
     async fn still_there(ctx: &StepCtx<'_>) -> Result<bool, String> {
         let group = rg_url(ctx);
-        Ok(ctx.recorded(&group)? || ctx.api.get_opt(&group).await?.is_some_and(|g| !deleting(&g) && text(&g, "/tags/e7lab") == ctx.lab.lab_id))
+        Ok(ctx.recorded(&group)? || ctx.api.get_opt(&group).await?.is_some_and(|g| !deleting(&g) && super::naming::lab_of(&g) == ctx.lab.lab_id))
     }
 
     fn lines(ctx: &StepCtx<'_>, first: Option<(&str, &str)>, plan: Option<&str>) -> Vec<String> {
@@ -560,7 +572,7 @@ impl IdentityServers {
             return Ok(());
         }
         // The tag: another computer finished it and made the domain on it.
-        let unbuilt = |vm: Value| text(&vm, "/properties/provisioningState") == "Failed" && text(&vm, &format!("/tags/{DOMAIN_TAG}")).is_empty();
+        let unbuilt = |vm: Value| text(&vm, "/properties/provisioningState") == "Failed" && text(&vm, &format!("/tags/{}", domain_tag(&ctx.lab.lab_id))).is_empty();
         if !server(ctx, role).await?.is_some_and(unbuilt) {
             return Ok(());
         }
@@ -599,7 +611,7 @@ impl IdentityServers {
                 }
             }
         }
-        let template: Value = serde_json::from_str(TEMPLATE).map_err(|e| format!("Bad embedded template: {e}"))?;
+        let template: Value = serde_json::from_str(&super::naming::named(&ctx.lab.lab_id, TEMPLATE)).map_err(|e| format!("Bad embedded template: {e}"))?;
         let sizes = Self::region_sizes(ctx, role, existing.as_ref()).await;
         if sizes.is_empty() {
             return Err(format!("Azure has none of the server sizes the lab's domain uses open to this subscription in {region}. Choose another region in Lab options, or turn Active Directory and Defender for Identity off."));
@@ -793,17 +805,17 @@ impl Step for IdentityServers {
             Some(group) if deleting(group) => {
                 return Err(format!("Resource group {} is still being deleted. Choose Continue hydrating in a few minutes: the servers are then built again.", rg_name(&id)));
             }
-            Some(group) if !ctx.recorded(&rg)? && text(group, "/tags/e7lab") != id => {
+            Some(group) if !ctx.recorded(&rg)? && super::naming::lab_of(group) != id => {
                 return Err(format!("Resource group {} exists but was not made by lab {id}. Delete or rename it in the Azure portal, then choose Continue hydrating.", rg_name(&id)));
             }
             Some(_) => ctx.adopt(&label, &rg, None)?,
             None => {
                 // A new group: nothing of the servers before it is kept.
-                for key in [DOMAIN_FOR_KEY, DC_SIZE_KEY, WS_SIZE_KEY, WEAKNESSES_KEY, MDE_KEY] {
+                for key in [DOMAIN_FOR_KEY, DC_SIZE_KEY, WS_SIZE_KEY, WEAKNESSES_KEY, MDE_KEY, MDE_OWN_KEY] {
                     ctx.journal.delete_output(&id, key)?;
                 }
                 let entry = if ctx.recorded(&rg)? { None } else { Some(ctx.record_first(&Change::Created { label, delete_url: rg.clone(), purge_url: None })?) };
-                if let Err(e) = ctx.api.call(Method::Put, &rg, Some(json!({ "location": ctx.lab.options.region, "tags": { "e7lab": id, "e7lab-identity": "lab", "managed-by": "E7 Lab Hydrator" } }))).await {
+                if let Err(e) = ctx.api.call(Method::Put, &rg, Some(json!({ "location": ctx.lab.options.region, "tags": { (super::naming::tag(&id)): id, (super::naming::named(&id, "me7lab-identity")): "lab", "managed-by": super::naming::named(&id, "Microsoft ME7 Lab Hydrator") } }))).await {
                     if let Some(entry) = entry {
                         ctx.abandon(entry, &e)?;
                     }
@@ -917,7 +929,7 @@ impl IdentityDomain {
         let id = |vm: &Option<Value>| vm.as_ref().map(|v| text(v, "/properties/vmId")).filter(|id| !id.is_empty());
         let (Some(dc_id), Some(ws_id)) = (id(&dc), id(&ws)) else { return Ok(None) };
         let ids = format!("{dc_id}|{ws_id}");
-        let marked = dc.as_ref().and_then(|dc| marked_domain(dc, &ws_id));
+        let marked = dc.as_ref().and_then(|dc| marked_domain(&ctx.lab.lab_id, dc, &ws_id));
         let on_record = ctx.output(DOMAIN_FOR_KEY)?.as_deref() == Some(ids.as_str());
         let weak = if on_record {
             ctx.output(WEAKNESSES_KEY)?.map(|w| w.split(',').filter(|s| !s.is_empty()).map(str::to_owned).collect()).unwrap_or_default()
@@ -984,7 +996,7 @@ impl Step for IdentityDomain {
         Ok(Inspection::Needed {
             changes: vec![
                 format!("Make {dc} the domain controller of a new forest, {domain} (NetBIOS {}), and restart it once (about 15 minutes)", netbios_name(id)),
-                "Add the lab's users and groups in OU E7 Lab, and turn on the Windows auditing Defender for Identity reads".into(),
+                format!("Add the lab's users and groups in OU {}, and turn on the Windows auditing Defender for Identity reads", super::naming::named(&ctx.lab.lab_id, "ME7 Lab")),
                 format!("Join {ws} to the domain with a join account whose password is new for this join, and restart it once"),
                 "Set up the weak spots on purpose: an admin whose password never expires, an admin nobody uses, an admin service account with a service principal name, and unconstrained delegation on the member server".into(),
             ],
@@ -1159,6 +1171,9 @@ pub struct IdentitySensor;
 /// tenant the app was tested in.
 const MDE_OWN_AFTER: u32 = 30;
 const MDE_WAIT: u32 = 90;
+/// How long it waits before it runs the onboarding on a server again, in
+/// minutes: the server's Defender service may still be starting.
+const MDE_RETRY: u32 = 10;
 /// How long it waits for the sensor to run: the first activation in a
 /// tenant can take up to an hour.
 const SENSOR_WAIT: u32 = 75;
@@ -1196,12 +1211,19 @@ impl IdentitySensor {
         }
     }
 
-    /// Onboards a server with the subscription's onboarding package.
-    async fn onboard(ctx: &StepCtx<'_>, role: Role, package: &str) -> Result<bool, String> {
+    /// Onboards a server with the subscription's onboarding package. Whether
+    /// it worked shows in the next look at the server.
+    async fn onboard(ctx: &StepCtx<'_>, role: Role, package: &str) -> Result<(), String> {
         let vm = vm_name(&ctx.lab.lab_id, role);
         ctx.note(format!("Defender for Servers has not onboarded {vm} yet: onboarding it to Defender for Endpoint with the subscription's onboarding package."));
         let output = run(ctx, role, "Onboarding to Defender for Endpoint", scripts::MDE_ONBOARD, &RunInput { parameters: &[("Package", package)], ..Default::default() }, 10).await?;
-        Ok(said(&output, "ONBOARDED").as_deref() == Some("1"))
+        // Exit code 15: the service did not start, as while it is still
+        // starting. Microsoft's advice is to run the script again.
+        if let Some(code) = said(&output, "SCRIPT") {
+            let service = said(&output, "SENSE").unwrap_or_else(|| "Unknown".into());
+            ctx.note(format!("The Defender for Endpoint onboarding script on {vm} ended with exit code {code} (service Sense: {service}). The app tries again in {MDE_RETRY} minutes."));
+        }
+        Ok(())
     }
 
     /// What the app asks you to do when nothing onboards the servers: no
@@ -1218,7 +1240,10 @@ impl IdentitySensor {
     /// Waits until both servers are onboarded to Defender for Endpoint.
     async fn endpoint(ctx: &StepCtx<'_>) -> Result<(), String> {
         let started = tokio::time::Instant::now();
-        let mut own_tried = false;
+        // A run that continues one that onboarded the servers itself does not
+        // wait for Defender for Servers all over again.
+        let own_before = ctx.output(MDE_OWN_KEY)?.is_some();
+        let mut again_at = None;
         loop {
             let mut left = Vec::new();
             for role in [Role::Dc, Role::Ws] {
@@ -1236,8 +1261,9 @@ impl IdentitySensor {
             let names: Vec<String> = left.iter().map(|r| vm_name(&ctx.lab.lab_id, *r)).collect();
             // Servers no Defender for Servers plan covers are the app's to onboard.
             let ours = ctx.output(MDE_KEY)?.as_deref() == Some("onboarded");
-            if !own_tried && (ours || minute >= MDE_OWN_AFTER) {
-                own_tried = true;
+            let own_at = again_at.unwrap_or(if ours || own_before { 0 } else { MDE_OWN_AFTER });
+            if minute >= own_at {
+                again_at = Some(minute + MDE_RETRY);
                 let package = match Self::package(ctx).await {
                     Ok(package) => package,
                     // The servers are the app's to onboard and the package could
@@ -1252,6 +1278,7 @@ impl IdentitySensor {
                 };
                 match package {
                     Ok(package) => {
+                        ctx.set_output(MDE_OWN_KEY, "1")?;
                         for role in &left {
                             Self::onboard(ctx, *role, &package).await?;
                         }
@@ -1479,7 +1506,7 @@ pub fn activity_sentence(activity: &str) -> Option<&'static str> {
         "smb-session-enumeration" => "Asked the domain controller for its SMB sessions (NetSessionEnum).",
         "dns-zone-transfer" => "Asked the domain controller for a DNS zone transfer of the domain.",
         "password-spray" => "Tried one wrong password for each of 10 lab users (a password spray that locks nobody out).",
-        "honeytoken-sign-in" => "Tried to sign in with the decoy account e7lab-honeytoken.",
+        "honeytoken-sign-in" => "Tried to sign in with the lab's decoy account (a honeytoken).",
         _ => return None,
     })
 }
@@ -1509,7 +1536,7 @@ impl IdentitySignals {
     async fn new_password(ctx: &StepCtx<'_>) -> Result<String, String> {
         let password = random_password();
         crate::activitylog::hide(&password);
-        let input = RunInput { parameters: &[("Account", EMPLOYEE)], secrets: &[("NewPassword", &password)], ..Default::default() };
+        let input = RunInput { parameters: &[("Account", &employee(&ctx.lab.lab_id))], secrets: &[("NewPassword", &password)], ..Default::default() };
         run(ctx, Role::Dc, "Preparing the employee account", scripts::PASSWORD, &input, 5).await?;
         Ok(password)
     }
@@ -1518,12 +1545,13 @@ impl IdentitySignals {
         let id = &ctx.lab.lab_id;
         let (domain, dc) = (domain_name(id), computer_name(id, Role::Dc));
         let dc_fqdn = format!("{dc}.{domain}");
-        let spray = spray_users();
-        let account = format!("{}\\{EMPLOYEE}", netbios_name(id));
+        let spray = spray_users(id);
+        let account = format!("{}\\{}", netbios_name(id), employee(id));
+        let honeytoken = honeytoken(id);
         // The script names the employee's account in every call that reaches
         // the domain controller: Azure's run-as process may have no network
         // sign-in of its own (seen live: LDAP refused it).
-        let parameters = [("DomainName", domain.as_str()), ("DcName", dc_fqdn.as_str()), ("DcIp", DC_IP), ("Honeytoken", HONEYTOKEN), ("Spray", spray.as_str()), ("Employee", account.as_str())];
+        let parameters = [("DomainName", domain.as_str()), ("DcName", dc_fqdn.as_str()), ("DcIp", DC_IP), ("Honeytoken", honeytoken.as_str()), ("Spray", spray.as_str()), ("Employee", account.as_str())];
         let secrets = [("EmployeePassword", password)];
         // As the employee, the way an attacker on that account would.
         let as_employee = RunInput { parameters: &parameters, secrets: &secrets, run_as: Some((&account, password)) };
@@ -1568,8 +1596,10 @@ impl Step for IdentitySignals {
         }
         Ok(Inspection::Needed {
             changes: vec![format!(
-                "From {} as {EMPLOYEE}: account enumeration, SAMR, LDAP and SMB reconnaissance, a DNS zone transfer attempt, one wrong password for each of 10 lab users, and a sign-in attempt with the decoy account {HONEYTOKEN}",
-                computer_name(&ctx.lab.lab_id, Role::Ws)
+                "From {} as {}: account enumeration, SAMR, LDAP and SMB reconnaissance, a DNS zone transfer attempt, one wrong password for each of 10 lab users, and a sign-in attempt with the decoy account {}",
+                computer_name(&ctx.lab.lab_id, Role::Ws),
+                employee(&ctx.lab.lab_id),
+                honeytoken(&ctx.lab.lab_id)
             )],
         })
     }
@@ -1822,7 +1852,7 @@ pub struct IdentityView {
     pub monthly_usd: u32,
     pub thresholds_url: &'static str,
     pub tags_url: &'static str,
-    pub honeytoken: &'static str,
+    pub honeytoken: String,
     /// Queries to paste into Defender advanced hunting to see the signals arrive.
     pub queries: Vec<super::hunting::HuntingQuery>,
 }
@@ -1853,7 +1883,7 @@ pub fn view(journal: &Journal, lab_id: &str) -> Result<IdentityView, String> {
         monthly_usd: recorded_usd(journal, lab_id)?,
         thresholds_url: THRESHOLDS_PORTAL,
         tags_url: TAGS_PORTAL,
-        honeytoken: HONEYTOKEN,
+        honeytoken: honeytoken(lab_id),
         queries: step_queries(SIGNALS_STEP, lab_id),
     })
 }

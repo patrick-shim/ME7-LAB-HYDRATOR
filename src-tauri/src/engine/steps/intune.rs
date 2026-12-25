@@ -355,7 +355,7 @@ impl Step for MdeOnboardingPolicy {
         // devices; an EDR policy left from another lab does not count, nor
         // one that offboards devices.
         let group_id = ctx.output("groupId")?.unwrap_or_default();
-        let ours = format!("E7 Lab {} EDR onboarding", ctx.lab.lab_id);
+        let ours = edr_policy_name(&ctx.lab.lab_id);
         let mut edr = None;
         for p in policies.iter().filter(|p| windows_edr(p) && edr_targets_lab(p, &group_id)) {
             if s(p, "name") == ours || matches!(edr_package(ctx.api, &s(p, "id")).await.as_deref(), Some("autofromconnector" | "onboard")) {
@@ -376,7 +376,7 @@ impl Step for MdeOnboardingPolicy {
 
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
         let group_id = ctx.require_output("groupId")?;
-        let name = format!("E7 Lab {} EDR onboarding", ctx.lab.lab_id);
+        let name = edr_policy_name(&ctx.lab.lab_id);
         let assign = |id: String| async move {
             ctx.api
                 .call(Method::Post, &format!("{GRAPH}/beta/deviceManagement/configurationPolicies/{id}/assign"), Some(json!({
@@ -443,7 +443,7 @@ impl Step for MdeOnboardingPolicy {
                 .api
                 .call(Method::Post, &format!("{GRAPH}/beta/deviceManagement/configurationPolicies/{}/createCopy", s(source, "id")), Some(json!({
                     "displayName": name,
-                    "description": format!("Onboards {} devices to Defender for Endpoint. Managed by E7 Lab Hydrator.", ctx.lab.group_name())
+                    "description": crate::engine::naming::named(&ctx.lab.lab_id, format!("Onboards {} devices to Defender for Endpoint. Managed by Microsoft ME7 Lab Hydrator.", ctx.lab.group_name()))
                 })))
                 .await;
             let copy = match copy {
@@ -501,12 +501,17 @@ pub fn edr_package_of(settings: &[Value]) -> Option<String> {
     })
 }
 
+/// The lab's EDR policy, made by the app or by hand under this name.
+pub fn edr_policy_name(lab_id: &str) -> String {
+    crate::engine::naming::named(lab_id, format!("ME7 Lab {lab_id} EDR onboarding"))
+}
+
 /// Intune EDR policy (Windows) with the onboarding package "Auto from connector".
 /// The connector secret is sent as a placeholder; Intune replaces it.
 pub fn edr_policy_body(name: &str) -> Value {
     json!({
         "name": name,
-        "description": "Onboards lab devices to Microsoft Defender for Endpoint through the Intune connector. Managed by E7 Lab Hydrator.",
+        "description": "Onboards lab devices to Microsoft Defender for Endpoint through the Intune connector. Managed by Microsoft ME7 Lab Hydrator.",
         "platforms": "windows10",
         "technologies": "mdm,microsoftSense",
         "roleScopeTagIds": ["0"],

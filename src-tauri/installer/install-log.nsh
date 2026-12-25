@@ -1,13 +1,13 @@
-; E7 Lab Hydrator: the installer's own log.
+; Microsoft ME7 Lab Hydrator: the installer's own log.
 ;
-; %LOCALAPPDATA%\E7LabHydrator\logs\install.log (UTF-16, for Notepad), next to
+; %LOCALAPPDATA%\ME7LabHydrator\logs\install.log (UTF-16, for Notepad), next to
 ; prerequisites.log. Both the two-chip wrapper and the setup it starts write
 ; to it, so support can see what happened when an install did not work: the
 ; command line, the chip, WebView2, exit codes, and in an install someone
 ; watches the whole details list. Over 512 KB the old log becomes install.1.log.
 ;
-;   ${E7Log} "text"     one line with the date and time
-;   Call E7LogDetails    the installer page's details list (only while the
+;   ${ME7Log} "text"     one line with the date and time
+;   Call ME7LogDetails    the installer page's details list (only while the
 ;                        install page is showing: at the end of a section, or
 ;                        in .onInstFailed)
 
@@ -20,20 +20,20 @@
 !ifndef LVM_GETITEMTEXTW
   !define LVM_GETITEMTEXTW 0x1073
 !endif
-!define E7_LOG_DIR "$LOCALAPPDATA\E7LabHydrator\logs"
-!define E7_LOG_FILE "$LOCALAPPDATA\E7LabHydrator\logs\install.log"
+!define ME7_LOG_DIR "$LOCALAPPDATA\ME7LabHydrator\logs"
+!define ME7_LOG_FILE "$LOCALAPPDATA\ME7LabHydrator\logs\install.log"
 
-!macro E7_LOG_LINE TEXT
+!macro ME7_LOG_LINE TEXT
   Push `${TEXT}`
-  Call E7LogLine
+  Call ME7LogLine
 !macroend
-!define E7Log `!insertmacro E7_LOG_LINE`
+!define ME7Log `!insertmacro ME7_LOG_LINE`
 
 ; Opens install.log for appending into $R1 ("" when it cannot be opened).
-Function E7LogOpen
-  CreateDirectory "${E7_LOG_DIR}"
+Function ME7LogOpen
+  CreateDirectory "${ME7_LOG_DIR}"
   ClearErrors
-  FileOpen $R1 "${E7_LOG_FILE}" a
+  FileOpen $R1 "${ME7_LOG_FILE}" a
   ${If} ${Errors}
     StrCpy $R1 ""
     Return
@@ -41,10 +41,10 @@ Function E7LogOpen
   FileSeek $R1 0 END $R2
   ${If} $R2 > 524288
     FileClose $R1
-    Delete "${E7_LOG_DIR}\install.1.log"
-    Rename "${E7_LOG_FILE}" "${E7_LOG_DIR}\install.1.log"
+    Delete "${ME7_LOG_DIR}\install.1.log"
+    Rename "${ME7_LOG_FILE}" "${ME7_LOG_DIR}\install.1.log"
     ClearErrors
-    FileOpen $R1 "${E7_LOG_FILE}" w
+    FileOpen $R1 "${ME7_LOG_FILE}" w
     ${If} ${Errors}
       StrCpy $R1 ""
       Return
@@ -56,7 +56,7 @@ Function E7LogOpen
   ${EndIf}
 FunctionEnd
 
-Function E7LogLine
+Function ME7LogLine
   Exch $R0
   Push $R1
   Push $R2
@@ -66,7 +66,7 @@ Function E7LogLine
   Push $R6
   Push $R7
   Push $R8
-  Call E7LogOpen
+  Call ME7LogOpen
   ${If} $R1 != ""
     ${GetTime} "" "L" $R2 $R3 $R4 $R5 $R6 $R7 $R8
     FileWriteUTF16LE $R1 "$R4-$R3-$R2 $R6:$R7:$R8  $R0$\r$\n"
@@ -84,7 +84,7 @@ Function E7LogLine
 FunctionEnd
 
 ; The details list of the install page, line by line.
-Function E7LogDetails
+Function ME7LogDetails
   Push $0
   Push $1
   Push $2
@@ -99,7 +99,7 @@ Function E7LogDetails
   ${If} $0 <> 0
     SendMessage $0 ${LVM_GETITEMCOUNT} 0 0 $4
     ${If} $4 > 0
-      Call E7LogOpen
+      Call ME7LogOpen
       ${If} $R1 != ""
         FileWriteUTF16LE $R1 "  Details:$\r$\n"
         System::Call '*(&w${NSIS_MAX_STRLEN})p.r3'

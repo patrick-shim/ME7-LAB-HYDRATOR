@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { T, t, tx } from "../i18n";
+import { named } from "../naming";
 import { Icon, engineError, openLink } from "../ui";
 import { FOUNDRY_URL } from "../lab-links";
 import { useLabStatus } from "../lab-reads";
@@ -17,8 +18,8 @@ export const AGENT_REQUESTS_URL = "https://admin.cloud.microsoft/?#/agents/all/r
 /** The longest message the app sends (as the engine checks). */
 export const MAX_MESSAGE = 2000;
 
-export const agentName = (labId: string) => `e7lab-${labId}-helpdesk`;
-export const publishedName = (labId: string) => `E7 Lab helpdesk ${labId}`;
+export const agentName = (labId: string) => named(labId, `me7lab-${labId}-helpdesk`);
+export const publishedName = (labId: string) => named(labId, `ME7 Lab helpdesk ${labId}`);
 
 /** One line of the conversation: what you asked, or the agent's answer (or why there is none). */
 export interface Turn {

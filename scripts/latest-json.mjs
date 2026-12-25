@@ -21,9 +21,9 @@ if (repo === endpoint) throw new Error(`Unexpected updater endpoint: ${endpoint}
 
 // Updater platform key -> the versioned file the release publishes.
 const files = {
-  "windows-x86_64": `E7-Lab-Hydrator-${version}-windows-x64-setup.exe`,
-  "windows-aarch64": `E7-Lab-Hydrator-${version}-windows-arm64-setup.exe`,
-  "darwin-aarch64": `E7-Lab-Hydrator-${version}-macos-apple-silicon.app.tar.gz`,
+  "windows-x86_64": `ME7-Lab-Hydrator-${version}-windows-x64-setup.exe`,
+  "windows-aarch64": `ME7-Lab-Hydrator-${version}-windows-arm64-setup.exe`,
+  "darwin-aarch64": `ME7-Lab-Hydrator-${version}-macos-apple-silicon.app.tar.gz`,
 };
 
 // Each signature must verify with the key installed apps trust: otherwise
@@ -40,7 +40,7 @@ for (const [key, file] of Object.entries(files)) {
 }
 
 const notesFile = new URL(`../docs/releases/${version}.md`, import.meta.url);
-const notes = existsSync(notesFile) ? readFileSync(notesFile, "utf8").trim() : `E7 Lab Hydrator ${version}`;
+const notes = existsSync(notesFile) ? readFileSync(notesFile, "utf8").trim() : `Microsoft ME7 Lab Hydrator ${version}`;
 
 const latest = { version, notes, pub_date: new Date().toISOString(), platforms };
 writeFileSync(join(dir, "latest.json"), JSON.stringify(latest, null, 2) + "\n");

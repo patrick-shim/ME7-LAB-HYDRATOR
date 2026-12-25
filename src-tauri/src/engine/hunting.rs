@@ -34,11 +34,12 @@ pub struct HuntingQuery {
 }
 
 /// Every VM this lab builds has a name that starts with this: the first
-/// name (`default_vm_name`: e7-MMDD-HHMM, or e7lab- and an earlier lab's
-/// id), then nothing, or -2 to -9 when a rebuild had to pick another name. Defender reports the computer name, sometimes with the domain after
-/// it, so the queries match on this start rather than on one exact name.
+/// name (`default_vm_name`: me7-MMDD-HHMM), then nothing, or -2 to -9 when a
+/// rebuild had to pick another name. Defender reports the computer name,
+/// sometimes with the domain after it, so the queries match on this start
+/// rather than on one exact name.
 pub fn vm_prefix(lab_id: &str) -> String {
-    safe(&super::default_vm_name(lab_id).chars().take(12).collect::<String>())
+    safe(&super::vm_name_base(lab_id))
 }
 
 /// Since when Defender records can belong to the lab's current VM (RFC 3339):
@@ -371,9 +372,9 @@ mod tests {
         // Windows checkouts may turn the guide's line endings into CRLF.
         let guide = include_str!("../../../docs/follow-up-guide.md").replace("\r\n", "\n");
         for query in for_step("local-agents", Some(&vms("PREFIX"))) {
-            let text = query.text.replace("PREFIX", "e7lab-<id>");
+            let text = query.text.replace("PREFIX", "me7-MMDD-HHMM");
             assert!(guide.contains(&format!("```kusto\n{text}\n```")), "docs/follow-up-guide.md lacks:\n{text}");
-            let title = query.title.replace("PREFIX", "e7lab-<id>");
+            let title = query.title.replace("PREFIX", "me7-MMDD-HHMM");
             assert!(guide.contains(&format!("**{title}**")), "docs/follow-up-guide.md lacks the title {title}");
         }
         assert!(guide.contains("| where Timestamp > datetime("), "the guide says how the app limits a rebuilt lab's queries");

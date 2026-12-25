@@ -17,9 +17,9 @@ use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 
 const WINDOW: &str = "defender-portal";
 const ORIGIN: &str = "https://security.microsoft.com";
-const RESULT_PREFIX: &str = "E7RESULT:";
+const RESULT_PREFIX: &str = "ME7RESULT:";
 /// How the readiness probe's answer starts.
-const READY_PREFIX: &str = "E7READY-";
+const READY_PREFIX: &str = "ME7READY-";
 const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(300);
 const ACTION_TIMEOUT: Duration = Duration::from_secs(300);
 
@@ -92,7 +92,7 @@ const __call = async (method, path, body, extra) => {
   if (r.status >= 400) throw new Error("Defender answered " + r.status + ".");
   return data;
 };
-const __reply = (id, value) => { const t = "E7RESULT:" + id + ":" + JSON.stringify(value); let n = 0; const set = () => { document.title = t; if (++n < 40) setTimeout(set, 250); }; set(); };
+const __reply = (id, value) => { const t = "ME7RESULT:" + id + ":" + JSON.stringify(value); let n = 0; const set = () => { document.title = t; if (++n < 40) setTimeout(set, 250); }; set(); };
 "#;
 
 /// Unified RBAC for every Defender workload. The portal's own calls (also
@@ -247,7 +247,7 @@ pub async fn run(app: &tauri::AppHandle, tenant: &str, action: Action) -> Result
             *WINDOW_TENANT.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = tenant.to_owned();
             let url = format!("{ORIGIN}/homepage?tid={}", urlencoding(tenant));
             WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::External(url.parse().map_err(|_| "Bad portal address.")?))
-                .title("Microsoft Defender — sign in once; E7 Lab Hydrator makes this one change")
+                .title("Microsoft Defender — sign in once; Microsoft ME7 Lab Hydrator makes this one change")
                 .inner_size(1100.0, 780.0)
                 // No cookies kept on disk: the sign-in ends with the window.
                 .incognito(true)
@@ -344,7 +344,7 @@ mod tests {
         assert!(same_tenant("11111111-1111-1111-1111-111111111111".to_uppercase().as_str(), lab));
         assert!(!same_tenant("", lab), "an unknown tenant is never assumed");
         assert!(!same_tenant("22222222-2222-2222-2222-222222222222", lab));
-        assert!(readiness_probe("E7READY-x").contains("TenantContext"));
+        assert!(readiness_probe("ME7READY-x").contains("TenantContext"));
     }
 
     /// A window keeps the title it was made with: without the handler no
@@ -353,13 +353,13 @@ mod tests {
     fn answers_come_from_the_pages_title_and_only_to_the_script_that_asked() {
         let (code, _) = include_str!("portal.rs").split_once("mod tests {").unwrap();
         assert!(code.contains(".on_document_title_changed(|_, title| hear(title))"));
-        hear("E7READY-a1:11111111-1111-1111-1111-111111111111".into());
+        hear("ME7READY-a1:11111111-1111-1111-1111-111111111111".into());
         hear("Home - Microsoft Defender".into());
-        assert_eq!(answer_to("E7READY-a1:").as_deref(), Some("11111111-1111-1111-1111-111111111111"), "the portal's own title does not hide it");
-        assert_eq!(answer_to("E7RESULT:b2:"), None);
-        hear("E7RESULT:b2:{\"ok\":true}".into());
-        assert_eq!(answer_to("E7RESULT:b2:").as_deref(), Some("{\"ok\":true}"));
-        assert_eq!(answer_to("E7RESULT:c3:"), None);
+        assert_eq!(answer_to("ME7READY-a1:").as_deref(), Some("11111111-1111-1111-1111-111111111111"), "the portal's own title does not hide it");
+        assert_eq!(answer_to("ME7RESULT:b2:"), None);
+        hear("ME7RESULT:b2:{\"ok\":true}".into());
+        assert_eq!(answer_to("ME7RESULT:b2:").as_deref(), Some("{\"ok\":true}"));
+        assert_eq!(answer_to("ME7RESULT:c3:"), None);
     }
 
     #[test]
@@ -467,9 +467,9 @@ const setTimeout = f => f();
 
 #[cfg(test)]
 #[test]
-#[ignore = "writes the scripts to E7_SCRIPT_DIR for a manual check in a signed-in page"]
+#[ignore = "writes the scripts to ME7_SCRIPT_DIR for a manual check in a signed-in page"]
 fn dump_scripts() {
-    let dir = std::env::var("E7_SCRIPT_DIR").unwrap();
+    let dir = std::env::var("ME7_SCRIPT_DIR").unwrap();
     let ws = Workspace { name: "law-e7lab-abc123".into(), customer_id: "00000000-0000-0000-0000-000000000001".into(), subscription_id: "00000000-0000-0000-0000-000000000002".into(), resource_group: "rg-e7lab-abc123".into(), region: "eastus2".into() };
     std::fs::write(format!("{dir}/intune.js"), script("t1", &Action::IntuneConnection)).unwrap();
     std::fs::write(format!("{dir}/connect.js"), script("t2", &Action::ConnectWorkspace(ws))).unwrap();

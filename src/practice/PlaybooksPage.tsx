@@ -39,6 +39,8 @@ export function PlaybooksPage({ lab, operation, focus, onFocused, onOptions, onE
     {view && <>
       <Part name="ready">
         <Row title={t("Playbooks")} text={t("{ready} of {total} playbooks have what they need in this lab.", { ready: view.playbooks.filter(item => item.state === "ready").length, total: view.playbooks.length })}><StateChip state={practiceState("playbooks", lab, null, view)} /></Row>
+        {chosen && sortedPlaybooks(view.playbooks).filter(item => item.state !== "ready").map(item => <Row key={item.name} title={item.name} text={tx(item.how)}>
+          <StateChip state={{ tone: item.state === "unavailable" ? "off" : "turn", text: t(STATES[item.state].label) }} /></Row>)}
         <Row title={t("New threat articles")} text={articles ? t("While this app is open and you are signed in, it starts Protect against a threat by itself when Microsoft publishes a threat article.") : t("This app can start Protect against a threat by itself when Microsoft publishes a threat article.")}>
           <StateChip state={{ tone: articles ? "ok" : "off", text: articles ? t("On") : t("Off in Lab options") }} /></Row>
         {!chosen && <OptionOff text={t("Perception scenarios are off for this lab. Turn them on in Lab options, then choose Continue hydrating on Hydrate.")} onOptions={onOptions} />}

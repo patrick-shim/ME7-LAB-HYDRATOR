@@ -1,19 +1,19 @@
-# Runs an E7 Lab Hydrator command and waits for it, printing its output here.
-# Example: .\e7lab.ps1 status --lab abc123
-# It calls e7lab.cmd in the folder the app is installed in (the installer
-# records it; the default is %LOCALAPPDATA%\E7 Lab Hydrator). Each argument is
+# Runs a Microsoft ME7 Lab Hydrator command and waits for it, printing its output here.
+# Example: .\me7lab.ps1 status --lab abc123
+# It calls me7lab.cmd in the folder the app is installed in (the installer
+# records it; the default is %LOCALAPPDATA%\Microsoft ME7 Lab Hydrator). Each argument is
 # quoted for cmd, so spaces and & | < > ^ (for example in a --url with a query
 # string) stay part of the argument, and the exit code is the command's.
 # One limit: cmd still expands %NAME% inside an argument when NAME is a
 # variable that is set, so write such text another way.
 $dir = $null
 foreach ($root in 'HKCU:', 'HKLM:') {
-    $dir = (Get-ItemProperty -Path "$root\Software\Patrick Shim\E7 Lab Hydrator" -ErrorAction SilentlyContinue).'(default)'
+    $dir = (Get-ItemProperty -Path "$root\Software\Patrick Shim\Microsoft ME7 Lab Hydrator" -ErrorAction SilentlyContinue).'(default)'
     if ($dir) { break }
 }
-if (-not $dir) { $dir = Join-Path $env:LOCALAPPDATA 'E7 Lab Hydrator' }
-$cmd = Join-Path $dir 'e7lab.cmd'
-if (-not (Test-Path $cmd)) { Write-Error "E7 Lab Hydrator is not installed ($cmd was not found)."; exit 1 }
+if (-not $dir) { $dir = Join-Path $env:LOCALAPPDATA 'Microsoft ME7 Lab Hydrator' }
+$cmd = Join-Path $dir 'me7lab.cmd'
+if (-not (Test-Path $cmd)) { Write-Error "Microsoft ME7 Lab Hydrator is not installed ($cmd was not found)."; exit 1 }
 
 # Quote one argument for cmd and for the app's own parser: backslashes before
 # a quote (and at the end) are doubled, and an embedded quote is written "".
