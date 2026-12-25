@@ -394,7 +394,7 @@ mod tests {
             "Microsoft did not finish the sign-in. Could not reach login.microsoftonline.com (network, proxy or timeout). Check the network connection (Wi-Fi, VPN or proxy), then sign in again.".to_owned(),
             "Microsoft did not finish the sign-in. Microsoft said: AADSTS50076: Due to a configuration change made by your administrator, you must use multi-factor authentication. Sign in again and finish the verification it asks for.".to_owned(),
             "Microsoft did not finish the sign-in. Microsoft said: AADSTS65001: The user or administrator has not consented to use the application. Choose Set up this tenant again on Connect, then sign in again.".to_owned(),
-            "Microsoft refused the sign-in. Microsoft said: AADSTS700016: Application was not found in the directory. The lab app was removed or disabled, the account is not in this tenant, or Conditional Access blocks it: choose Set up this tenant again on Connect, or ask the tenant's admin to allow the app for your account.".to_owned(),
+            "Microsoft refused the sign-in. Microsoft said: AADSTS700016: Application was not found in the directory. The lab app was removed or disabled, the account is disabled or not in this tenant, or Conditional Access blocks it: choose Set up this tenant again on Connect, or ask the tenant's admin to allow the app for your account.".to_owned(),
             "Microsoft did not finish the sign-in. Sign in again and finish the verification it asks for.".to_owned(),
             "Could not open your default browser. Check your default browser settings and retry sign-in.".to_owned(),
             SETUP_CANCELLED.to_owned(),

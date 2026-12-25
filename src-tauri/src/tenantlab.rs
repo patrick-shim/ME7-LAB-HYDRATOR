@@ -477,7 +477,7 @@ async fn beat_once(api: &dyn Api, mark: &Mark) -> Beat {
     if !missing {
         match write(api, &id, body(mark, true, Utc::now()), extension.is_some()).await {
             Err(ApiError::NotFound(_)) => {}
-            Err(ApiError::Failed(_)) => return Beat::Again,
+            Err(ApiError::Failed(_) | ApiError::SignedOut(_)) => return Beat::Again,
             Ok(()) | Err(ApiError::Permission(_)) => return Beat::Done,
         }
     }

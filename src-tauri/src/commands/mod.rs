@@ -156,9 +156,7 @@ pub(crate) async fn control_command(app: tauri::AppHandle, command: String, args
         // External attack surface: the panel, or one of its buttons (--action).
         "exposure" => match text("action") {
             None => value(exposure_view(lab()?, state()).await),
-            Some(action) if action == "protect" && args.get("yes").and_then(Value::as_bool) != Some(true) => {
-                Err(format!("{action} starts a Perception session, which Perception bills. Pass --yes."))
-            }
+            Some(action) if crate::engine::exposure::starts_a_session(&action) && args.get("yes").and_then(Value::as_bool) != Some(true) => Err(crate::engine::exposure::needs_yes(&action)),
             Some(action) => exposure_action(lab()?, action, text("host"), text("session"), state()).await,
         },
         // Not signed in here: say so, never "nothing missing".
@@ -174,7 +172,7 @@ pub(crate) async fn control_command(app: tauri::AppHandle, command: String, args
                 crate::cli::forget_refresh(&lab)?;
                 return Ok(json!({ "signedOut": false, "forgotten": lab }));
             }
-            sign_out(app.clone(), state()).await?;
+            sign_out(app.clone(), lab.clone(), state()).await?;
             let _ = app.emit("session-ended", json!({ "labId": lab, "reason": "Signed out from the command line; the sign-in kept on this computer is forgotten." }));
             Ok(json!({ "signedOut": true, "forgotten": lab }))
         }

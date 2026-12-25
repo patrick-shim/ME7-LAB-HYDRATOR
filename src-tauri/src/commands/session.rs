@@ -330,19 +330,18 @@ pub(crate) fn stop_operation(lab_id: String) -> Result<String, String> {
 }
 
 #[tauri::command]
-pub(crate) async fn sign_out(app: tauri::AppHandle, state: State<'_, AppState>) -> Result<(), String> {
+pub(crate) async fn sign_out(app: tauri::AppHandle, lab_id: String, state: State<'_, AppState>) -> Result<(), String> {
     ensure_idle(&state)?;
     portal::close(&app);
     // Signing out forgets the sign-in kept on this computer (the window's,
-    // and cli sign-in --remember), so nothing of it stays here.
-    let lab = state.session.lock().await.as_ref().map(|s| s.lab_id.clone());
+    // and cli sign-in --remember), so nothing of it stays here. The lab is
+    // named by the caller: when the credential store refuses, Sign out again
+    // still knows which sign-in to forget.
     // The session goes first: a renewal saves a rotated sign-in only through
     // it, so none can come after the forget and bring the sign-in back.
     cancel_sign_in(state).await?;
-    if let Some(lab) = lab {
-        cli::forget_refresh(&lab)?;
-        activitylog::write(&lab, "note", "", "Signed out; the sign-in kept on this computer is forgotten.");
-    }
+    cli::forget_refresh(&lab_id)?;
+    activitylog::write(&lab_id, "note", "", "Signed out; the sign-in kept on this computer is forgotten.");
     Ok(())
 }
 

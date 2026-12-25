@@ -15,6 +15,7 @@ use crate::engine::{DehydrateReport, LabContext};
 use crate::engine::journal::Journal;
 use crate::profiles::ProfileStore;
 use crate::state::AppState;
+use tokio_util::sync::CancellationToken;
 use serde_json::json;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
@@ -894,4 +895,19 @@ fn a_missing_app_registration_stops_a_sign_in_before_the_browser_opens() {
         let source = source.replace("\r\n", "\n");
         assert!(source.contains("if result.fresh {\n") && source.contains("auth::note_registration_made(&result.app_id);"), "{file}");
     }
+}
+
+/// Two setups at once: the end of the one that was replaced leaves Cancel to the other.
+#[tokio::test]
+async fn a_replaced_setup_leaves_the_other_s_cancel_in_place() {
+    let slot = tokio::sync::Mutex::new(None);
+    let (first, second) = (CancellationToken::new(), CancellationToken::new());
+    slot.lock().await.replace(first.clone());
+    if let Some(previous) = slot.lock().await.replace(second.clone()) {
+        previous.cancel();
+    }
+    super::labs::give_back(slot.lock().await, &first);
+    assert!(slot.lock().await.is_some());
+    super::labs::give_back(slot.lock().await, &second);
+    assert!(slot.lock().await.is_none());
 }

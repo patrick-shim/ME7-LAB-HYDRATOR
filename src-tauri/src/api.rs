@@ -61,6 +61,9 @@ impl ApiResponse {
 pub enum ApiError {
     /// 401/403: the signed-in identity or app lacks a permission.
     Permission(String),
+    /// Nobody is signed in, or Microsoft asks for the sign-in again: there
+    /// was no token, so nothing was sent and nothing is known about permissions.
+    SignedOut(String),
     /// 404 on an object we expected.
     NotFound(String),
     /// Any other failure. Response bodies are summarised, never echoed whole.
@@ -71,7 +74,7 @@ impl ApiError {
     /// The HTTP status in the message, if Microsoft answered.
     pub fn status(&self) -> Option<u16> {
         let text = match self {
-            ApiError::Permission(m) | ApiError::NotFound(m) | ApiError::Failed(m) => m,
+            ApiError::Permission(m) | ApiError::SignedOut(m) | ApiError::NotFound(m) | ApiError::Failed(m) => m,
         };
         let at = text.find(" returned ")? + " returned ".len();
         text[at..].chars().take(3).collect::<String>().parse().ok()
@@ -82,7 +85,7 @@ impl ApiError {
     /// with an earlier try whose answer was lost), or no token to send it with.
     pub fn definitely_refused(&self) -> bool {
         match self {
-            ApiError::Permission(_) | ApiError::NotFound(_) => true,
+            ApiError::Permission(_) | ApiError::SignedOut(_) | ApiError::NotFound(_) => true,
             ApiError::Failed(m) => !m.contains(BUSY_ADVICE) && self.status().is_some_and(|s| (400..500).contains(&s) && s != 408 && s != 429),
         }
     }
@@ -93,7 +96,7 @@ impl std::fmt::Display for ApiError {
         match self {
             ApiError::Permission(m) => write!(f, "Permission required: {m}"),
             ApiError::NotFound(m) => write!(f, "Not found: {m}"),
-            ApiError::Failed(m) => write!(f, "{m}"),
+            ApiError::SignedOut(m) | ApiError::Failed(m) => write!(f, "{m}"),
         }
     }
 }
@@ -193,14 +196,16 @@ pub(crate) fn classify(method: Method, url: &str, response: ApiResponse) -> Resu
     let path = url::Url::parse(url).map(|u| u.path().to_owned()).unwrap_or_default();
     let detail = error_message(&response.body);
     let mut what = format!("{} {} returned {}{}", method.as_str(), path, response.status, detail);
-    if response.status == 429 {
-        // Already retried with Microsoft's own waits.
-        what.push_str(". ");
-        what.push_str(THROTTLED_ADVICE);
+    // Both were tried again before: with Microsoft's own waits, and for about two minutes.
+    let advice = if response.status == 429 {
+        Some(THROTTLED_ADVICE)
     } else if busy_conflict(response.status, &response.body.to_string()) {
-        // Already retried for about two minutes.
-        what.push_str(". ");
-        what.push_str(BUSY_ADVICE);
+        Some(BUSY_ADVICE)
+    } else {
+        None
+    };
+    if let Some(advice) = advice {
+        what = format!("{} {advice}", crate::engine::closed(&what));
     }
     let code = response.body.get("error").and_then(|e| e.get("code")).and_then(Value::as_str).unwrap_or_default();
     Err(match response.status {
@@ -214,7 +219,8 @@ pub(crate) fn classify(method: Method, url: &str, response: ApiResponse) -> Resu
 /// Microsoft error envelopes carry a code and a human message; keep only those.
 fn error_message(body: &Value) -> String {
     let error = body.get("error").unwrap_or(body);
-    let code = error.get("code").and_then(Value::as_str).unwrap_or("");
+    // Some services repeat the status as the code: it is said once.
+    let code = error.get("code").and_then(Value::as_str).filter(|code| !code.bytes().all(|b| b.is_ascii_digit())).unwrap_or("");
     let message = error.get("message").and_then(Value::as_str).unwrap_or("");
     // Intune puts its own JSON in the message: keep its words and the
     // Activity ID support asks for, not the JSON or its internal URL.
@@ -624,7 +630,8 @@ impl HttpApi {
     /// After a request that got no answer: waits when it can be sent again,
     /// or says why it is not.
     async fn wait_for_network(&self, method: Method, url: &str, error: &reqwest::Error, attempt: u32, token: &str) -> Result<(), ApiError> {
-        let kind = if error.is_timeout() { "timed out" } else if error.is_connect() { "could not connect" } else { "network error" };
+        // A connection that timed out was never made: the address does not answer.
+        let kind = if error.is_connect() { "could not connect" } else if error.is_timeout() { "timed out" } else { "network error" };
         let origin = origin_of(url);
         // No connection means the request never left this computer, so even a
         // create is safe to send again. A request that may have reached
@@ -894,6 +901,13 @@ impl Api for FakeApi {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_throttled_answer_is_said_once_and_ends_each_sentence_once() {
+        let answer = ApiResponse { status: 429, body: json!({ "error": { "code": "429", "message": "Too many requests. Please retry." } }), follow: None };
+        let said = classify(Method::Post, &format!("{ARM}/x/query"), answer).unwrap_err().to_string();
+        assert_eq!(said, format!("POST /x/query returned 429: Too many requests. Please retry. {THROTTLED_ADVICE}"));
+    }
 
     #[test]
     fn an_intune_refusal_names_the_token_but_never_shows_it() {

@@ -175,6 +175,14 @@ impl NoToken {
             _ => self.message(resource),
         }
     }
+
+    /// Only signing in helps: nothing is said about the app's permissions.
+    fn asks_to_sign_in(&self) -> bool {
+        match self {
+            NoToken::SignedOut | NoToken::CannotRenew(_) => true,
+            NoToken::Refused(why) => why.asks_to_sign_in(),
+        }
+    }
 }
 
 /// The session's access token for `resource`, renewed when it ran out. The
@@ -244,7 +252,7 @@ impl TokenSource for SessionTokens {
             if matches!(why, NoToken::Refused(_)) {
                 activitylog::note(&self.lab_id, "", &format!("Access refused: {message}"));
             }
-            ApiError::Permission(message)
+            if why.asks_to_sign_in() { ApiError::SignedOut(message) } else { ApiError::Permission(message) }
         })
     }
 
@@ -368,6 +376,19 @@ mod tests {
         assert!(all.iter().all(|t| matches!(t, Err(NoToken::Refused(RefreshError::Network)))));
         assert_eq!(asked.load(Ordering::SeqCst), 1);
         assert!(ask(&session, &asked, Ok("azure")).await.is_ok());
+    }
+
+    /// The run reads an ended sign-in apart from a permission the app lacks.
+    #[tokio::test]
+    async fn only_a_refusal_that_signing_in_fixes_says_the_sign_in_ended() {
+        let refused = |reason: &str| NoToken::Refused(RefreshError::Refused(reason.into()));
+        assert!(NoToken::SignedOut.asks_to_sign_in());
+        assert!(refused(" Microsoft said: AADSTS700082: expired.").asks_to_sign_in());
+        for other in [refused(" Microsoft said: AADSTS65001: no consent."), refused(" Microsoft said: AADSTS53003: blocked."), NoToken::Refused(RefreshError::Network)] {
+            assert!(!other.asks_to_sign_in());
+        }
+        let tokens = SessionTokens { session: Arc::default(), lab_id: "abc123".into(), write: false };
+        assert_eq!(tokens.token(Audience::Graph).await, Err(ApiError::SignedOut(signed_out_message())));
     }
 
     #[tokio::test(start_paused = true)]

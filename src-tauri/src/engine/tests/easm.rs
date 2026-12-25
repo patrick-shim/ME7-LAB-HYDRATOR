@@ -89,9 +89,9 @@ async fn discovery_starts_from_the_hosts_and_sets_aside_the_rest() {
     api.expect(Method::Get, "/discoGroups/e7lab-abc123?", 200, json!({ "name": "e7lab-abc123", "seeds": [{ "kind": "host", "name": "juice.contoso.com" }] }))
         .expect(Method::Get, "/discoGroups/e7lab-abc123/runs", 200, json!({ "value": [{ "state": "completed", "submittedDate": "2026-12-24T10:00:00Z" }] }))
         .expect(Method::Get, "/assets?filter=", 200, json!({ "value": [{ "kind": "domain", "name": "contoso.com" }] }))
-        .expect(Method::Post, "/assets?filter=", 200, json!({ "id": "task-1", "state": "pending" }))
-        .expect(Method::Get, "/discoGroups/e7lab-abc123/runs", 200, json!({ "value": [{ "state": "completed", "submittedDate": "2026-12-24T10:00:00Z" }] }));
-    EasmDiscovery.apply(&ctx).await.unwrap();
+        .expect(Method::Post, "/assets?filter=", 200, json!({ "id": "task-1", "state": "pending" }));
+    // What it confirmed is for the page that reads it: nothing here says that it found none.
+    assert_eq!(EasmDiscovery.apply(&ctx).await.unwrap(), "Discovery finished: the Perception scenarios page shows what EASM found.");
     let dismissed = api.calls_matching(Method::Post, "/assets?filter=");
     assert_eq!(dismissed.len(), 1);
     assert_eq!(dismissed[0].as_ref().unwrap()["state"], "dismissed");

@@ -1094,4 +1094,39 @@ async fn a_perception_read_that_failed_is_not_perception_off() {
         api.expect(Method::Get, "agenticSecurity/playbookDefinitions", status, json!({ "value": [{ "id": "p1" }] }));
         assert_eq!(secops::perception_answers(&api).await.ok(), answers, "{status}");
     }
+    // A refusal says nothing about Perception while the lab app may not read it.
+    for (granted, answers) in [("User.Read", None), ("Perception.Read.All", Some(false))] {
+        let api = FakeApi::lenient();
+        api.grant(granted);
+        api.expect(Method::Get, "agenticSecurity/playbookDefinitions", 403, json!({}));
+        assert_eq!(secops::perception_answers(&api).await.ok(), answers, "{granted}");
+    }
+}
+
+/// Without a token nothing was asked: a step that reads or changes something
+/// says that the sign-in ended, never that the lab app lacks a permission.
+#[tokio::test]
+async fn an_ended_sign_in_is_never_said_as_a_missing_permission() {
+    struct SignedOut;
+    #[async_trait::async_trait]
+    impl crate::api::Api for SignedOut {
+        async fn send(&self, _: Method, _: &str, _: Option<serde_json::Value>) -> Result<crate::api::ApiResponse, crate::api::ApiError> {
+            Err(crate::api::ApiError::SignedOut(crate::state::signed_out_message()))
+        }
+    }
+    let journal = Journal::in_memory().unwrap();
+    journal.set_output("abc123", scenarios::SIGNALS_AT, "2026-12-24 10:00").unwrap();
+    let mut lab = lab();
+    lab.operator_upn = "admin@contoso.com".into();
+    let ctx = StepCtx { lab: &lab, api: &SignedOut, journal: &journal, step_id: "perception-signals" };
+    let said = [
+        scenario_alerts::read(&SignedOut, &journal, "abc123").await.err().unwrap(),
+        scenario_phish::send(&ctx).await.unwrap_err(),
+        secops::perception_entitlement(&SignedOut).await.unwrap_err(),
+        agentchat::readable("abc123", "t", &crate::api::ApiError::SignedOut(crate::state::signed_out_message())),
+    ];
+    for said in said {
+        assert!(said.contains("You were signed out. Sign in on Connect, then run it again."), "{said}");
+        assert!(!said.contains("Set up this tenant again") && !said.contains("Permission required"), "{said}");
+    }
 }

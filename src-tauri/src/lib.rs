@@ -35,7 +35,7 @@ pub(crate) use commands::runs::{lab_context, mark_run, refuse_if_billing, step_c
 pub(crate) use commands::save_cost::turn_identity_off;
 pub(crate) use commands::scenarios::{agent_chat_for, exposure_action_for, exposure_view_for, perception_cost_for, scenario_alerts_for, scenario_allowed, scenario_prepare, scenario_ready, scenario_step, scenario_view_for};
 pub(crate) use commands::session::{continue_tenant_lab, ensure_access, lab_app_gaps, registration_refusal, signed_in, Ask};
-pub(crate) use commands::status::vm_power_error;
+pub(crate) use commands::status::{issue_access_pass_for, vm_power_for};
 pub(crate) use state::{engine_api, AppState, ConnectedSession, Operation};
 // The tests start their labs from these options.
 #[cfg(test)]
@@ -205,6 +205,16 @@ pub fn run() {
         }
     };
     let builder = tauri::Builder::default();
+    // Windows starts a second copy of an app that is open; a Mac shows the
+    // one that is. Two windows would each hold a sign-in of their own, and
+    // the command line would find only one. This has to be the first plugin.
+    #[cfg(windows)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _folder| {
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.unminimize();
+            let _ = window.set_focus();
+        }
+    }));
     // Windows has no menu bar; the Mac keeps its default menu, with Quit
     // asking first during a run.
     #[cfg(target_os = "macos")]

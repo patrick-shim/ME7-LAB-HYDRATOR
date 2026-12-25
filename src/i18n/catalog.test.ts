@@ -132,7 +132,7 @@ describe("translations", () => {
     { text: "lab-user1@contoso.onmicrosoft.com belongs to lab zzz999, which another computer made in this tenant. Two labs cannot share the personas, so this run built nothing more. Choose Sign in again on Connect (command line: sign-in): this computer then continues lab zzz999." },
     { text: "lab-user1@contoso.onmicrosoft.com belongs to lab zzz999, which another computer made in this tenant. Two labs cannot share the personas, so this run built nothing more. Lab abc123 on this computer already has Azure resources that cost money, so choose Dehydrate lab for it first; then choose Sign in again on Connect (command line: sign-in), and this computer continues lab zzz999." },
     ...["Azure", "Microsoft Foundry", "Microsoft Graph (write)"].map(name => ({
-      text: `For ${name}, access was refused for this sign-in, and a browser sign-in cannot fix it: the lab app was removed or disabled, the account is not in this tenant, or Conditional Access blocks the sign-in. Microsoft said: AADSTS53003: Access has been blocked by Conditional Access policies. If the lab app was removed, choose Set up this tenant again on Connect; if Conditional Access blocks it, ask the tenant's admin to allow the app for your account.`,
+      text: `For ${name}, access was refused for this sign-in, and a browser sign-in cannot fix it: the lab app was removed or disabled, the account is disabled or not in this tenant, or Conditional Access blocks the sign-in. Microsoft said: AADSTS53003: Access has been blocked by Conditional Access policies. If the lab app was removed, choose Set up this tenant again on Connect; if Conditional Access blocks it, ask the tenant's admin to allow the app for your account.`,
       keeps: ["AADSTS53003: Access has been blocked by Conditional Access policies."],
     })),
     {
@@ -144,7 +144,7 @@ describe("translations", () => {
       keeps: ["AADSTS50076: Due to a configuration change made by your administrator, you must use multi-factor authentication."],
     },
     {
-      text: "Microsoft refused the sign-in. Microsoft said: AADSTS700016: Application was not found in the directory. The lab app was removed or disabled, the account is not in this tenant, or Conditional Access blocks it: choose Set up this tenant again on Connect, or ask the tenant's admin to allow the app for your account.",
+      text: "Microsoft refused the sign-in. Microsoft said: AADSTS700016: Application was not found in the directory. The lab app was removed or disabled, the account is disabled or not in this tenant, or Conditional Access blocks it: choose Set up this tenant again on Connect, or ask the tenant's admin to allow the app for your account.",
       keeps: ["AADSTS700016: Application was not found in the directory."],
     },
     {
@@ -192,12 +192,12 @@ describe("translations", () => {
       gone: ["Left on", "you turned", "it bills every", "If nothing else"],
     },
     {
-      text: "Microsoft asks you to sign in again for Azure (extra verification, or the sign-in ended). Microsoft said: AADSTS50076: Due to a configuration change made by your administrator, you must use multi-factor authentication to access 'https://management.core.windows.net/'. In the window, start the run again (Continue hydrating, Dehydrate or Save cost): the app opens the browser for it first. On the command line, run cli sign-in --lab <id> --remember again.",
+      text: "Microsoft asks you to sign in again for Azure (extra verification, or the sign-in ended). Microsoft said: AADSTS50076: Due to a configuration change made by your administrator, you must use multi-factor authentication to access 'https://management.core.windows.net/'. In the window, sign in again on Connect, then try again. On the command line, run cli sign-in --lab <id> --remember again.",
       keeps: ["AADSTS50076: Due to a configuration change made by your administrator, you must use multi-factor authentication to access 'https://management.core.windows.net/'."],
       gone: ["asks you to sign in", "In the window", "On the command line"],
     },
     ...["Microsoft Graph", "Microsoft Graph (write)", "Microsoft Foundry", "Exchange Online"].map(name => ({
-      text: `Permission required: Microsoft asks you to sign in again for ${name} (extra verification, or the sign-in ended). In the window, start the run again (Continue hydrating, Dehydrate or Save cost): the app opens the browser for it first. On the command line, run cli sign-in --lab <id> --remember again.`,
+      text: `Permission required: Microsoft asks you to sign in again for ${name} (extra verification, or the sign-in ended). In the window, sign in again on Connect, then try again. On the command line, run cli sign-in --lab <id> --remember again.`,
       gone: ["Permission required", "asks you to sign in", "In the window", "On the command line"],
     })),
     {

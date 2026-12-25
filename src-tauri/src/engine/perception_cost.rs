@@ -159,7 +159,7 @@ fn refused(entitlement: &PerceptionEntitlement, e: &ApiError, portal_url: &str) 
             "Your account cannot read costs in resource group {} of subscription {}. Cost Management Reader (or Reader) there allows it: a subscription Owner can give it in the Azure portal > Subscriptions > the subscription > Access control (IAM).",
             entitlement.resource_group, entitlement.subscription
         ),
-        e => format!("Cost Management did not answer: {e} Open Cost analysis for the resource group instead: {portal_url}"),
+        e => format!("Cost Management did not answer: {} Open Cost analysis for the resource group instead: {portal_url}", super::closed(&e.to_string())),
     }
 }
 

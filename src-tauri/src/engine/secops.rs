@@ -353,12 +353,13 @@ pub async fn perception_billing_state(api: &dyn Api) -> Result<PerceptionBilling
 }
 
 /// Whether Perception is on in the tenant, as it answers with its playbooks.
-/// Microsoft refuses a tenant without it. Any other failure is an error:
-/// nothing says that Perception is off.
+/// Microsoft refuses a tenant without it, and a lab app without the
+/// permission to read it: that refusal, like any other failure, is an error,
+/// since nothing says that Perception is off.
 pub async fn perception_answers(api: &dyn Api) -> Result<bool, ApiError> {
     match api.get_opt(&format!("{GRAPH}/beta/security/agenticSecurity/playbookDefinitions")).await {
         Ok(answer) => Ok(answer.as_ref().is_some_and(playbooks_listed)),
-        Err(e) if e.status() == Some(403) => Ok(false),
+        Err(e) if e.status() == Some(403) && api.has_scope(r"Perception.Read.All").await != Some(false) => Ok(false),
         Err(e) => Err(e),
     }
 }

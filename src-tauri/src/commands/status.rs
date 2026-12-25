@@ -62,35 +62,36 @@ pub(crate) fn lab_status(lab_id: String, state: State<'_, AppState>) -> Result<L
 /// Issues a Temporary Access Pass for a persona and returns it once. Never stored.
 #[tauri::command]
 pub(crate) async fn issue_access_pass(lab_id: String, alias: String, state: State<'_, AppState>) -> Result<String, String> {
-    signed_in(&state, &lab_id).await?;
-    let user_id = state
-        .journal
-        .output(&lab_id, &format!("user:{alias}"))?
-        .ok_or("That persona has not been created yet.")?;
-    let api = engine_api(&state, &lab_id, true);
+    issue_access_pass_for(&state, &lab_id, &alias).await
+}
+
+pub(crate) async fn issue_access_pass_for(state: &AppState, lab_id: &str, alias: &str) -> Result<String, String> {
+    signed_in(state, lab_id).await?;
+    let user_id = state.journal.output(lab_id, &format!("user:{alias}"))?.ok_or("That persona has not been created yet.")?;
+    let api = engine_api(state, lab_id, true);
     engine::steps::issue_access_pass(&api, &user_id).await
 }
 
 #[tauri::command]
 pub(crate) async fn vm_power(lab_id: String, action: String, state: State<'_, AppState>) -> Result<String, String> {
     ensure_idle(&state)?;
-    let _lock = lablock::acquire(&lab_id, &format!("Changing the power of lab {lab_id}'s VM"))?;
-    let lab = lab_context(&state, &lab_id).await?;
-    let verb = match action.as_str() {
-        "start" => "start",
-        "deallocate" => "deallocate",
-        _ => return Err("Unknown VM action.".into()),
+    vm_power_for(&state, &lab_id, &action).await
+}
+
+/// Starts or deallocates the lab's VM; what it says when Azure has taken it on.
+pub(crate) async fn vm_power_for(state: &AppState, lab_id: &str, action: &str) -> Result<String, String> {
+    let said = match action {
+        "start" => "Starting the VM. It takes a few minutes.",
+        "deallocate" => "Deallocating the VM. Compute charges stop once it shows Stopped (deallocated).",
+        _ => return Err("The action must be start or deallocate.".into()),
     };
-    let api = engine_api(&state, &lab_id, false);
+    let _lock = lablock::acquire(lab_id, &format!("Changing the power of lab {lab_id}'s VM"))?;
+    let lab = lab_context(state, lab_id).await?;
+    let api = engine_api(state, lab_id, false);
     let vm_name = engine::steps::lab_vm_name(&api, &lab, &state.journal).await?;
-    api.call(
-        Method::Post,
-        &format!("{}/providers/Microsoft.Compute/virtualMachines/{vm_name}/{verb}?api-version=2024-03-01", lab.rg_url()),
-        None,
-    )
-    .await
-    .map_err(|e| vm_power_error(e, &vm_name))?;
-    Ok(if verb == "start" { "Starting the VM. It takes a few minutes." } else { "Deallocating the VM. Compute charges stop once it shows Stopped (deallocated)." }.into())
+    let url = format!("{}/providers/Microsoft.Compute/virtualMachines/{vm_name}/{action}?api-version=2024-03-01", lab.rg_url());
+    api.call(Method::Post, &url, None).await.map_err(|e| vm_power_error(e, &vm_name))?;
+    Ok(said.into())
 }
 
 #[tauri::command]
@@ -102,7 +103,7 @@ pub(crate) async fn vm_access(lab_id: String, state: State<'_, AppState>) -> Res
 }
 
 /// Start or Stop the VM refused: a VM that is not there says what to do.
-pub(crate) fn vm_power_error(e: api::ApiError, vm_name: &str) -> String {
+pub(super) fn vm_power_error(e: api::ApiError, vm_name: &str) -> String {
     match e {
         api::ApiError::NotFound(_) => format!("The lab VM {vm_name} is not built: Save cost or Dehydrate removed it, or Hydrate has not built it yet. Open Hydrate and choose Continue hydrating."),
         other => engine::readable_message(&other.to_string()),

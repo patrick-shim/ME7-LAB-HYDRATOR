@@ -14,6 +14,10 @@ static PENDING: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// How long a copied secret stays on the clipboard.
 pub const CLEAR_AFTER: Duration = Duration::from_secs(60);
 
+/// Another app can hold the clipboard for a moment: tries to clear it, one
+/// second apart.
+const CLEAR_TRIES: u32 = 10;
+
 fn open() -> Result<arboard::Clipboard, String> {
     arboard::Clipboard::new().map_err(|e| format!("Could not open the clipboard: {e}"))
 }
@@ -70,14 +74,26 @@ pub fn copy_then_clear(value: String) -> Result<(), String> {
     PENDING.lock().unwrap_or_else(|e| e.into_inner()).push(value.clone());
     std::thread::spawn(move || {
         std::thread::sleep(CLEAR_AFTER);
-        let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(at) = pending.iter().position(|v| *v == value) {
-            pending.remove(at);
-            drop(pending);
-            clear_if_unchanged(&value);
+        // One that could not be cleared stays on the list for the exit.
+        if clear_in_tries(&value) {
+            let mut pending = PENDING.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(at) = pending.iter().position(|v| *v == value) {
+                pending.remove(at);
+            }
         }
     });
     Ok(())
+}
+
+/// [`clear_if_unchanged`], tried again while another app holds the clipboard.
+pub fn clear_in_tries(value: &str) -> bool {
+    (1..=CLEAR_TRIES).any(|attempt| {
+        let cleared = clear_if_unchanged(value);
+        if !cleared && attempt < CLEAR_TRIES {
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        cleared
+    })
 }
 
 /// Waits until the command line is stopped or its window goes away, so a

@@ -44,6 +44,7 @@ pub(super) async fn run(mut args: Args) -> Result<(), String> {
     let lab = args.value("lab").map(|l| state.profiles.resolve(l));
     let lab_id = || lab.clone().ok_or_else(|| super::MISSING_LAB.to_string());
     if let Some(action) = scenario {
+        // Only checked here: the run marks the step to run again (runs.rs).
         let id = lab_id()?;
         let options = state.profiles.get(&id)?.options;
         if crate::scenario_allowed(options.as_ref(), action).is_err() {
@@ -56,7 +57,6 @@ pub(super) async fn run(mut args: Args) -> Result<(), String> {
             });
         }
         crate::scenario_ready(&state.journal, &id, action)?;
-        crate::scenario_prepare(&state.journal, &id, action)?;
     }
     if needs_session(&args.command) {
         resume(&state, &lab_id()?).await?;
@@ -83,7 +83,7 @@ pub(super) async fn run(mut args: Args) -> Result<(), String> {
         "subscription" => setup::subscription(&state, &args, lab_id()?).await?,
         "options" => options::set(&state, &args, lab_id()?).await?,
         "plan" => runs::plan(&state, lab_id()?).await?,
-        "hydrate" => runs::hydrate(&state, &args, lab_id()?).await?,
+        "hydrate" => runs::hydrate(&state, &args, lab_id()?, scenario).await?,
         "confirm" => runs::confirm(&state, &args, lab_id()?).await?,
         "check-edr-api" => runs::check_edr_api(&state, lab_id()?).await?,
         "get" => runs::get(&state, &args, lab_id()?).await?,

@@ -46,7 +46,8 @@ pub(crate) async fn forget_here(state: &AppState, lab_id: &str) -> Result<String
         state.profiles.keep_forgotten(&profile)?;
     }
     let usd = engine::billable_preview(&state.journal, lab_id, &engine::steps::catalog(), 0)?.monthly_usd;
-    let _ = cli::forget_refresh(lab_id);
+    // The session first, as when signing out: a renewal saves the sign-in
+    // again only through it.
     {
         let mut session = state.session.lock().await;
         if session.as_ref().is_some_and(|s| s.lab_id == lab_id) {
@@ -54,6 +55,7 @@ pub(crate) async fn forget_here(state: &AppState, lab_id: &str) -> Result<String
             *session = None;
         }
     }
+    cli::forget_refresh(lab_id)?;
     state.profiles.remove(lab_id)?;
     let message = if left == 0 {
         format!("Forgot lab {lab_id} on this computer. Nothing in the tenant changed.")
@@ -65,6 +67,15 @@ pub(crate) async fn forget_here(state: &AppState, lab_id: &str) -> Result<String
     };
     activitylog::write(lab_id, "note", "", &message);
     Ok(message)
+}
+
+/// Empties the place Cancel looks in when this setup stops listening. A setup
+/// that was cancelled has no token there any more: Cancel took it out, or the
+/// setup that replaced this one put its own in.
+pub(super) fn give_back(mut slot: tokio::sync::MutexGuard<'_, Option<CancellationToken>>, own: &CancellationToken) {
+    if !own.is_cancelled() {
+        slot.take();
+    }
 }
 
 #[tauri::command]
@@ -92,8 +103,8 @@ pub(crate) async fn setup_tenant(lab_id: String, app: tauri::AppHandle, state: S
     let result = bootstrap::run(&profile.tenant, &scopes, None, Some(&profile.client_id), &[], &cancel, |step| {
         // Past the sign-in nothing listens for Cancel: say so instead of ignoring it.
         if step == bootstrap::SIGNED_IN {
-            if let Ok(mut slot) = state.setup_cancel.try_lock() {
-                slot.take();
+            if let Ok(slot) = state.setup_cancel.try_lock() {
+                give_back(slot, &cancel);
             }
         }
         // In the lab's activity log too: the command line prints it while the
@@ -102,7 +113,7 @@ pub(crate) async fn setup_tenant(lab_id: String, app: tauri::AppHandle, state: S
         let _ = app.emit("setup-progress", step);
     })
     .await;
-    state.setup_cancel.lock().await.take();
+    give_back(state.setup_cancel.lock().await, &cancel);
     let _ = app.emit("setup-running", serde_json::json!({ "labId": lab_id, "running": false }));
     let result = result?;
     // With permissions it may have lacked: the next Hydrate tries again what it could not delete.
@@ -124,7 +135,7 @@ pub(crate) async fn setup_tenant(lab_id: String, app: tauri::AppHandle, state: S
     })?;
     // The window takes the saved lab also when the command line started the setup.
     let _ = app.emit("lab-saved", &profile);
-    renew_sign_in(&app, &state, &profile).await?;
+    renew_sign_in(&app, &state, &profile).await;
     Ok(profile)
 }
 
@@ -132,22 +143,25 @@ pub(crate) async fn setup_tenant(lab_id: String, app: tauri::AppHandle, state: S
 /// this one was just given (seen 2026-12-18: the test phish refused with
 /// Mail.Send granted), so it ends and the window asks for a new one. With
 /// the same registration, the next call gets tokens with the new permissions.
-async fn renew_sign_in(app: &tauri::AppHandle, state: &AppState, profile: &LabProfile) -> Result<(), String> {
+async fn renew_sign_in(app: &tauri::AppHandle, state: &AppState, profile: &LabProfile) {
     let mut session = state.session.lock().await;
-    let Some(current) = session.as_mut().filter(|s| s.lab_id == profile.lab_id) else { return Ok(()) };
+    let Some(current) = session.as_mut().filter(|s| s.lab_id == profile.lab_id) else { return };
     if current.auth.config.client_id.eq_ignore_ascii_case(&profile.client_id) {
         for resource in auth::Resource::ALL {
             current.auth.forget(resource);
         }
-        return Ok(());
+        return;
     }
     *session = None;
     state.generation.fetch_add(1, Ordering::SeqCst);
     // A sign-in remembered for the command line was made with the old one too.
-    cli::forget_refresh(&profile.lab_id)?;
+    // One the credential store would not remove opens nothing any more, and
+    // the setup itself is done.
+    if let Err(error) = cli::forget_refresh(&profile.lab_id) {
+        activitylog::note(&profile.lab_id, "", &format!("The sign-in kept on this computer, made with the earlier app registration, could not be removed: {error}"));
+    }
     activitylog::write(&profile.lab_id, "note", "", SIGN_IN_AGAIN);
     let _ = app.emit("session-ended", serde_json::json!({ "labId": profile.lab_id, "reason": SIGN_IN_AGAIN }));
-    Ok(())
 }
 
 /// How many Set up this tenant runs are going, so an update and a lab

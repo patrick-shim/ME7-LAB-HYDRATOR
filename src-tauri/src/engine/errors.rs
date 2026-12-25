@@ -9,15 +9,8 @@ pub fn cleanup_reason(error: &str, again: &str) -> String {
     // undo's own sentences name Dehydrate lab again. The window knows these
     // two spellings and no other: it puts them back to find the sentence's
     // translation, then names the cleanup's own button in it.
-    // The sign-in advice lists the window's buttons that start a run: a list,
-    // not a retry, so it stays as written (and keeps its translation).
-    readable_message(error).replace(BUTTON_LIST, "\u{1}").replace("Continue hydrating", again).replace("Dehydrate lab again", again).replace('\u{1}', BUTTON_LIST)
+    readable_message(error).replace("Continue hydrating", again).replace("Dehydrate lab again", again)
 }
-
-/// The window's buttons that start a run, as the sign-in advice lists them
-/// ("In the window, start the run again (…): the app opens the browser for
-/// it first.").
-const BUTTON_LIST: &str = r"(Continue hydrating, Dehydrate or Save cost)";
 
 /// What Microsoft said, closed as a sentence. Its messages often end in a
 /// link, or are cut, with no full stop: the app's next sentence would run on

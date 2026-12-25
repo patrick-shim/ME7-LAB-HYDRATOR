@@ -411,9 +411,10 @@ fn host(ctx: &StepCtx<'_>) -> String {
 const HOST_WAITS: u32 = 5;
 
 /// The lab's own Foundry address does not answer: a new resource's name
-/// takes a few minutes to reach every DNS server. Not a lost network.
+/// takes a few minutes to reach every DNS server. Not a lost network, and
+/// not an address that took the request and did not answer in time.
 pub(crate) fn host_not_ready(e: &ApiError) -> bool {
-    matches!(e, ApiError::Failed(m) if m.contains("could not be reached") && m.contains(".services.ai.azure.com"))
+    matches!(e, ApiError::Failed(m) if m.contains(r"could not be reached (could not connect)") && m.contains(".services.ai.azure.com"))
 }
 
 fn host_not_ready_message(ctx: &StepCtx<'_>) -> String {

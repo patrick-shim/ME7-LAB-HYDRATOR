@@ -15,6 +15,7 @@ use oauth2::{
     PkceCodeChallenge, RedirectUrl, RefreshToken, Scope, TokenResponse, TokenUrl,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::time::{Duration, SystemTime};
 use subtle::ConstantTimeEq;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -149,7 +150,7 @@ impl AuthConfig {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum Resource {
     Graph,
     GraphWrite,
@@ -180,19 +181,19 @@ struct CachedToken {
 /// in backend memory and disappear when the session is dropped on sign-out.
 pub struct AuthSession {
     pub config: AuthConfig,
-    graph: CachedToken,
-    graph_write: Option<CachedToken>,
-    azure: Option<CachedToken>,
-    foundry: Option<CachedToken>,
-    easm: Option<CachedToken>,
-    perception: Option<CachedToken>,
-    exchange: Option<CachedToken>,
-    compliance: Option<CachedToken>,
+    /// The last access token of each resource, kept after it ran out: whose
+    /// sign-in this is, is read from the Graph one.
+    tokens: HashMap<Resource, CachedToken>,
     refresh_token: Option<RefreshToken>,
     http: reqwest::Client,
 }
 
 impl AuthSession {
+    /// The session a sign-in's Graph token and refresh token start.
+    fn new(config: AuthConfig, http: reqwest::Client, graph: Refreshed) -> Self {
+        AuthSession { config, tokens: HashMap::from([(Resource::Graph, graph.token)]), refresh_token: graph.refresh_token, http }
+    }
+
     pub fn requested_tenant(&self) -> &str {
         &self.config.tenant
     }
@@ -203,62 +204,23 @@ impl AuthSession {
         self.refresh_token.as_ref().map(|t| t.secret().to_owned())
     }
 
-    /// Rebuild a session from the refresh token kept on this computer. When
-    /// login.microsoftonline.com cannot be reached (a network that comes up a
-    /// moment after the app, say) it tries again a few times, and then says
-    /// so with [`UNREACHABLE`]: the sign-in is not the problem then.
+    /// Rebuilds a session from the refresh token kept on this computer: one
+    /// renewal, with its new tries. When Microsoft's sign-in service cannot
+    /// be reached or cannot answer now, the message begins with
+    /// [`UNREACHABLE`]: the kept sign-in is not the problem then.
     pub async fn resume(config: AuthConfig, refresh_token: String) -> Result<Self, String> {
         let config = config.validate()?;
         let http = token_http_client()?;
-        let refresh = RefreshToken::new(refresh_token);
-        let client = oauth_client(&config, None)?;
-        let mut waits = RESUME_WAITS.iter();
-        let response = loop {
-            let mut exchange = client.exchange_refresh_token(&refresh);
-            for scope in resource_scopes(Resource::Graph) {
-                exchange = exchange.add_scope(Scope::new(scope));
-            }
-            match exchange.request_async(&http).await {
-                Ok(response) => break response,
-                Err(oauth2::RequestTokenError::Request(_)) => match waits.next() {
-                    Some(wait) => tokio::time::sleep(*wait).await,
-                    None => return Err(unreachable_message()),
-                },
-                Err(error) => {
-                    let reason = token_error_reason(&error);
-                    // The app registration is gone: signing in again cannot
-                    // work until this computer has the tenant's current one.
-                    // One setup has just made is only not known yet.
-                    return Err(if says_app_not_found(&reason) && !made_recently(&config.client_id) { app_missing_message(&config) } else { resume_refused(&reason) });
-                }
-            }
-        };
-        Ok(AuthSession {
-            config,
-            graph: cached_token(&response)?,
-            graph_write: None,
-            azure: None,
-            foundry: None,
-            easm: None,
-            perception: None,
-            exchange: None,
-            compliance: None,
-            refresh_token: Some(response.refresh_token().cloned().unwrap_or(refresh)),
-            http,
-        })
+        let kept = Refresher { config: config.clone(), refresh_token: RefreshToken::new(refresh_token), http: http.clone() };
+        let graph = kept.refresh(Resource::Graph, "").await.map_err(|why| resume_failure(&why))?;
+        let refresh_token = graph.refresh_token.or(Some(kept.refresh_token));
+        Ok(Self::new(config, http, Refreshed { token: graph.token, refresh_token }))
     }
 
     /// Drops the cached access token for `resource`; the next call mints a new one.
     pub fn forget(&mut self, resource: Resource) {
-        match resource {
-            Resource::Graph => self.graph.usable_until = SystemTime::UNIX_EPOCH,
-            Resource::GraphWrite => self.graph_write = None,
-            Resource::Azure => self.azure = None,
-            Resource::Foundry => self.foundry = None,
-            Resource::Easm => self.easm = None,
-            Resource::Perception => self.perception = None,
-            Resource::Exchange => self.exchange = None,
-            Resource::Compliance => self.compliance = None,
+        if let Some(token) = self.tokens.get_mut(&resource) {
+            token.usable_until = SystemTime::UNIX_EPOCH;
         }
     }
 
@@ -272,17 +234,7 @@ impl AuthSession {
 
     /// A cached access token still good for a minute or more.
     pub fn cached(&self, resource: Resource) -> Option<String> {
-        let cached = match resource {
-            Resource::Graph => Some(&self.graph),
-            Resource::GraphWrite => self.graph_write.as_ref(),
-            Resource::Azure => self.azure.as_ref(),
-            Resource::Foundry => self.foundry.as_ref(),
-            Resource::Easm => self.easm.as_ref(),
-            Resource::Perception => self.perception.as_ref(),
-            Resource::Exchange => self.exchange.as_ref(),
-            Resource::Compliance => self.compliance.as_ref(),
-        };
-        cached.filter(|token| SystemTime::now() < token.usable_until).map(|t| t.value.secret().to_owned())
+        self.tokens.get(&resource).filter(|token| SystemTime::now() < token.usable_until).map(|token| token.value.secret().to_owned())
     }
 
     /// What a refresh needs, so it can run without holding the session lock.
@@ -297,30 +249,15 @@ impl AuthSession {
         if let Some(refresh) = refreshed.refresh_token {
             self.refresh_token = Some(refresh);
         }
-        let token = refreshed.token;
-        match resource {
-            Resource::Graph => self.graph = token,
-            Resource::GraphWrite => self.graph_write = Some(token),
-            Resource::Azure => self.azure = Some(token),
-            Resource::Foundry => self.foundry = Some(token),
-            Resource::Easm => self.easm = Some(token),
-            Resource::Perception => self.perception = Some(token),
-            Resource::Exchange => self.exchange = Some(token),
-            Resource::Compliance => self.compliance = Some(token),
-        }
+        self.tokens.insert(resource, refreshed.token);
         value
     }
 
     /// What a browser sign-in for `resource` needs, taken out of the session
     /// so it runs without holding the session lock (see `BrowserSignIn`).
     pub fn browser_sign_in(&self, resource: Resource) -> BrowserSignIn {
-        let current = self.graph.value.secret();
-        BrowserSignIn {
-            config: self.config.clone(),
-            resource,
-            hint: token_claim(current, "upn").or_else(|| token_claim(current, "preferred_username")),
-            oid: token_claim(current, "oid"),
-        }
+        let claim = |name: &str| self.tokens.get(&Resource::Graph).and_then(|graph| token_claim(graph.value.secret(), name));
+        BrowserSignIn { config: self.config.clone(), resource, hint: claim("upn").or_else(|| claim("preferred_username")), oid: claim("oid") }
     }
 
     /// Tokens are for Rust provider use only; do not return this value from IPC.
@@ -351,7 +288,7 @@ impl BrowserSignIn {
     /// Opens the browser and waits up to five minutes, or until `cancel`.
     pub async fn run(self, cancel: CancellationToken) -> Result<Refreshed, String> {
         let scopes = resource_scopes(self.resource);
-        let session = tokio::select! {
+        let signed_in = tokio::select! {
             biased;
             _ = cancel.cancelled() => return Err("The browser sign-in was cancelled.".into()),
             result = tokio::time::timeout(SIGN_IN_TIMEOUT, sign_in_as(self.config, &scopes, self.hint.as_deref(), crate::browser::open)) => {
@@ -359,10 +296,10 @@ impl BrowserSignIn {
             }
         };
         // The same person must come back: never swap accounts mid-lab.
-        if token_claim(session.graph.value.secret(), "oid") != self.oid {
+        if token_claim(signed_in.token.value.secret(), "oid") != self.oid {
             return Err("The browser signed in with a different account. Sign in with the account you started with.".into());
         }
-        Ok(Refreshed { token: session.graph, refresh_token: session.refresh_token })
+        Ok(signed_in)
     }
 }
 
@@ -383,10 +320,11 @@ pub enum Remedy {
 
 /// Codes a browser sign-in cannot fix (Microsoft shows an error page and
 /// never calls back): the app is gone or disabled (700016, 7000112), the
-/// account or tenant is not there (50020, 90002), or Conditional Access
-/// blocks the sign-in or wants a compliant or registered device (53003,
-/// 53000, 50097).
-const BLOCKED_CODES: &[&str] = &["AADSTS700016", "AADSTS7000112", "AADSTS50020", "AADSTS90002", "AADSTS53003", "AADSTS53000", "AADSTS50097"];
+/// account or tenant is not there (50020, 90002), the account is disabled or
+/// not assigned to the app (50057, 50105), or Conditional Access blocks the
+/// sign-in or wants a compliant, domain-joined or registered device or an
+/// approved app (53003, 53000, 53001, 50097, 53002).
+const BLOCKED_CODES: &[&str] = &["AADSTS700016", "AADSTS7000112", "AADSTS50020", "AADSTS50057", "AADSTS50105", "AADSTS90002", "AADSTS53003", "AADSTS53000", "AADSTS53001", "AADSTS53002", "AADSTS50097"];
 
 /// Starts the message of a renewal that only a new browser sign-in fixes.
 pub const SIGN_IN_AGAIN: &str = "Microsoft asks you to sign in again";
@@ -402,7 +340,7 @@ const REFUSED_MARK: &str = "access was refused for this sign-in";
 
 /// Codes after which only an interactive sign-in helps: extra verification
 /// (50076, 50079, 50158, 50072, 50074, 50078), a session ended by policy,
-/// inactivity or a password change (70043, 70044, 700082, 50173, 50132,
+/// inactivity or a password change (70008, 70043, 70044, 700082, 50173, 50132,
 /// 50133, 50089, 50055) and a claims challenge.
 const SIGN_IN_CODES: &[&str] = &[
     "interaction_required",
@@ -413,6 +351,7 @@ const SIGN_IN_CODES: &[&str] = &[
     "AADSTS50072",
     "AADSTS50074",
     "AADSTS50078",
+    "AADSTS70008",
     "AADSTS70043",
     "AADSTS70044",
     "AADSTS700082",
@@ -424,9 +363,9 @@ const SIGN_IN_CODES: &[&str] = &[
 ];
 
 pub fn remedy(reason: &str) -> Remedy {
-    if BLOCKED_CODES.iter().any(|code| reason.contains(code)) {
+    if BLOCKED_CODES.iter().any(|code| has_code(reason, code)) {
         Remedy::Blocked
-    } else if SIGN_IN_CODES.iter().any(|code| reason.contains(code)) {
+    } else if SIGN_IN_CODES.iter().any(|code| has_code(reason, code)) {
         Remedy::SignIn
     } else if reason.contains("returned an HTML page") || reason.contains(" Token endpoint: ") || reason.contains("Could not reach login.microsoftonline.com") {
         Remedy::Network
@@ -497,32 +436,30 @@ impl Refreshed {
 impl AuthSession {
     /// A sign-in that holds a Graph token and can renew the others.
     pub(crate) fn for_a_test(graph: &str) -> Self {
-        AuthSession {
-            config: AuthConfig { tenant: "contoso.onmicrosoft.com".into(), client_id: "11111111-2222-3333-4444-555555555555".into() },
-            graph: CachedToken::for_a_test(graph),
-            graph_write: None,
-            azure: None,
-            foundry: None,
-            easm: None,
-            perception: None,
-            exchange: None,
-            compliance: None,
-            refresh_token: Some(RefreshToken::new("refresh".into())),
-            http: reqwest::Client::new(),
-        }
+        let config = AuthConfig { tenant: "contoso.onmicrosoft.com".into(), client_id: "11111111-2222-3333-4444-555555555555".into() };
+        let graph = Refreshed { token: CachedToken::for_a_test(graph), refresh_token: Some(RefreshToken::new("refresh".into())) };
+        AuthSession::new(config, reqwest::Client::new(), graph)
     }
 }
 
-/// Why a refresh failed: the network, or Microsoft refused (with its reason).
+/// Why a refresh failed: the network, Microsoft's service, or a refusal
+/// (with Microsoft's reason).
 #[derive(Clone)]
 pub enum RefreshError {
     Network,
+    /// Microsoft answered, after every new try, that it cannot renew now.
+    Unavailable(String),
     Refused(String),
     /// Microsoft no longer knows the lab's app registration (AADSTS700016).
     AppMissing(AuthConfig),
 }
 
 impl RefreshError {
+    /// The sign-in ended, or Microsoft asks for more: only signing in helps.
+    pub fn asks_to_sign_in(&self) -> bool {
+        matches!(self, RefreshError::Refused(reason) if remedy(reason) == Remedy::SignIn)
+    }
+
     pub fn message(&self, resource: Resource) -> String {
         let reason = match self {
             RefreshError::Network => {
@@ -530,6 +467,13 @@ impl RefreshError {
                     "Microsoft sign-in could not be reached to renew access (network, proxy or timeout).".to_owned(),
                     "Check the network connection (Wi-Fi, VPN or proxy), then run it again.".to_owned(),
                     crate::computer::proxy_hint().trim().to_owned(),
+                ]));
+            }
+            RefreshError::Unavailable(reason) => {
+                return network_marked(sentences([
+                    "Microsoft's sign-in service could not renew access just now.".to_owned(),
+                    reason.trim().to_owned(),
+                    "Wait a few minutes, then run it again.".to_owned(),
                 ]));
             }
             // The same words as before a sign-in: one state, one way on.
@@ -550,11 +494,16 @@ impl RefreshError {
             Remedy::SignIn => sentences([
                 format!("Microsoft asks you to sign in again for {name} (extra verification, or the sign-in ended)."),
                 reason.trim().to_owned(),
-                "In the window, start the run again (Continue hydrating, Dehydrate or Save cost): the app opens the browser for it first.".to_owned(),
+                match resource {
+                    // Sign in again there asks for Microsoft Graph only.
+                    Resource::Azure => "In the window, choose Refresh beside the subscription list on Connect and sign in, then try again.",
+                    _ => "In the window, sign in again on Connect, then try again.",
+                }
+                .to_owned(),
                 "On the command line, run cli sign-in --lab <id> --remember again.".to_owned(),
             ]),
             Remedy::Blocked => sentences([
-                format!("For {name}, access was refused for this sign-in, and a browser sign-in cannot fix it: the lab app was removed or disabled, the account is not in this tenant, or Conditional Access blocks the sign-in."),
+                format!("For {name}, access was refused for this sign-in, and a browser sign-in cannot fix it: the lab app was removed or disabled, the account is disabled or not in this tenant, or Conditional Access blocks the sign-in."),
                 reason.trim().to_owned(),
                 "If the lab app was removed, choose Set up this tenant again on Connect; if Conditional Access blocks it, ask the tenant's admin to allow the app for your account.".to_owned(),
             ]),
@@ -613,10 +562,7 @@ impl Refresher {
             }
             // Never format token endpoint errors: they may contain response bodies.
             let error = match exchange.request_async(&self.http).await {
-                Ok(response) => {
-                    let token = cached_token(&response).map_err(RefreshError::Refused)?;
-                    return Ok(Refreshed { token, refresh_token: response.refresh_token().cloned() });
-                }
+                Ok(response) => return refreshed(&response).map_err(RefreshError::Refused),
                 Err(error) => error,
             };
             let passing = match &error {
@@ -637,7 +583,9 @@ impl Refresher {
                 oauth2::RequestTokenError::Request(_) => RefreshError::Network,
                 other => {
                     let reason = token_error_reason(&other);
-                    if says_app_not_found(&reason) && !made_recently(&self.config.client_id) {
+                    if passing {
+                        RefreshError::Unavailable(reason)
+                    } else if says_app_not_found(&reason) && !made_recently(&self.config.client_id) {
                         RefreshError::AppMissing(self.config.clone())
                     } else {
                         RefreshError::Refused(reason)
@@ -663,14 +611,16 @@ where
     if cancel.is_cancelled() {
         return Err("Sign-in was cancelled.".into());
     }
+    let http = token_http_client()?;
     let scopes = resource_scopes(Resource::Graph);
-    tokio::select! {
+    let graph = tokio::select! {
         biased;
-        _ = cancel.cancelled() => Err("Sign-in was cancelled.".into()),
-        result = tokio::time::timeout(SIGN_IN_TIMEOUT, sign_in_inner(config, &scopes, open_browser)) => {
-            result.map_err(|_| "Sign-in timed out after five minutes. Start sign-in again.".to_string())?
+        _ = cancel.cancelled() => return Err("Sign-in was cancelled.".into()),
+        result = tokio::time::timeout(SIGN_IN_TIMEOUT, sign_in_as(config.clone(), &scopes, None, open_browser)) => {
+            result.map_err(|_| "Sign-in timed out after five minutes. Start sign-in again.".to_string())??
         }
-    }
+    };
+    Ok(AuthSession::new(config, http, graph))
 }
 
 /// The setup's browser sign-in was not finished in time, worded for setting up.
@@ -693,17 +643,10 @@ where
         .iter()
         .map(|s| format!("https://graph.microsoft.com/{s}"))
         .collect();
-    let mut session = tokio::time::timeout(SIGN_IN_TIMEOUT, sign_in_inner(config, &scopes, open_browser))
+    let signed_in = tokio::time::timeout(SIGN_IN_TIMEOUT, sign_in_as(config, &scopes, None, open_browser))
         .await
         .map_err(|_| SETUP_SIGN_IN_TIMED_OUT.to_string())??;
-    session.access_token(Resource::Graph).await
-}
-
-async fn sign_in_inner<F>(config: AuthConfig, scopes: &[String], open_browser: F) -> Result<AuthSession, String>
-where
-    F: FnOnce(&str) -> Result<(), String>,
-{
-    sign_in_as(config, scopes, None, open_browser).await
+    Ok(signed_in.token.value.secret().to_owned())
 }
 
 /// One claim from a token Microsoft issued to this app. Used only to compare
@@ -736,7 +679,9 @@ pub const LATER_WRITE_SCOPES: &[(&str, &str, &str)] = &[
     ("Perception.Manage.All", "Perception scenarios > External attack surface needs it to start Perception's Protect web app on a lab host (added in 1.0.50)", "scenarios"),
 ];
 
-async fn sign_in_as<F>(config: AuthConfig, scopes: &[String], login_hint: Option<&str>, open_browser: F) -> Result<AuthSession, String>
+/// One browser sign-in for `scopes`: the access token, and the refresh token
+/// that comes with it.
+async fn sign_in_as<F>(config: AuthConfig, scopes: &[String], login_hint: Option<&str>, open_browser: F) -> Result<Refreshed, String>
 where
     F: FnOnce(&str) -> Result<(), String>,
 {
@@ -784,19 +729,7 @@ where
             }
             sign_in_failure(remedy(&reason), &reason, crate::computer::proxy_hint())
         })?;
-    Ok(AuthSession {
-        config,
-        graph: cached_token(&response)?,
-        graph_write: None,
-        azure: None,
-        foundry: None,
-        easm: None,
-        perception: None,
-        exchange: None,
-        compliance: None,
-        refresh_token: response.refresh_token().cloned(),
-        http,
-    })
+    refreshed(&response)
 }
 
 /// Why a browser sign-in did not end in a session, and what to do. Each
@@ -812,30 +745,34 @@ pub(crate) fn sign_in_failure(remedy: Remedy, reason: &str, proxy_hint: &str) ->
         Remedy::Blocked => sentences([
             "Microsoft refused the sign-in.".to_owned(),
             reason,
-            "The lab app was removed or disabled, the account is not in this tenant, or Conditional Access blocks it: choose Set up this tenant again on Connect, or ask the tenant's admin to allow the app for your account.".to_owned(),
+            "The lab app was removed or disabled, the account is disabled or not in this tenant, or Conditional Access blocks it: choose Set up this tenant again on Connect, or ask the tenant's admin to allow the app for your account.".to_owned(),
         ]),
     }
 }
 
-/// The waits before trying a kept sign-in again when Microsoft's sign-in
-/// service could not be reached.
-const RESUME_WAITS: [Duration; 3] = [Duration::from_secs(2), Duration::from_secs(4), Duration::from_secs(8)];
-
-/// How a kept sign-in that could not be used for want of a network begins.
+/// How the message of a kept sign-in begins that could not be used because
+/// Microsoft's sign-in service did not answer.
 pub const UNREACHABLE: &str = "Could not reach login.microsoftonline.com";
 
-/// A kept sign-in that Microsoft no longer takes, with Microsoft's `reason`
-/// after it (nothing, or a sentence after a space). Nobody is signed in
-/// then, so the button to choose on Connect is Sign in with Microsoft.
-fn resume_refused(reason: &str) -> String {
-    format!("The stored sign-in could not be resumed. Sign in again: choose Sign in with Microsoft on Connect in the app window, or run cli sign-in --lab <id> --remember on the command line.{reason}")
-}
-
-fn unreachable_message() -> String {
-    format!(
-        "Could not reach login.microsoftonline.com in {} tries (network, proxy or timeout), so the sign-in kept on this computer was not used. It is still kept, for when the network is back.",
-        RESUME_WAITS.len() + 1
-    )
+/// Why a kept sign-in did not start a session, and what to do.
+fn resume_failure(why: &RefreshError) -> String {
+    let kept = |reason: &str| {
+        sentences([
+            // Begins with UNREACHABLE, spelled out: each sentence is a text of its own.
+            "Could not reach login.microsoftonline.com (network, proxy or timeout, or Microsoft's service is not available), so the sign-in kept on this computer was not used.".to_owned(),
+            reason.trim().to_owned(),
+            "It is still kept, for when the connection works again.".to_owned(),
+        ])
+    };
+    match why {
+        RefreshError::Network => kept(""),
+        RefreshError::Unavailable(reason) => kept(reason),
+        RefreshError::Refused(reason) if remedy(reason) == Remedy::Network => kept(reason),
+        RefreshError::AppMissing(config) => app_missing_message(config),
+        // Nobody is signed in then, so the button to choose on Connect is
+        // Sign in with Microsoft.
+        RefreshError::Refused(reason) => format!("The stored sign-in could not be resumed. Sign in again: choose Sign in with Microsoft on Connect in the app window, or run cli sign-in --lab <id> --remember on the command line.{reason}"),
+    }
 }
 
 fn token_http_client() -> Result<reqwest::Client, String> {
@@ -849,7 +786,7 @@ fn token_http_client() -> Result<reqwest::Client, String> {
         .map_err(|_| "Could not initialize the secure authentication client.".to_string())
 }
 
-fn cached_token(response: &BasicTokenResponse) -> Result<CachedToken, String> {
+fn refreshed(response: &BasicTokenResponse) -> Result<Refreshed, String> {
     if response.token_type() != &BasicTokenType::Bearer
         || response.access_token().secret().is_empty()
     {
@@ -860,9 +797,9 @@ fn cached_token(response: &BasicTokenResponse) -> Result<CachedToken, String> {
     let usable_lifetime = lifetime
         .min(Duration::from_secs(24 * 60 * 60))
         .saturating_sub(Duration::from_secs(60));
-    Ok(CachedToken {
-        value: response.access_token().clone(),
-        usable_until: SystemTime::now() + usable_lifetime,
+    Ok(Refreshed {
+        token: CachedToken { value: response.access_token().clone(), usable_until: SystemTime::now() + usable_lifetime },
+        refresh_token: response.refresh_token().cloned(),
     })
 }
 
@@ -1312,7 +1249,7 @@ mod tests {
         assert!(user_message(&RefreshError::Network, Resource::Azure).starts_with("Microsoft sign-in could not be reached"));
 
         // What a browser sign-in cannot fix never opens one, not even for write access.
-        for code in ["AADSTS700016", "AADSTS53003", "AADSTS50097"] {
+        for code in BLOCKED_CODES {
             let blocked = format!(" Microsoft said: {code}: refused.");
             assert_eq!(remedy(&blocked), Remedy::Blocked);
             assert!(!browser_can_fix(Resource::GraphWrite, &blocked));
@@ -1333,7 +1270,7 @@ mod tests {
         let message = RefreshError::Refused(mfa.into()).message(Resource::Azure);
         assert_eq!(
             message,
-            "Microsoft asks you to sign in again for Azure (extra verification, or the sign-in ended). Microsoft said: AADSTS50076: Due to a configuration change made by your administrator, you must use multi-factor authentication to access 'https://management.core.windows.net/'. In the window, start the run again (Continue hydrating, Dehydrate or Save cost): the app opens the browser for it first. On the command line, run cli sign-in --lab <id> --remember again."
+            "Microsoft asks you to sign in again for Azure (extra verification, or the sign-in ended). Microsoft said: AADSTS50076: Due to a configuration change made by your administrator, you must use multi-factor authentication to access 'https://management.core.windows.net/'. In the window, choose Refresh beside the subscription list on Connect and sign in, then try again. On the command line, run cli sign-in --lab <id> --remember again."
         );
         // The words the run looks for to open a browser sign-in are still in it.
         assert!(message.starts_with(&format!("{SIGN_IN_AGAIN} for Azure")), "{message}");
@@ -1477,11 +1414,12 @@ mod tests {
         // A Windows checkout ends its lines with CRLF.
         let source = include_str!("auth.rs").replace("\r\n", "\n");
         let source = &source[..source.find("#[cfg(test)]\nmod tests").expect("the tests come last")];
-        assert_eq!(source.matches("says_app_not_found(&reason)").count(), 3, "a kept sign-in, a renewal and a code exchange");
-        // None of the three says it of a registration setup has just made.
-        assert_eq!(source.lines().filter(|line| line.contains("says_app_not_found(&reason) && !made_recently(&")).count(), 3);
-        assert_eq!(source.matches("app_missing_message(&config)").count(), 2, "a kept sign-in and a code exchange");
+        assert_eq!(source.matches("says_app_not_found(&reason)").count(), 2, "a renewal (a kept sign-in is one too) and a code exchange");
+        // Neither says it of a registration setup has just made.
+        assert_eq!(source.lines().filter(|line| line.contains("says_app_not_found(&reason) && !made_recently(&")).count(), 2);
+        assert_eq!(source.matches("app_missing_message(&config)").count(), 1, "a code exchange");
         assert!(source.contains("RefreshError::AppMissing(self.config.clone())"));
+        assert_eq!(source.matches("RefreshError::AppMissing(config) => ").count(), 2, "a renewal's message and a kept sign-in's");
         let probe = &source[source.find("async fn probe_app(").expect("the probe")..];
         let probe = &probe[..probe.find("\n}\n").expect("its end")];
         for sent in [".append_pair(\"client_id\", &config.client_id)", ".append_pair(\"scope\", \"openid\")", "format!(\"{}/devicecode\", authority(config))"] {
@@ -1674,17 +1612,51 @@ mod tests {
     fn a_kept_sign_in_microsoft_refuses_names_the_button_connect_shows() {
         // Connect has no session then: its button is Sign in with Microsoft
         // ("Sign in" alone is only the title of that panel).
-        let message = resume_refused(" Microsoft said: AADSTS700082: The refresh token has expired due to inactivity.");
+        let refused = |reason: &str| resume_failure(&RefreshError::Refused(reason.into()));
+        let message = refused(" Microsoft said: AADSTS700082: The refresh token has expired due to inactivity.");
         assert!(message.starts_with("The stored sign-in could not be resumed. Sign in again: choose Sign in with Microsoft on Connect in the app window, or run cli sign-in --lab <id> --remember on the command line. Microsoft said: AADSTS700082"), "{message}");
-        assert!(resume_refused("").ends_with("on the command line."));
+        assert!(refused("").ends_with("on the command line."));
     }
 
     #[test]
-    fn a_kept_sign_in_without_a_network_says_so_and_stays_kept() {
-        let message = unreachable_message();
-        assert!(message.starts_with(UNREACHABLE), "{message}");
-        assert!(message.contains("in 4 tries") && message.contains("still kept"), "{message}");
-        assert!(!message.contains("run sign-in again"));
+    fn a_kept_sign_in_microsoft_could_not_answer_for_says_so_and_stays_kept() {
+        let page = " Microsoft's token endpoint returned an HTML page (field 'access_token').";
+        for (why, said) in [
+            (RefreshError::Network, ""),
+            (RefreshError::Unavailable(" Microsoft said: temporarily_unavailable.".into()), "Microsoft said: temporarily_unavailable."),
+            (RefreshError::Refused(page.into()), page.trim()),
+        ] {
+            let message = resume_failure(&why);
+            assert!(message.starts_with(UNREACHABLE), "{message}");
+            assert!(message.contains(said) && message.ends_with("It is still kept, for when the connection works again."), "{message}");
+            assert!(!message.contains("Sign in again") && !message.contains("  "), "{message}");
+        }
+    }
+
+    #[test]
+    fn a_service_that_cannot_answer_now_ends_the_run_and_asks_for_no_setup() {
+        let why = RefreshError::Unavailable(" Microsoft said: AADSTS90033: A transient error has occurred.".into());
+        assert_eq!(user_message(&why, Resource::Azure), "Microsoft's sign-in service could not renew access just now. Microsoft said: AADSTS90033: A transient error has occurred. Wait a few minutes, then run it again.");
+        assert!(why.message(Resource::Azure).starts_with(NETWORK_PREFIX));
+        assert!(!renewal_refused(&why.message(Resource::Azure)));
+    }
+
+    #[test]
+    fn a_session_keeps_one_token_for_each_resource() {
+        let mut session = AuthSession::for_a_test("graph");
+        assert_eq!(session.cached(Resource::Graph).as_deref(), Some("graph"));
+        for resource in Resource::ALL {
+            session.store(resource, Refreshed::for_a_test(&format!("{resource:?}")));
+        }
+        session.forget_refused(Resource::Azure, "another call's");
+        for resource in Resource::ALL {
+            assert_eq!(session.cached(resource), Some(format!("{resource:?}")));
+        }
+        session.forget_refused(Resource::Azure, "Azure");
+        assert_eq!(session.cached(Resource::Azure), None);
+        assert!(session.cached(Resource::Foundry).is_some());
+        // A renewal without a new refresh token keeps the one it had.
+        assert_eq!(session.export_refresh_token().as_deref(), Some("refresh"));
     }
 
     #[test]

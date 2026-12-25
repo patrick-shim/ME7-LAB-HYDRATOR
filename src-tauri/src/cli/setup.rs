@@ -2,7 +2,7 @@
 
 use super::args::Args;
 use super::output::print;
-use super::sign_in::{auth_config, connect, forget_refresh, load_refresh, resume, save_rotated};
+use super::sign_in::{auth_config, connect, first_error, forget_refresh, load_refresh, resume, save_rotated};
 use crate::auth::{self, Resource};
 use crate::engine;
 use crate::{bootstrap, readiness, AppState};
@@ -26,9 +26,8 @@ pub(super) fn language(args: &Args) -> Result<(), String> {
 /// no remembered sign-in stays in Credential Manager or the Keychain.
 pub(super) fn forget_sign_ins(state: &AppState) -> Result<(), String> {
     let labs = state.profiles.load()?;
-    for lab in &labs {
-        forget_refresh(&lab.lab_id)?;
-    }
+    // Every lab's, also after one the credential store would not remove.
+    first_error(labs.iter().map(|lab| forget_refresh(&lab.lab_id)))?;
     println!("FORGOTTEN the remembered sign-in of {} lab(s) on this computer.", labs.len());
     Ok(())
 }
@@ -232,8 +231,9 @@ pub(super) async fn remove_setup(state: &AppState, args: &Args, id: String) -> R
             .map_err(|e| bootstrap::removal_message(&e, Some(&id)))?
             .kept;
     }
-    forget_refresh(&id)?;
-    // As in the window: the lab leaves this PC with its setup.
+    // As in the window: the lab leaves this PC with its setup. Its app is
+    // deleted, so a sign-in the credential store would not remove opens nothing.
+    let _ = forget_refresh(&id);
     crate::drop_after_setup_removal(state, &id)?;
     if kept.is_empty() {
         println!("Tenant setup removed.");

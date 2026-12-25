@@ -414,7 +414,7 @@ export default function App() {
   }
 
   async function signOut() {
-    try { await invoke("sign_out"); setSession(null); go("connect"); } catch (value) { fail(value); }
+    try { await invoke("sign_out", { labId: session?.labId }); setSession(null); go("connect"); } catch (value) { fail(value); }
   }
 
   const current = pages.find(item => item.id === page)!;

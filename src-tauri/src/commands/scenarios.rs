@@ -213,9 +213,14 @@ pub(crate) async fn exposure_action_for(state: &AppState, lab_id: &str, action: 
         }
         "pen-test" | "protect" => {
             let host = host.map(|h| h.trim().to_ascii_lowercase()).filter(|h| !h.is_empty()).ok_or("Name the host to test.")?;
-            let discovery = match engine::easm::lab_endpoint(&api, &lab, recorded.clone()).await? {
-                Some(endpoint) => engine::easm::discovery(&api, &lab, &endpoint).await.ok(),
-                None => None,
+            // The lab's own hosts need no answer from EASM; any other host does.
+            let discovery = if engine::exposure::allowed_host(&lab, None, &host) {
+                None
+            } else {
+                match engine::easm::lab_endpoint(&api, &lab, recorded.clone()).await? {
+                    Some(endpoint) => Some(engine::easm::discovery(&api, &lab, &endpoint).await.map_err(|e| format!("Defender EASM could not be read: {e}"))?),
+                    None => None,
+                }
             };
             let playbook = if action == "protect" { engine::exposure::PROTECT } else { engine::exposure::PEN_TEST };
             let run = engine::exposure::start(&api, &lab, playbook, &host, discovery.as_ref()).await?;

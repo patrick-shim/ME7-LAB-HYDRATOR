@@ -307,3 +307,14 @@ fn an_input_the_app_does_not_know_stops_the_start() {
     let refused = crate::engine::perception_mcp::session_inputs(&playbook, "juice.contoso.com").unwrap_err();
     assert!(refused.contains("asks for Budget"), "{refused}");
 }
+
+/// Each run is billed: every way to start one from the command line asks for
+/// --yes with the same words, here and through the open window.
+#[test]
+fn both_ways_from_the_command_line_ask_before_a_billed_session() {
+    assert!(["pen-test", "protect"].iter().all(|action| exposure::starts_a_session(action)));
+    assert!(!["discover", "set-aside", "session"].iter().any(|action| exposure::starts_a_session(action)));
+    for source in [include_str!("../../cli/pages.rs"), include_str!("../../commands/mod.rs")] {
+        assert!(source.contains("exposure::starts_a_session(") && source.contains("exposure::needs_yes("));
+    }
+}

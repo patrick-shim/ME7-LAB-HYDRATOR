@@ -95,9 +95,10 @@ Logs and settings are in `~/Library/Application Support/E7LabHydrator`.
 
 **Uninstall on a Mac.** Uninstalling never changes the tenant, so dehydrate a lab you no longer want first.
 
-1. In Terminal, forget the sign-ins kept on this computer: `e7lab forget-sign-ins` (the function above), or, if you have not added it, use the full path with `~/Applications` in place of `/Applications` when the app is there.
-2. Quit the app and drag **E7 Lab Hydrator** from Applications (or Applications in your home folder) to the Trash.
-3. To remove its data too, delete `~/Library/Application Support/E7LabHydrator`. It holds your labs' record of changes, which Dehydrate uses: keep it while a lab is still built, and a new install continues those labs. macOS keeps the window's web data under the app's ID in `~/Library/WebKit/com.me7labs.hydrator` and `~/Library/Caches/com.me7labs.hydrator`; delete those folders too if they are there.
+1. Quit the app.
+2. In Terminal, forget the sign-ins kept on this computer: `e7lab forget-sign-ins` (the function above), or, if you have not added it, use the full path with `~/Applications` in place of `/Applications` when the app is there.
+3. Drag **E7 Lab Hydrator** from Applications (or Applications in your home folder) to the Trash.
+4. To remove its data too, delete `~/Library/Application Support/E7LabHydrator`. It holds your labs' record of changes, which Dehydrate uses: keep it while a lab is still built, and a new install continues those labs. macOS keeps the window's web data under the app's ID in `~/Library/WebKit/com.me7labs.hydrator` and `~/Library/Caches/com.me7labs.hydrator`; delete those folders too if they are there.
 
 
 ## First run (about 10 minutes, plus waiting time for the VM)

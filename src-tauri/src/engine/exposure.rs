@@ -458,6 +458,18 @@ async fn refuse_if_running(api: &dyn Api, host: &str) -> Result<(), String> {
     Err(format!("The app started nothing, because it could not read whether Perception already works on {host}, and each run is billed: {why}"))
 }
 
+/// Whether a button of the panel (by its --action name) starts a Perception
+/// session, which Perception bills: the command line asks for --yes first,
+/// here and through the window.
+pub fn starts_a_session(action: &str) -> bool {
+    matches!(action, "pen-test" | "protect")
+}
+
+/// Said when such an action comes without --yes.
+pub fn needs_yes(action: &str) -> String {
+    format!("{action} starts a Perception session, which Perception bills. Pass --yes.")
+}
+
 /// Starts Run web pen test or Protect web app (which also prepares WAF
 /// rules for you to approve) on one host.
 pub async fn start(api: &dyn Api, lab: &LabContext, playbook: &str, host: &str, discovery: Option<&Discovery>) -> Result<RunRow, String> {

@@ -38,8 +38,6 @@ pub const MONTHLY_USD: u32 = 2;
 pub const ASSET_USD_PER_DAY: f64 = 0.011;
 /// Discovery runs again every week.
 const WEEK_MS: u64 = 7 * 24 * 60 * 60 * 1000;
-/// Beyond this many billed assets, the step says so: the lab alone has a few.
-const BILLABLE_WARN: u64 = 20;
 pub const LEARN_URL: &str = "https://learn.microsoft.com/en-us/azure/external-attack-surface-management/";
 /// The kinds EASM bills (Reports > billable assets).
 const BILLED_KINDS: [&str; 3] = ["domain", "host", "ipAddress"];
@@ -293,15 +291,17 @@ impl Step for EasmDiscovery {
         let base = data_base(ctx.lab, &endpoint);
         let name = group_name(&ctx.lab.lab_id);
         let mut changes = Vec::new();
+        let mut finished = false;
         match ctx.api.get_opt(&data_url(&base, &format!("/discoGroups/{name}"), "")).await? {
             None => changes.push(format!("Start a discovery from {}, again every week", seeds.join(" and "))),
             Some(group) if group_seeds(&group) != sorted(seeds.clone()) => changes.push(format!("Start the discovery again from the lab's host names now: {}", seeds.join(" and "))),
             Some(_) => {
-                let runs = ctx.api.list(&data_url(&base, &format!("/discoGroups/{name}/runs"), "")).await?;
+                let runs = runs(ctx.api, &base, &name).await?;
                 match latest_run(&runs).map(|r| text(r, "/state")) {
                     None => changes.push("Start the discovery: it has not run yet".to_owned()),
                     Some(s) if s == "failed" => changes.push("Start the discovery again: the last run failed".to_owned()),
                     Some(s) if s == "completed" => {
+                        finished = true;
                         let aside = outside_lab(ctx.api, &base, &seeds).await?;
                         if !aside.is_empty() {
                             changes.push(format!("Set aside {} assets EASM confirmed that are not the lab's, so they are not billed: {}", aside.len(), names(&aside)));
@@ -312,8 +312,7 @@ impl Step for EasmDiscovery {
             }
         }
         if changes.is_empty() {
-            let summary = summary(ctx.api, &base, &name).await?;
-            return Ok(Inspection::Done { evidence: summary.evidence() });
+            return Ok(Inspection::Done { evidence: evidence(finished) });
         }
         Ok(Inspection::Needed { changes })
     }
@@ -333,20 +332,21 @@ impl Step for EasmDiscovery {
             // The group lives in the workspace: Dehydrate removes it with it.
             ctx.api.call(Method::Put, &group_url, Some(group_body(&ctx.lab.lab_id, &seeds))).await.map_err(|e| format!("Could not set up EASM's discovery group {name}: {e}"))?;
         }
-        let runs = ctx.api.list(&data_url(&base, &format!("/discoGroups/{name}/runs"), "")).await?;
+        let runs = runs(ctx.api, &base, &name).await?;
         let last = latest_run(&runs).map(|r| text(r, "/state"));
         if changed || matches!(last.as_deref(), None | Some("failed")) {
             run(ctx.api, ctx.lab, &endpoint).await?;
             return Ok(format!("Defender EASM's discovery started from {}. A first discovery can take a few hours: the Perception scenarios page shows what it found.", seeds.join(" and ")));
         }
-        if last.as_deref() == Some("completed") {
+        let finished = last.as_deref() == Some("completed");
+        if finished {
             let aside = outside_lab(ctx.api, &base, &seeds).await?;
             if !aside.is_empty() {
                 set_aside(ctx.api, &base, &aside).await?;
                 ctx.note(format!("Set aside {} assets EASM confirmed that are not the lab's: {}.", aside.len(), names(&aside)));
             }
         }
-        Ok(summary(ctx.api, &base, &name).await?.evidence())
+        Ok(evidence(finished))
     }
 }
 
@@ -436,7 +436,7 @@ pub async fn set_aside_outside(api: &dyn Api, lab: &LabContext, endpoint: &str) 
 
 // ---------------------------------------------------------------- summary
 
-/// What EASM knows about the lab now, for the step and the window.
+/// What EASM knows about the lab now, for the window.
 #[derive(Clone, Debug, Default, Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Discovery {
@@ -460,32 +460,19 @@ pub struct FoundHost {
     pub first_seen: String,
 }
 
-impl Discovery {
-    fn evidence(&self) -> String {
-        let hosts = self.hosts.iter().map(|h| h.name.as_str()).collect::<Vec<_>>().join(", ");
-        let billed = match self.billable {
-            Some(n) if n > BILLABLE_WARN => format!(" EASM bills {n} assets now, more than this lab needs: see what it confirmed on the Perception scenarios page."),
-            Some(n) => format!(" EASM bills {n} assets now."),
-            None => String::new(),
-        };
-        match self.state.as_str() {
-            "pending" | "running" => "Discovery is running. EASM can take a few hours: the Perception scenarios page shows what it found.".to_owned(),
-            "completed" if hosts.is_empty() => format!("Discovery finished; EASM confirmed none of the lab's host names yet.{billed}"),
-            "completed" => format!("Discovery finished: EASM confirmed {hosts}.{billed}"),
-            _ => "Discovery has not run yet.".to_owned(),
-        }
+/// What the discovery step says while nothing is left to change. What EASM
+/// confirmed and bills is read when the Perception scenarios page asks.
+fn evidence(finished: bool) -> String {
+    if finished {
+        "Discovery finished: the Perception scenarios page shows what EASM found.".into()
+    } else {
+        "Discovery is running. EASM can take a few hours: the Perception scenarios page shows what it found.".into()
     }
 }
 
-async fn summary(api: &dyn Api, base: &str, group: &str) -> Result<Discovery, String> {
-    let runs = api.list(&data_url(base, &format!("/discoGroups/{group}/runs"), "")).await?;
-    let mut discovery = Discovery::default();
-    if let Some(run) = latest_run(&runs) {
-        discovery.state = text(run, "/state");
-        discovery.submitted = text(run, "/submittedDate");
-        discovery.completed = text(run, "/completedDate");
-    }
-    Ok(discovery)
+/// The runs of the lab's discovery group.
+async fn runs(api: &dyn Api, base: &str, group: &str) -> Result<Vec<Value>, crate::api::ApiError> {
+    api.list(&data_url(base, &format!("/discoGroups/{group}/runs"), "")).await
 }
 
 /// The whole picture for the Perception scenarios page: the latest run, the
@@ -493,7 +480,12 @@ async fn summary(api: &dyn Api, base: &str, group: &str) -> Result<Discovery, St
 /// Reads only.
 pub async fn discovery(api: &dyn Api, lab: &LabContext, endpoint: &str) -> Result<Discovery, String> {
     let base = data_base(lab, endpoint);
-    let mut discovery = summary(api, &base, &group_name(&lab.lab_id)).await?;
+    let mut discovery = Discovery::default();
+    if let Some(run) = latest_run(&runs(api, &base, &group_name(&lab.lab_id)).await?) {
+        discovery.state = text(run, "/state");
+        discovery.submitted = text(run, "/submittedDate");
+        discovery.completed = text(run, "/completedDate");
+    }
     let seeds = seeds(&lab.options);
     let (hosts, outside) = split(&confirmed(api, &base).await?, &seeds);
     discovery.hosts = hosts

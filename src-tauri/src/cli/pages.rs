@@ -137,8 +137,8 @@ pub(super) async fn exposure(state: &AppState, args: &Args, id: String) -> Resul
             }
         }
         Some(action) => {
-            if ["pen-test", "protect"].contains(&action) && !args.flag("yes") {
-                return Err(format!("{action} starts a Perception session, which Perception bills. Pass --yes."));
+            if engine::exposure::starts_a_session(action) && !args.flag("yes") {
+                return Err(engine::exposure::needs_yes(action));
             }
             let done = crate::exposure_action_for(state, &id, action, args.value("host"), args.value("session")).await;
             save_rotated(state, &id).await?;

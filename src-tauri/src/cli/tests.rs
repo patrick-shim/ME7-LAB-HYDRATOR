@@ -7,7 +7,7 @@ use super::args::{check_usage, parse_args, step_list, FLAG_OPTIONS, VALUE_OPTION
 use super::help::PARITY;
 use super::output::{ascii_json, headlines, juice_lines, print_queries, turns};
 use super::run::{needs_session, COMMANDS};
-use super::sign_in::{checksum, parse_manifest, split_secret, WriteOrder};
+use super::sign_in::{checksum, first_error, parse_manifest, split_secret, WriteOrder};
 use super::through_app::{app_command, WINDOW_NOT_SIGNED_IN};
 use super::until_ready::{is_refusal, summary, summary_line};
 use crate::engine;
@@ -182,14 +182,6 @@ fn a_leftover_s_reason_names_the_command_not_a_button() {
         let said = reason_here(&cleanup_reason(&refused, "the same command again"), "the same command again", lab);
         assert!(said.contains(here), "{said}");
         assert!(!said.contains("Sign in again there") && !said.contains("on Connect"), "{said}");
-    }
-    // The sign-in advice lists the window's buttons that start a run: no cleanup renames one of them.
-    let browser = "In the window, start the run again (Continue hydrating, Dehydrate or Save cost): the app opens the browser for it first.";
-    assert!(include_str!("../auth.rs").contains(browser));
-    for again in ["Remove leftovers again", "the same command again", "Save cost again", "Dehydrate lab again"] {
-        let reason = cleanup_reason(&format!("Microsoft asks you to sign in again for Azure (extra verification, or the sign-in ended). {browser} On the command line, run cli sign-in --lab <id> --remember again."), again);
-        assert!(reason.contains(browser), "{reason}");
-        assert!(sweep_reason(&reason).contains(browser) && reason_here(&reason, again, lab).contains(browser), "{reason}");
     }
 }
 
@@ -734,7 +726,7 @@ fn a_token_from_mixed_chunks_is_refused() {
 fn saves_of_the_kept_sign_in_run_one_at_a_time_and_the_newest_wins() {
     let order = WriteOrder::new();
     let log = std::sync::Mutex::new(Vec::new());
-    let write = |what: &'static str| { let log = &log; move || { log.lock().unwrap().push(what); Ok(()) } };
+    let write = |what: &'static str| { let log = &log; move || { log.lock().unwrap().push(what); Ok(true) } };
     // A renewal saved off the async thread waits; Sign out comes after it was asked for.
     let renewed = order.ticket();
     let signed_out = order.ticket();
@@ -749,6 +741,18 @@ fn saves_of_the_kept_sign_in_run_one_at_a_time_and_the_newest_wins() {
     let failed = order.ticket();
     assert!(order.store("ccb502", failed, || Err("locked".to_string())).is_err());
     assert_eq!(order.store("ccb502", newer, write("again")), Ok(true));
+    // A renewal that found no kept sign-in wrote nothing: an earlier save still goes in.
+    let (first, renewal) = (order.ticket(), order.ticket());
+    assert_eq!(order.store("9f01aa", renewal, || Ok(false)), Ok(false));
+    assert_eq!(order.store("9f01aa", first, write("first save")), Ok(true));
+}
+
+#[test]
+fn forgetting_goes_through_all_and_says_the_first_that_failed() {
+    let tried = std::cell::Cell::new(0);
+    let results = [Ok(()), Err("first".to_string()), Err("second".to_string()), Ok(())];
+    let said = first_error(results.into_iter().inspect(|_| tried.set(tried.get() + 1)));
+    assert_eq!((said, tried.get()), (Err("first".into()), 4));
 }
 
 #[test]
@@ -1006,4 +1010,16 @@ fn remove_setup_says_what_it_means_for_other_computers() {
     let after = &window[removed..];
     let note = after.find("println!(\"{}\", super::setup::REMOVED_SETUP_NOTE);").expect("the note through the window");
     assert!(note < after.find("KEPT").expect("a registration that was kept"), "only when it was deleted");
+}
+
+/// A scenario command that stops at its question (busy, or the cost without
+/// --yes) leaves no mark for the next Hydrate to reset or send anything.
+#[test]
+fn a_scenario_is_marked_to_run_again_only_once_it_runs() {
+    assert!(!include_str!("run.rs").contains("scenario_prepare("));
+    let runs = include_str!("runs.rs");
+    let marked = runs.find("scenario_prepare(").expect("the run marks it");
+    for before in ["lablock::acquire(&id, &format!(\"Hydrating lab", "args.flag(\"yes\")", "mark_run(state, &id, \"Hydrate\")"] {
+        assert!(runs.find(before).is_some_and(|at| at < marked), "{before}");
+    }
 }

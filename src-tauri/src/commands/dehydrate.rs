@@ -332,6 +332,7 @@ pub(crate) async fn remove_tenant_setup(lab_id: String, app: tauri::AppHandle, s
         .kept;
     }
     cancel_sign_in(state.clone()).await?;
+    // Its app is deleted: a sign-in the credential store would not remove opens nothing.
     let _ = cli::forget_refresh(&lab_id);
     portal::close(&app);
     drop_after_setup_removal(&state, &lab_id)?;

@@ -36,7 +36,7 @@ pub(super) async fn plan(state: &AppState, id: String) -> Result<(), String> {
 }
 
 /// `cli hydrate`.
-pub(super) async fn hydrate(state: &AppState, args: &Args, mut id: String) -> Result<(), String> {
+pub(super) async fn hydrate(state: &AppState, args: &Args, mut id: String, scenario: Option<&str>) -> Result<(), String> {
     // A whole Hydrate, not chosen steps (retry, a scenario action).
     if args.value("only").is_none() {
         if let Some(renamed) = crate::nextlab::before_hydrate(state, &id).await? {
@@ -72,6 +72,9 @@ pub(super) async fn hydrate(state: &AppState, args: &Args, mut id: String) -> Re
         return Err(format!("This run starts about US${total} a month in Azure charges. Run again with --yes to go ahead."));
     }
     let mark = crate::mark_run(state, &id, "Hydrate").await?;
+    if let Some(action) = scenario {
+        crate::scenario_prepare(&state.journal, &id, action)?;
+    }
     let result = engine::hydrate(&ctx, &api, &state.journal, &engine::steps::catalog(), &only, |u: StepUpdate| {
         crate::activitylog::write(&id, "step", &u.step_id, &format!("{:?}: {}", u.state, u.message));
         println!("STEP {} {:?}: {}", u.step_id, u.state, u.message);
@@ -140,10 +143,7 @@ pub(super) async fn get(state: &AppState, args: &Args, id: String) -> Result<(),
 /// `cli access-pass`.
 pub(super) async fn access_pass(state: &AppState, args: &Args, id: String) -> Result<(), String> {
     let alias = args.require("alias")?;
-    let user_id = state.journal.output(&id, &format!("user:{alias}"))?.ok_or("That persona has not been created yet.")?;
-    let api = crate::engine_api(state, &id, true);
-    let tap = engine::steps::issue_access_pass(&api, &user_id).await?;
-    let pass = tap.as_str();
+    let pass = &crate::issue_access_pass_for(state, &id, alias).await?;
     if args.flag("copy") {
         // Copied, never printed or logged, and cleared after a minute.
         crate::secretclip::copy(pass)?;
@@ -152,7 +152,7 @@ pub(super) async fn access_pass(state: &AppState, args: &Args, id: String) -> Re
             _ = tokio::time::sleep(crate::secretclip::CLEAR_AFTER) => {}
             _ = crate::secretclip::until_stopped() => {}
         }
-        if crate::secretclip::clear_if_unchanged(pass) {
+        if crate::secretclip::clear_in_tries(pass) {
             println!("CLEARED");
         } else {
             return Err("Could not clear the clipboard: copy something else over the access pass now.".into());
@@ -166,19 +166,7 @@ pub(super) async fn access_pass(state: &AppState, args: &Args, id: String) -> Re
 
 /// `cli vm`.
 pub(super) async fn vm(state: &AppState, args: &Args, id: String) -> Result<(), String> {
-    let verb = match args.require("action")? {
-        "start" => "start",
-        "deallocate" => "deallocate",
-        _ => return Err("--action is start or deallocate.".into()),
-    };
-    let _lock = crate::lablock::acquire(&id, &format!("Changing the power of lab {id}'s VM"))?;
-    let ctx = crate::lab_context(state, &id).await?;
-    let api = crate::engine_api(state, &id, false);
-    let vm_name = engine::steps::lab_vm_name(&api, &ctx, &state.journal).await?;
-    crate::api::Api::call(&api, crate::api::Method::Post, &format!("{}/providers/Microsoft.Compute/virtualMachines/{vm_name}/{verb}?api-version=2024-03-01", ctx.rg_url()), None)
-        .await
-        .map_err(|e| crate::vm_power_error(e, &vm_name))?;
-    println!("{}", if verb == "start" { "Starting the VM. It takes a few minutes." } else { "Deallocating the VM. Compute charges stop once it shows Stopped (deallocated)." });
+    println!("{}", crate::vm_power_for(state, &id, args.require("action")?).await?);
     Ok(())
 }
 

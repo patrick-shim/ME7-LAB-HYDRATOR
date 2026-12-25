@@ -371,11 +371,11 @@ enum Refused {
 async fn after_refused_delete(api: &dyn Api, owner: Option<&str>, delete_url: &str, refused: ApiError) -> Result<Refused, String> {
     match refused {
         ApiError::NotFound(_) => Ok(Refused::GoneAlready),
-        // The agent's endpoint refuses (403) or no longer answers. That means
+        // The agent's endpoint refuses (403), gives no token or no longer answers. That means
         // the agent is gone only if its Foundry account is gone too (deleted
         // with its resource group, say), which Azure itself has to say:
         // otherwise it is a real refusal and the agent stays on the list.
-        ApiError::Permission(_) if is_foundry_data_plane(delete_url) => {
+        ApiError::Permission(_) | ApiError::SignedOut(_) if is_foundry_data_plane(delete_url) => {
             if foundry_account_gone(api, delete_url).await { Ok(Refused::GoneAlready) } else { Err(refused.to_string()) }
         }
         ApiError::Failed(m) if is_foundry_data_plane(delete_url) && m.contains("could not be reached (") => {

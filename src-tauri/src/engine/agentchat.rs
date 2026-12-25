@@ -237,7 +237,7 @@ pub fn model_settling(e: &ApiError) -> bool {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ChatError {
     pub message: String,
-    /// A new role, model deployment or address that is still settling: asking again in a few minutes may work.
+    /// A new role, model deployment or address that is still settling, or an answer that took too long: asking again in a few minutes may work.
     pub settling: bool,
 }
 
@@ -248,6 +248,11 @@ impl From<ChatError> for String {
 }
 
 fn chat_error(agent: LabAgent<'_>, e: &ApiError) -> ChatError {
+    // The first answer of a new agent can be slow.
+    if matches!(e, ApiError::Failed(m) if m.contains(r"could not be reached (timed out)")) {
+        let message = "The agent took longer than the app waits for an answer. It may still have worked on your message: wait a minute, then ask again.";
+        return ChatError { message: message.into(), settling: true };
+    }
     ChatError { message: readable(agent.lab_id, agent.tenant_id, e), settling: role_propagating(e) || model_settling(e) || super::foundry::host_not_ready(e) }
 }
 
@@ -478,5 +483,14 @@ mod tests {
         let e = chat(&api, AGENT, None, "hi").await.unwrap_err();
         assert!(e.settling && e.message.contains("Foundry User"), "{e:?}");
         assert!(chat(&api, AGENT, None, "  ").await.unwrap_err().message.contains("Type a message"));
+    }
+
+    #[test]
+    fn a_slow_answer_is_asked_again_and_is_not_an_agent_that_is_missing() {
+        let slow = ApiError::Failed("POST https://e7lab.services.ai.azure.com/x could not be reached (timed out).".into());
+        let e = chat_error(AGENT, &slow);
+        assert!(e.settling && e.message.starts_with("The agent took longer"), "{e:?}");
+        // Publishing the agent is no chat: its own words stay.
+        assert_eq!(readable("abc123", "t", &slow), slow.to_string());
     }
 }

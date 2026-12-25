@@ -18,17 +18,41 @@ const CHUNK: usize = 2000;
 const MAX_CHUNKS: usize = 16;
 
 fn keyring_entry(lab_id: &str, part: usize) -> Result<keyring::Entry, String> {
-    keyring::Entry::new(KEYRING_SERVICE, &format!("refresh:{lab_id}:{part}")).map_err(|e| format!("System credential store: {e}"))
+    keyring::Entry::new(KEYRING_SERVICE, &format!("refresh:{lab_id}:{part}")).map_err(store_error)
+}
+
+/// What the credential store said, as a sentence of the app's.
+fn store_error(error: keyring::Error) -> String {
+    format!("System credential store: {error}")
+}
+
+/// Removes one entry. One that is not there is as good as removed; one the
+/// store would not remove is an error, so nothing is called forgotten that
+/// is still kept.
+fn delete(entry: &keyring::Entry) -> Result<(), String> {
+    match entry.delete_credential() {
+        Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+        Err(error) => Err(store_error(error)),
+    }
+}
+
+/// What an entry holds, None when there is none.
+fn found<T>(read: keyring::Result<T>) -> Result<Option<T>, String> {
+    match read {
+        Ok(value) => Ok(Some(value)),
+        Err(keyring::Error::NoEntry) => Ok(None),
+        Err(error) => Err(store_error(error)),
+    }
 }
 
 /// Two sets of chunks ("generations") and a manifest naming the complete
 /// one: an interrupted save leaves the previous token whole.
 fn generation_entry(lab_id: &str, generation: u8, part: usize) -> Result<keyring::Entry, String> {
-    keyring::Entry::new(KEYRING_SERVICE, &format!("refresh:{lab_id}:g{generation}:{part}")).map_err(|e| format!("System credential store: {e}"))
+    keyring::Entry::new(KEYRING_SERVICE, &format!("refresh:{lab_id}:g{generation}:{part}")).map_err(store_error)
 }
 
 fn manifest_entry(lab_id: &str) -> Result<keyring::Entry, String> {
-    keyring::Entry::new(KEYRING_SERVICE, &format!("refresh:{lab_id}:manifest")).map_err(|e| format!("System credential store: {e}"))
+    keyring::Entry::new(KEYRING_SERVICE, &format!("refresh:{lab_id}:manifest")).map_err(store_error)
 }
 
 /// FNV-1a: detects a token assembled from mixed or missing chunks.
@@ -54,6 +78,17 @@ fn store_refresh(lab_id: &str, session: &AuthSession) -> Result<(), String> {
     store_refresh_token(lab_id, &token)
 }
 
+/// Writes a renewed token, but only over a sign-in that is still kept: the
+/// window, or `cli forget-sign-ins` (the uninstaller's), may have forgotten it
+/// from outside the process that renews it. Ok(false) when none was kept.
+fn renew_kept(lab_id: &str, token: &str) -> Result<bool, String> {
+    let kept = load_refresh(lab_id)?.is_some();
+    if kept {
+        write_refresh_token(lab_id, token)?;
+    }
+    Ok(kept)
+}
+
 /// A refresh token Microsoft rotated, saved again so the kept sign-in stays
 /// the newest. Off the async thread: the macOS Keychain can stop to ask.
 pub(crate) fn keep_rotated(lab_id: &str, token: Option<String>) {
@@ -66,7 +101,7 @@ pub(crate) fn keep_rotated(lab_id: &str, token: Option<String>) {
     // behind Sign out, is dropped instead of bringing an old sign-in back.
     let ticket = WRITES.ticket();
     tokio::task::spawn_blocking(move || {
-        if let Err(error) = WRITES.store(&lab_id, ticket, || write_refresh_token(&lab_id, &token)) {
+        if let Err(error) = WRITES.store(&lab_id, ticket, || renew_kept(&lab_id, &token)) {
             crate::activitylog::note(&lab_id, "", &format!("Could not save the renewed sign-in on this computer: {error}"));
         }
     });
@@ -94,15 +129,17 @@ impl WriteOrder {
     }
 
     /// Runs `write` for the lab unless something newer was already written
-    /// there; Ok(false) when it was dropped.
-    pub(crate) fn store(&self, lab_id: &str, ticket: u64, write: impl FnOnce() -> Result<(), String>) -> Result<bool, String> {
+    /// there. `write` says whether it wrote; Ok(false) when nothing was written.
+    pub(crate) fn store(&self, lab_id: &str, ticket: u64, write: impl FnOnce() -> Result<bool, String>) -> Result<bool, String> {
         let mut written = self.written.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if written.get(lab_id).is_some_and(|&last| last > ticket) {
             return Ok(false);
         }
-        write()?;
-        written.insert(lab_id.to_owned(), ticket);
-        Ok(true)
+        let wrote = write()?;
+        if wrote {
+            written.insert(lab_id.to_owned(), ticket);
+        }
+        Ok(wrote)
     }
 }
 
@@ -120,7 +157,7 @@ pub(crate) fn move_refresh(from: &str, to: &str) {
 /// with an Apple Developer ID, so after each update macOS asks once per item
 /// before the new version may read it: one item means one question.
 fn mac_entry(lab_id: &str) -> Result<keyring::Entry, String> {
-    keyring::Entry::new(KEYRING_SERVICE, &format!("refresh:{lab_id}:mac")).map_err(|e| format!("System credential store: {e}"))
+    keyring::Entry::new(KEYRING_SERVICE, &format!("refresh:{lab_id}:mac")).map_err(store_error)
 }
 
 /// Said when the Keychain holds the sign-in but would not hand it over.
@@ -139,12 +176,12 @@ pub(crate) fn save_ticket() -> u64 {
 /// Saves the kept sign-in in the place `ticket` gave it: dropped if a newer
 /// save or a forget was written meanwhile.
 pub(crate) fn store_refresh_token_at(lab_id: &str, token: &str, ticket: u64) -> Result<(), String> {
-    WRITES.store(lab_id, ticket, || write_refresh_token(lab_id, token)).map(|_| ())
+    WRITES.store(lab_id, ticket, || write_refresh_token(lab_id, token).map(|()| true)).map(|_| ())
 }
 
 fn write_refresh_token(lab_id: &str, token: &str) -> Result<(), String> {
     if cfg!(target_os = "macos") {
-        mac_entry(lab_id)?.set_password(token).map_err(|e| format!("System credential store: {e}"))?;
+        mac_entry(lab_id)?.set_password(token).map_err(store_error)?;
         // The split form of an earlier version, if any, goes.
         if manifest_entry(lab_id)?.get_password().is_ok() || keyring_entry(lab_id, 0)?.get_secret().is_ok() {
             forget_chunks(lab_id)?;
@@ -155,15 +192,15 @@ fn write_refresh_token(lab_id: &str, token: &str) -> Result<(), String> {
     if parts.len() >= MAX_CHUNKS {
         return Err("The sign-in token is too large to store.".into());
     }
-    let current = manifest_entry(lab_id)?.get_password().ok().as_deref().and_then(parse_manifest).map(|(g, _, _)| g);
+    let current = found(manifest_entry(lab_id)?.get_password())?.as_deref().and_then(parse_manifest).map(|(g, _, _)| g);
     let next = match current { Some(0) => 1, _ => 0 };
     for (i, part) in parts.iter().enumerate() {
-        generation_entry(lab_id, next, i)?.set_secret(part).map_err(|e| format!("System credential store: {e}"))?;
+        generation_entry(lab_id, next, i)?.set_secret(part).map_err(store_error)?;
     }
     // The switch: only now does the new token count.
     manifest_entry(lab_id)?
         .set_password(&format!("{next}:{}:{}", parts.len(), checksum(token.as_bytes())))
-        .map_err(|e| format!("System credential store: {e}"))?;
+        .map_err(store_error)?;
     for i in 0..MAX_CHUNKS {
         let _ = generation_entry(lab_id, 1 - next, i)?.delete_credential();
         let _ = keyring_entry(lab_id, i)?.delete_credential();
@@ -184,47 +221,58 @@ pub(crate) fn load_refresh(lab_id: &str) -> Result<Option<String>, String> {
             Err(_) => return Err(KEYCHAIN_REFUSED.into()),
         }
     }
-    Ok(load_chunks(lab_id))
+    load_chunks(lab_id)
 }
 
-fn load_chunks(lab_id: &str) -> Option<String> {
-    if let Some((generation, count, sum)) = manifest_entry(lab_id).ok()?.get_password().ok().as_deref().and_then(parse_manifest) {
-        let mut bytes = Vec::new();
-        for i in 0..count {
-            bytes.extend(generation_entry(lab_id, generation, i).ok()?.get_secret().ok()?);
-        }
-        return (checksum(&bytes) == sum).then(|| String::from_utf8(bytes).ok()).flatten().filter(|t| !t.is_empty());
-    }
-    // Stored before 0.3.18: one set of chunks.
+fn load_chunks(lab_id: &str) -> Result<Option<String>, String> {
     let mut bytes = Vec::new();
-    for i in 0..MAX_CHUNKS {
-        match keyring_entry(lab_id, i).ok()?.get_secret() {
-            Ok(part) => bytes.extend(part),
-            Err(_) => break,
+    if let Some((generation, count, sum)) = found(manifest_entry(lab_id)?.get_password())?.as_deref().and_then(parse_manifest) {
+        for i in 0..count {
+            bytes.extend(found(generation_entry(lab_id, generation, i)?.get_secret())?.unwrap_or_default());
+        }
+        // A chunk that is missing or of another save: as if none were kept.
+        if checksum(&bytes) != sum {
+            return Ok(None);
+        }
+    } else {
+        // Stored before 0.3.18: one set of chunks.
+        for i in 0..MAX_CHUNKS {
+            let Some(part) = found(keyring_entry(lab_id, i)?.get_secret())? else { break };
+            bytes.extend(part);
         }
     }
-    String::from_utf8(bytes).ok().filter(|t| !t.is_empty())
+    Ok(String::from_utf8(bytes).ok().filter(|token| !token.is_empty()))
 }
 
+/// Forgets the kept sign-in. An error when the credential store kept any of
+/// it: nothing may then say that it is forgotten.
 pub(crate) fn forget_refresh(lab_id: &str) -> Result<(), String> {
     WRITES
         .store(lab_id, WRITES.ticket(), || {
             if cfg!(target_os = "macos") {
-                let _ = mac_entry(lab_id)?.delete_credential();
+                delete(&mac_entry(lab_id)?)?;
             }
-            forget_chunks(lab_id)
+            forget_chunks(lab_id).map(|()| true)
         })
         .map(|_| ())
 }
 
+/// Every entry is tried, also after one the store would not remove.
 fn forget_chunks(lab_id: &str) -> Result<(), String> {
-    let _ = manifest_entry(lab_id)?.delete_credential();
+    let mut entries = vec![manifest_entry(lab_id)?];
     for i in 0..MAX_CHUNKS {
-        let _ = keyring_entry(lab_id, i)?.delete_credential();
-        let _ = generation_entry(lab_id, 0, i)?.delete_credential();
-        let _ = generation_entry(lab_id, 1, i)?.delete_credential();
+        entries.extend([keyring_entry(lab_id, i)?, generation_entry(lab_id, 0, i)?, generation_entry(lab_id, 1, i)?]);
     }
-    Ok(())
+    first_error(entries.iter().map(delete))
+}
+
+/// Goes through all of them, then says the first that failed.
+pub(super) fn first_error(results: impl Iterator<Item = Result<(), String>>) -> Result<(), String> {
+    let mut first = Ok(());
+    for result in results {
+        first = first.and(result);
+    }
+    first
 }
 
 pub(super) async fn connect(state: &AppState, lab_id: &str, mut auth: AuthSession, remember: bool) -> Result<Value, String> {
@@ -258,13 +306,15 @@ pub(super) async fn resume(state: &AppState, lab_id: &str) -> Result<(), String>
     connect(state, lab_id, auth, true).await.map(|_| ())
 }
 
-/// Store the rotated refresh token after work that may have refreshed it.
+/// Store the rotated refresh token after work that may have refreshed it,
+/// unless the sign-in was forgotten while the command ran.
 /// A credential store that refuses (a keychain that locked during a long
 /// run) is said in a line and never ends the command: its result, and the
 /// check of what still bills, come after this.
 pub(super) async fn save_rotated(state: &AppState, lab_id: &str) -> Result<(), String> {
     if let Some(session) = state.session.lock().await.as_ref() {
-        if let Err(e) = store_refresh(lab_id, &session.auth) {
+        let token = session.auth.export_refresh_token();
+        if let Some(Err(e)) = token.map(|token| WRITES.store(lab_id, WRITES.ticket(), || renew_kept(lab_id, &token))) {
             println!("NOTE The renewed sign-in could not be kept on this computer ({e}). This command's result stands. If the next command asks you to sign in, run: cli sign-in --lab {lab_id} --remember");
         }
     }
