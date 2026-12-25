@@ -445,7 +445,7 @@ impl ScenarioCloud {
             )
         }];
         if blocked > 0 {
-            said.push(format!("Another {blocked} could not be set up here, mostly because of the subscription's Azure Policy: Perception scenarios lists them with the reason."));
+            said.push(format!("Another {blocked} could not be set up here, mostly because of the subscription's Azure Policy: Perception playbooks lists them with the reason."));
         }
         said.push(if reset { "Defender for Cloud shows them again after its next scan, within a few hours." } else { "Defender for Cloud lists them within a few hours." }.into());
         Ok(said.join(" "))
@@ -1238,7 +1238,7 @@ impl ScenarioSignals {
     /// Runs the detection test on the lab VM; true when its Defender sensor runs.
     async fn endpoint_test(ctx: &StepCtx<'_>, vm: &str) -> Result<bool, String> {
         super::vm_agents::VmAgents::ensure_running(ctx, vm, format!("The lab VM {vm} is stopped. Starting it for the detection test; it shuts down again at the lab's daily shutdown time.")).await?;
-        let output = super::vm_agents::VmAgents::run_action_on_vm(ctx, vm, "The detection test", DETECTION_SCRIPT, Duration::from_secs(120), "Choose Send the signals again on Perception scenarios to try again.").await?;
+        let output = super::vm_agents::VmAgents::run_action_on_vm(ctx, vm, "The detection test", DETECTION_SCRIPT, Duration::from_secs(120), "Choose Send the signals again on Threat signals to try again.").await?;
         Ok(output.lines().any(|l| l.trim().eq_ignore_ascii_case("SENSE=Running")))
     }
 }
@@ -1248,7 +1248,7 @@ impl Step for ScenarioSignals {
     fn info(&self) -> StepInfo {
         StepInfo {
             id: SIGNALS_STEP, stage: "Perception scenarios", title: "Send signals for Perception to work on",
-            why: "Perception's triage and investigation playbooks start from an alert. This runs Microsoft's own Defender for Endpoint detection test on the lab VM, which raises a real alert and incident in about 10 minutes, asks Defender for Cloud for its sample alerts, and mails you a harmless test phish: report it in Outlook and Defender for Office raises the alert its phishing triage works on. Nothing harmful runs: the test only starts PowerShell the way an attacker would, and the phish's link opens example.com. Hydrate sends them once; Send the signals again on Perception scenarios sends a new set for each demo.",
+            why: "Perception's triage and investigation playbooks start from an alert. This runs Microsoft's own Defender for Endpoint detection test on the lab VM, which raises a real alert and incident in about 10 minutes, asks Defender for Cloud for its sample alerts, and mails you a harmless test phish: report it in Outlook and Defender for Office raises the alert its phishing triage works on. Nothing harmful runs: the test only starts PowerShell the way an attacker would, and the phish's link opens example.com. Hydrate sends them once; Send the signals again on Threat signals sends a new set for each demo.",
             mode: StepMode::Auto, reversibility: Reversibility::Reversible,
             learn_url: DETECTION_TEST,
             portal_url: Some("https://security.microsoft.com/alerts"),
@@ -1264,8 +1264,8 @@ impl Step for ScenarioSignals {
             let sent = ctx.output(SIGNALS_SENT)?.unwrap_or_default();
             // That set's problems are history: named, not repeated as if they just happened.
             let partly = ctx.output(SIGNALS_PROBLEMS)?.is_some_and(|p| !p.is_empty());
-            let problems = if partly { "Part of that set did not go out: Perception scenarios says what and why." } else { "" };
-            let again = "To send a new set for a demo, choose Send the signals again on Perception scenarios.";
+            let problems = if partly { "Part of that set did not go out: Threat signals says what and why." } else { "" };
+            let again = "To send a new set for a demo, choose Send the signals again on Threat signals.";
             let evidence = [format!("Signals last sent on {at}."), sent, problems.to_owned(), again.to_owned()];
             return Ok(Inspection::Done { evidence: evidence.iter().filter(|s| !s.is_empty()).cloned().collect::<Vec<_>>().join(" ") });
         }
@@ -1314,7 +1314,7 @@ impl Step for ScenarioSignals {
                     Err(e) => notes.push([format!("The detection test did not run on {vm}."), summarize_error(&e)].join(" ")),
                 }
             } else {
-                notes.push(format!("Defender has not heard from {vm} yet, so its detection test waits: a test run before then raises no alert. Choose Send the signals again on Perception scenarios in a while."));
+                notes.push(format!("Defender has not heard from {vm} yet, so its detection test waits: a test run before then raises no alert. Choose Send the signals again on Threat signals in a while."));
             }
         } else if ctx.lab.options.include_vm {
             notes.push("The lab VM is not built yet, so the detection test waits: once it is built, send the signals again.".into());

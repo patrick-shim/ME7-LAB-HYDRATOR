@@ -1,4 +1,4 @@
-//! Perception scenarios > External attack surface: the hosts, their last
+//! Web app attack and defense: the hosts, their last
 //! Perception runs, and when the app refuses to start a session.
 
 use super::*;

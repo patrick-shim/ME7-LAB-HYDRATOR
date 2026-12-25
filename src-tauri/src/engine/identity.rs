@@ -1561,9 +1561,9 @@ impl Step for IdentitySignals {
             let partly = ctx.output(SIGNALS_PROBLEMS)?.is_some_and(|p| !p.is_empty());
             let mut evidence = vec![format!("Identity signals last sent on {at}.")];
             if partly {
-                evidence.push("Part of that set did not go out: Perception scenarios says what and why.".into());
+                evidence.push("Part of that set did not go out: Active Directory says what and why.".into());
             }
-            evidence.push("To send a new set for a demo, choose Send the signals again on Perception scenarios.".into());
+            evidence.push("To send a new set for a demo, choose Send the signals again on Active Directory.".into());
             return Ok(Inspection::Done { evidence: evidence.join(" ") });
         }
         Ok(Inspection::Needed {
@@ -1829,7 +1829,8 @@ pub struct IdentityView {
 
 /// Reads only what the app recorded, so it needs no sign-in.
 pub fn view(journal: &Journal, lab_id: &str) -> Result<IdentityView, String> {
-    let done = |step: &str| -> Result<bool, String> { Ok(journal.step_state(lab_id, step)? == StepState::Done) };
+    // Turned on again after a run that left them out, the steps are done but built nothing.
+    let built = |step: &str| super::plan::has_built(journal, lab_id, step);
     let sensor = journal.steps(lab_id)?.into_iter().find(|r| r.step_id == SENSOR_STEP).map(|r| r.message).unwrap_or_default();
     let signals_at = journal.output(lab_id, SIGNALS_AT)?;
     let (signals, signal_problems) = if signals_at.is_some() { (journal.output(lab_id, SIGNALS_SENT)?, journal.output(lab_id, SIGNALS_PROBLEMS)?) } else { (None, None) };
@@ -1839,11 +1840,11 @@ pub fn view(journal: &Journal, lab_id: &str) -> Result<IdentityView, String> {
         resource_group: rg_name(lab_id),
         domain_controller: computer_name(lab_id, Role::Dc),
         member_server: computer_name(lab_id, Role::Ws),
-        built: done(SERVERS_STEP)?,
-        domain_ready: done(DOMAIN_STEP)?,
-        domain_there: done(DOMAIN_STEP)? || super::scenarios::still_there(journal, lab_id, DOMAIN_STEP)?,
+        built: built(SERVERS_STEP)?,
+        domain_ready: built(DOMAIN_STEP)?,
+        domain_there: built(DOMAIN_STEP)? || super::scenarios::still_there(journal, lab_id, DOMAIN_STEP)?,
         reset_unfinished: super::scenarios::reset_unfinished(journal, lab_id, DOMAIN_STEP)?,
-        watched: done(SENSOR_STEP)?,
+        watched: built(SENSOR_STEP)?,
         sensor,
         weaknesses: journal.output(lab_id, WEAKNESSES_KEY)?.map(|w| w.split(',').filter(|s| !s.is_empty()).map(str::to_owned).collect()).unwrap_or_default(),
         signals_at,

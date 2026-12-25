@@ -17,7 +17,7 @@ const RESOURCES: Record<ScenarioResource["kind"], { label: string; icon: IconNam
 /** The playbook that Defender CSPM's daily scan gives its input (engine/scenarios.rs ATTACK_PATHS). */
 export const ATTACK_PATHS = "Identify attack paths";
 
-/** Opens a playbook's row on the Perception scenarios page. */
+/** Opens a playbook's row on the Perception playbooks page. */
 type Show = (name: string) => void;
 
 /** Perception scenario: what the lab built, what each part sets up wrong on

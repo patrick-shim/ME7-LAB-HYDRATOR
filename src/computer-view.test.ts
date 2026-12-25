@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { blockers, extras, fixAll, headline, mergeItem, progress, rowAction, settledLine, sidebarStatus, warnings } from "./computer-view";
+import { blockers, extras, fixAll, headline, mergeItem, progress, rowAction, settledLine, computerStatus, warnings } from "./computer-view";
 import type { ComputerItem } from "./types";
 
 const row = (id: string, state: ComputerItem["state"], needed = true, detail = ""): ComputerItem => ({ id, label: id, state, detail, attempt: 1, of: 3, needed });
@@ -16,7 +16,7 @@ describe("computer check view", () => {
     const items = [row("powershell", "missing", false), row("module:ExchangeOnlineManagement", "skipped", false), row("net:graph", "ready"), row("location", "failed", false), row("net:gallery", "failed", false)];
     expect(blockers(items)).toEqual([]);
     expect(extras(items).map(item => item.id)).toEqual(["powershell"]);
-    expect(sidebarStatus(items, false).text).toBe("Ready");
+    expect(computerStatus(items, false).text).toBe("Ready");
   });
 
   it("leaves optional PowerShell 7 out of Fix everything on Windows, where it needs approval", () => {
@@ -42,18 +42,18 @@ describe("computer check view", () => {
     expect(blockers(items)).toEqual([]);
     expect(warnings(items).map(item => item.id)).toEqual(["net:github"]);
     expect(headline(items, null)).toBe("This computer is ready. One thing works less well; see below.");
-    expect(sidebarStatus(items, false)).toEqual({ tone: "ok", text: "Ready" });
+    expect(computerStatus(items, false)).toEqual({ tone: "ok", text: "Ready" });
   });
 
   it("says what is missing and what failed, and what is running now", () => {
     const missing = [row("PowerShell 7", "missing"), row("ExchangeOnlineManagement", "missing")];
     expect(headline(missing, null)).toBe("2 things to add. Fix everything adds them.");
-    expect(sidebarStatus(missing, false)).toEqual({ tone: "turn", text: "2 to add" });
+    expect(computerStatus(missing, false)).toEqual({ tone: "turn", text: "2 to add" });
     const failed = [row("ExchangeOnlineManagement", "failed")];
     expect(headline(failed, null)).toBe("Not ready: ExchangeOnlineManagement needs attention.");
-    expect(sidebarStatus(failed, false).tone).toBe("bad");
+    expect(computerStatus(failed, false).tone).toBe("bad");
     expect(headline([row("PowerShell 7", "installing")], "repair")).toBe("Fixing: PowerShell 7…");
-    expect(sidebarStatus([], true)).toEqual({ tone: "work", text: "Checking…" });
+    expect(computerStatus([], true)).toEqual({ tone: "work", text: "Checking…" });
   });
 
   it("writes a log line when a row settles", () => {

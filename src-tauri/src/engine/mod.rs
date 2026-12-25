@@ -218,7 +218,7 @@ pub struct LabOptions {
     #[serde(default)]
     pub agent_org_share: bool,
     /// Lab option: signals and Azure resources set up wrong on purpose for
-    /// Perception's playbooks, and the Perception scenarios page (1.0.26).
+    /// Perception's playbooks, and the practice pages that show them (1.0.26).
     #[serde(default)]
     pub perception_scenarios: bool,
     /// Lab option: an Active Directory domain (a domain controller and a

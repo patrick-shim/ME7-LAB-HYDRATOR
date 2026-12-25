@@ -2,7 +2,17 @@
 
 How to build a lab with E7 Lab Hydrator, use it, and take it down again. Installing the app is in the [install guide](install-for-colleagues.md); what each step builds is in the [lab reference](lab-reference.md).
 
-The app is one path of eight pages: **Labs → Connect → Readiness → Lab options → Hydrate → Lab overview → Perception scenarios → Dehydrate**. Readiness is optional, and Perception scenarios serves the lab option of that name ([Perception](perception.md#perception-scenarios-lab-option)).
+The left menu holds the app's pages:
+
+| Menu | What it holds |
+| --- | --- |
+| Lab picker, at the top | The lab you work on. Choose another one to switch; the last entry, **Add or manage labs…**, opens the **Labs** page |
+| **Overview** | How the lab is doing, and where to go next |
+| **Build the lab** | **Lab options**, **Hydrate**, **Dehydrate** |
+| **Try the lab** | **VM and users**, **Agent chat**, **Threat signals**, **Web app attack and defense**, **Active Directory**, **Perception playbooks** |
+| **Settings** | **Connect**, **Readiness**, **App settings** |
+
+A first lab goes **Labs → Connect → Lab options → Hydrate**, then **Overview** and **Try the lab**, and **Dehydrate** when you are done. A page opens once what it needs is there: Lab options after you sign in and choose a subscription, the pages that work on the lab after you save its options. A dot beside a page's name means something there needs you.
 
 ![The app's pages, and the Hydrate page during a run](img/ux.png)
 
@@ -10,7 +20,7 @@ The app is one path of eight pages: **Labs → Connect → Readiness → Lab opt
 
 ## 1. Add the lab tenant
 
-On **Labs**, enter the lab tenant's ID or one of its verified domains (for example `contoso-lab.onmicrosoft.com`) and choose **Add lab**. Use the lab tenant, not your employee home tenant.
+On **Labs** (in the lab picker, **Add your lab…**, or **Add or manage labs…** when there is a lab already), enter the lab tenant's ID or one of its verified domains (for example `contoso-lab.onmicrosoft.com`) and choose **Add lab**. Use the lab tenant, not your employee home tenant.
 
 The app gives the lab an id from the date and local time it is made, for example `20261221-1930` for a lab made on 21 December 2026 at about 19:30 (labs made before version 1.0.40 keep their six random characters, such as `l4bfe4`). Everything the lab creates carries it in its name, a tag or a marker, so you can tell which lab a resource belongs to ([names and markers](lab-reference.md#names-and-markers)). After a Dehydrate that removed the whole lab, the next Hydrate builds a new lab with a new id for the time it starts. A tenant holds one lab: if another of your computers already runs one there, this computer continues it after you sign in ([details](#one-lab-from-several-computers)).
 
@@ -21,9 +31,11 @@ The app gives the lab an id from the date and local time it is made, for example
 3. **Sign in with Microsoft**, with MFA as usual. The app keeps the sign-in in Windows Credential Manager or the macOS Keychain, so it signs in by itself after a restart or an update; **Sign out** forgets it. **Sign in again** picks up a role you just activated in PIM, or another account of the tenant. When the tenant asks for more verification for Azure, Foundry or Exchange Online, the browser opens for it before a run, never in the middle of one.
 4. **Choose the Azure subscription** that pays for the lab. You need Owner on it: if you are not, the first Hydrate step tries to assign it, and otherwise says what a subscription Owner must do.
 
-When a new version needs a permission the tenant's setup lacks, Connect, Hydrate and Lab overview say which one and what for, and **Set up this tenant again** becomes the main button on Connect. Choose it once, as a Global Administrator: it adds the permission and keeps everything the lab built.
+When a new version needs a permission the tenant's setup lacks, Connect, Hydrate and Overview say which one and what for, and **Set up this tenant again** becomes the main button on Connect. Choose it once, as a Global Administrator: it adds the permission and keeps everything the lab built.
 
 ## 3. Readiness (optional)
+
+**Check this computer** opens the check of the network the app needs and of the optional PowerShell extras ([This computer](install-for-colleagues.md#this-computer)). It needs no lab and no sign-in.
 
 **Run readiness scan** reads the tenant and the subscription and changes nothing: the licenses the lab needs, your roles, the Intune, Defender and Global Secure Access connections, the subscription with its role assignments, and Sentinel.
 
@@ -44,7 +56,7 @@ When a new version needs a permission the tenant's setup lacks, Connect, Hydrate
 | Share the sample agent with your organization | On | Off: the agent is published to Teams and Microsoft 365 Copilot for you only. On: for everyone in the tenant, after you approve it in the Microsoft 365 admin center |
 | OWASP Juice Shop for Perception's pen test | On | A deliberately vulnerable web app, optionally on your own host name, for Perception's Web App Pen Test Agent (about US$12 a month; [details](perception.md#owasp-juice-shop-for-perceptions-pen-test-lab-option)) |
 | Juice Shop behind Azure WAF | On | A second Juice Shop behind Azure Front Door's web application firewall, at its own host name, so Perception's Protect web app can change WAF rules and you can compare it with the first (needs Juice Shop and your domain; about US$47 a month with Front Door Standard; [details](perception.md#juice-shop-behind-azure-waf-lab-option)) |
-| Defender EASM | On | Microsoft Defender External Attack Surface Management looks at the lab from the internet, starting from the Juice Shop host names; the Perception scenarios page lists what it found and starts Perception's Protect web app on it (needs Juice Shop and your domain; free for 30 days, then about US$2 a month; [details](perception.md#defender-easm-lab-option)) |
+| Defender EASM | On | Microsoft Defender External Attack Surface Management looks at the lab from the internet, starting from the Juice Shop host names; the Web app attack and defense page lists what it found and starts Perception's pen test and Protect web app on it (needs Juice Shop and your domain; free for 30 days, then about US$2 a month; [details](perception.md#defender-easm-lab-option)) |
 | Perception scenarios | On | Azure resources set up wrong on purpose, two Defender for Cloud plans and test alerts, so Perception's playbooks have something to work on (about US$39 a month plus the plans; [details](perception.md#perception-scenarios-lab-option)) |
 | New threat articles | Off | While the app is open and you are signed in, it looks every hour for a new Microsoft threat article and starts Perception's Protect against a threat on it, at most once a day (Perception bills each run; [details](perception.md#new-threat-articles-lab-option)) |
 | Active Directory and Defender for Identity | On | A small Active Directory domain of the lab's own (a domain controller and a member server) watched by Defender for Identity, with weak spots set up on purpose and identity signals, so Perception's identity playbooks have work to do (about US$288 a month; [details](perception.md#active-directory-and-defender-for-identity-lab-option)) |
@@ -78,22 +90,67 @@ Command line: `licenses --lenders` shows the same; `options --borrow auto` confi
 
 The app sends a desktop notification when it needs you, stops or finishes. **Stop** ends a run after the change under way, never in the middle of one. Running Hydrate again is always safe: every step reads the tenant first and makes only what is missing.
 
+Two things at the bottom of the page work without a sign-in too:
+
+- **Step history** lists each step with its last state, message and time.
+- **Save diagnostics** writes one zip with every step's state, the activity log and the lab's settings, without passwords or tokens ([support](support.md#send-diagnostics)).
+
 ## 6. Use the lab
 
-On **Lab overview**:
+Overview says how the lab is doing. The pages under **Try the lab** are for trying it out, and each has the same three parts: **1. What is ready**, **2. Try it** and **3. See the results, and undo**. When a page needs a lab option that is off, it says so and has a button to Lab options.
 
-- **Desktop.** Start or stop the VM (**Stop the VM** deallocates it, which stops compute charges; shutting down inside Windows does not) and open the Windows App. Sign in as yourself or as a persona, and choose the **E7 lab `<id>`** desktop. On a single-session desktop, sign out rather than disconnect.
-- **Access pass.** Issues a persona a Temporary Access Pass, valid for 8 hours (or as the tenant's pass policy allows). It is shown once, never stored, and cleared from the clipboard a minute after you copy it.
-- **Try the sample agent.** Chat with the lab's Foundry agent `e7lab-<id>-helpdesk`, an IT helpdesk agent. With the MCP server option, ask it about the weather: the app shows the tool call it made through Azure AI Gateway. The same agent is in Microsoft 365 Copilot (**Agents**) and Teams (**Apps**); the card opens both.
-- **Perception cost this month.** Reads Perception's charges from Cost Management in the resource group where it bills (8 to 24 hours behind).
-- **Perception scenarios** (its own page, with that option): what the scenario built and which playbooks work on it, each playbook with the Perception agents it runs (each on its team's red, blue or green tile, as the Defender portal shows them), what to give it and **Copy**, **Send the signals again**, **Check the alerts**, **Reset the scenario**, and hunting queries that show the alerts arriving ([details](perception.md#perception-scenarios-lab-option)).
-- **Save diagnostics** writes one zip with every step's state, the activity log and the lab's settings, without passwords or tokens ([support](support.md)).
+### Overview
+
+- **Six figures:** the steps done, what waits for you, the Azure cost a month with the lab options you chose, whether the VM runs, the resource group, and how many changes the lab recorded. When a step waits for you or failed, a notice above them opens Hydrate.
+- **Try the lab:** one card for each page below, with its state: **Ready**, **Not built yet**, **Off in Lab options**, or what it waits for.
+- **Microsoft portals:** links to the Entra, Intune, Defender and Purview portals, Global Secure Access, Foundry and the lab's resource group.
+- **Perception cost this month:** reads Perception's charges from Cost Management in the resource group where it bills (8 to 24 hours behind).
+
+### VM and users
+
+- **Start the VM**, then **Open Windows App (web)**. Sign in as yourself or as a persona, and choose the **E7 lab `<id>`** desktop. On a single-session desktop, sign out rather than disconnect.
+- **Access pass** gives a persona a Temporary Access Pass, valid for 8 hours (or as the tenant's pass policy allows). It is shown once, never stored, and cleared from the clipboard a minute after you copy it. The personas also work without the VM, in any browser.
+- **Stop the VM** deallocates it, which stops compute charges. Shutting down inside Windows does not.
+
+### Agent chat
+
+Chat with the lab's Foundry agent `e7lab-<id>-helpdesk`, an IT helpdesk agent. With the MCP server option, ask it about the weather: the app shows the tool call it made through Azure AI Gateway. The same agent is in Microsoft 365 Copilot (**Agents**) and Teams (**Apps**); part 3 opens both once it is published ([where to chat with it](follow-up-guide.md#the-sample-agent-where-to-chat-with-it)).
+
+### Threat signals
+
+Needs the Perception scenarios option ([details](perception.md#perception-scenarios-lab-option)).
+
+- **Send the signals again** raises a test alert on the lab VM, asks Defender for Cloud for sample alerts and mails you a harmless test phish. Send a new set before each demo.
+- **Check the alerts** says which alerts of the last set Defender shows so far. Hunting queries to paste into advanced hunting show them arriving.
+- **Reset the scenario** sets the scenario's resources wrong again after you or Perception fixed them.
+
+### Web app attack and defense
+
+Needs the OWASP Juice Shop option.
+
+- **With Defender EASM** ([details](perception.md#defender-easm-lab-option)), the page lists the lab's web hosts with their owner check and last Perception run. It starts Perception's playbooks, after it asks, because Perception bills each run: **Start the pen test** on one host, **Test both hosts** to compare Juice Shop with and without the WAF, and **Start Protect web app** on the host behind the WAF.
+- **Without Defender EASM**, the page gives the host names, and you start the playbooks yourself in the Defender portal.
+- **Reset WAF** (with the Juice Shop behind Azure WAF option) puts the WAF policy back as it started. **Run discovery again** asks EASM to look again, and **Set aside what is not the lab's** stops EASM billing assets that are not the lab's.
+
+### Active Directory
+
+Needs the Active Directory and Defender for Identity option ([details](perception.md#active-directory-and-defender-for-identity-lab-option)). The page shows the domain, its two servers, the sensor and the weak spots set up on purpose. **Send the signals again** sends a new set of identity signals, hunting queries show what arrives, and **Set up the weak spots again** puts back what you or Perception fixed.
+
+### Perception playbooks
+
+- **What this lab gives Perception:** what the scenario built, the findings in it, and which playbooks work on each.
+- **New threat articles:** whether the lab starts **Protect against a threat** by itself ([details](perception.md#new-threat-articles-lab-option)).
+- **The playbook list**, those you can run now first: each playbook with the Perception agents it runs (each on its team's red, blue or green tile, as the Defender portal shows them), what it asks for, and the value to give it with **Copy**. You run it in the Defender portal, and its result shows there under **Perception > Sessions**.
 
 ## 7. Save cost or Dehydrate
 
 - **Save cost** deletes only the billable Azure resources (the VM and desktop, Sentinel and the workspace, Foundry, the option resources and the resource group) and, by default, takes the personas' licenses back. Identities, policies and portal settings stay, so the next Hydrate rebuilds only what was removed.
 - **Remove Active Directory** (shown once the lab has the Active Directory option) deletes only the domain controller, the member server and Defender for Identity's record of the sensor, and turns the option off. The rest of the lab stays ([details](perception.md#active-directory-and-defender-for-identity-lab-option)).
 - **Dehydrate** undoes everything the lab recorded and asks **Undo** or **Leave as is** for each tenant-wide change. It ends by reading the tenant back and says **Clean**, **Clean, apart from** what only you can undo in a portal, or what is left and why ([details](lab-reference.md#dehydrate-what-it-removes-and-what-it-asks)). A setting you turned on yourself for the lab that still bills, such as Defender for Servers for the whole subscription, is listed as **Left on** with where to turn it off.
+
+## App settings
+
+**App settings** holds the window's **Language** (English, Korean or Japanese) and **Theme** (dark or light), the app's version, **Install updates automatically** and **Check for updates**. They are kept on this computer and apply to every lab.
 
 ## One lab from several computers
 

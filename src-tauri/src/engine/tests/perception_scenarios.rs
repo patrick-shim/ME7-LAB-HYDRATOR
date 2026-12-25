@@ -765,6 +765,13 @@ fn a_reset_that_did_not_finish_is_not_taken_for_a_scenario_that_is_not_built() {
     assert!(!shown.reset_unfinished && !shown.set_up_unfinished && shown.resources.is_empty(), "{shown:?}");
     assert!(crate::scenario_ready(&journal, "abc123", "reset").is_err());
 
+    // The option left out of the last run: its steps are done, but there is no domain.
+    for step in [identity::SERVERS_STEP, identity::DOMAIN_STEP, identity::SENSOR_STEP] {
+        journal.set_step("abc123", step, StepState::Done, "Not chosen in Lab options.").unwrap();
+    }
+    let shown = identity::view(&journal, "abc123").unwrap();
+    assert!(!shown.built && !shown.domain_ready && !shown.domain_there && !shown.watched, "{shown:?}");
+
     // The domain's set-up of the weak spots: its servers are another step's.
     for step in [identity::SERVERS_STEP, identity::DOMAIN_STEP] {
         journal.set_step("abc123", step, StepState::Done, "").unwrap();
@@ -950,7 +957,7 @@ async fn signals_that_partly_go_out_say_so_and_keep_what_did_not_for_the_page() 
     assert_eq!(journal.output("abc123", scenarios::SIGNAL_KINDS).unwrap().as_deref(), Some("phish"));
     match scenarios::ScenarioSignals.inspect(&ctx).await.unwrap() {
         // Later runs name that set's problems as history and leave the details to the page.
-        Inspection::Done { evidence } => assert!(evidence.contains("Part of that set did not go out") && !evidence.contains("did not take the request") && evidence.ends_with("Send the signals again on Perception scenarios."), "{evidence}"),
+        Inspection::Done { evidence } => assert!(evidence.contains("Part of that set did not go out") && !evidence.contains("did not take the request") && evidence.ends_with("Send the signals again on Threat signals."), "{evidence}"),
         other => panic!("{other:?}"),
     }
     // The page and the command line show what did not go.
@@ -1115,6 +1122,33 @@ fn signals_sent_to_a_removed_scenario_are_sent_again_after_the_next_build() {
     }
     let view = scenario_view::view(&journal, "abc123", "sub-1", &scenario_lab().options).unwrap();
     assert_eq!((view.signals_at, view.signals, view.signal_problems), (None, None, None));
+}
+
+/// A run with an option off marks its steps done with nothing built. Turned
+/// on and saved, the option builds only with the next Hydrate: until then
+/// the page names no scenario and no address to test.
+#[test]
+fn what_lab_options_left_out_is_not_shown_as_built() {
+    let journal = Journal::in_memory().unwrap();
+    let mut options = scenario_lab().options;
+    options.juice_shop = true;
+    (options.juice_domain, options.juice_host) = ("contoso.com".into(), "juice".into());
+    let steps = [scenarios::CLOUD_STEP, scenarios::PLANS_STEP, "juice-domain"];
+    for step in ["perception-ready", "personas"].iter().chain(&steps) {
+        journal.set_step("abc123", step, StepState::Done, "").unwrap();
+    }
+    let pen_test = |options: &LabOptions| {
+        let view = scenario_view::view(&journal, "abc123", "sub-1", options).unwrap();
+        let state = view.playbooks.iter().find(|p| p.name == "Run web pen test").unwrap().state;
+        (view.resources.is_empty(), view.defender_plans, state)
+    };
+    assert_eq!(pen_test(&options), (false, true, "ready"));
+    let off = LabOptions { juice_shop: false, ..options.clone() };
+    assert_eq!(pen_test(&off), (false, true, "waiting"), "the host name is still filled in, but nothing serves it");
+    for step in steps {
+        journal.set_step("abc123", step, StepState::Done, "Not chosen in Lab options.").unwrap();
+    }
+    assert_eq!(pen_test(&options), (true, false, "waiting"));
 }
 
 #[test]

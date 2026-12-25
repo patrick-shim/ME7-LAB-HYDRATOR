@@ -299,7 +299,7 @@ impl VmAgents {
                 started = true;
             }
             if tokio::time::Instant::now() > deadline {
-                return Err(format!("{vm} was not running with its Azure agent ready after 15 minutes. Check it in Lab overview, then choose Continue hydrating."));
+                return Err(format!("{vm} was not running with its Azure agent ready after 15 minutes. Check it on VM and users, then choose Continue hydrating."));
             }
             ctx.note(format!("Waiting for {vm} to be running with its Azure agent ready…"));
             super::stop::pause(&ctx.lab.lab_id, timing::VM_POLL).await?;

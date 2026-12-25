@@ -23,7 +23,7 @@ pub(crate) fn scenario_view_for(state: &AppState, lab_id: &str) -> Result<engine
     engine::scenario_view::view(&state.journal, lab_id, &profile.subscription_id, &options)
 }
 
-/// Perception scenarios > Send the signals again ("signals") or Reset the
+/// Threat signals > Send the signals again ("signals") or Reset the
 /// scenario ("reset"): runs that one step again, as Hydrate would.
 #[tauri::command]
 pub(crate) async fn scenario_run(lab_id: String, action: String, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<Vec<StepRecord>, String> {
@@ -109,7 +109,7 @@ pub(crate) fn scenario_prepare(journal: &engine::journal::Journal, lab_id: &str,
     }
 }
 
-/// Asks the lab's sample agent one thing (Lab overview > Try the agent).
+/// Asks the lab's sample agent one thing (Agent chat).
 /// Without a conversation, starts one; pass the reply's back to go on.
 #[tauri::command]
 pub(crate) async fn agent_chat(lab_id: String, conversation: Option<String>, message: String, state: State<'_, AppState>) -> Result<engine::agentchat::AgentReply, String> {
@@ -131,9 +131,9 @@ pub(crate) async fn agent_chat_for(state: &AppState, lab_id: &str, conversation:
         "info",
         "",
         &if tools.is_empty() {
-            format!("Try the agent: {} answered in conversation {}.", reply.agent, reply.conversation)
+            format!("Agent chat: {} answered in conversation {}.", reply.agent, reply.conversation)
         } else {
-            format!("Try the agent: {} answered in conversation {}, using {}.", reply.agent, reply.conversation, tools.join(", "))
+            format!("Agent chat: {} answered in conversation {}, using {}.", reply.agent, reply.conversation, tools.join(", "))
         },
     );
     Ok(reply)
@@ -165,7 +165,7 @@ pub(crate) async fn perception_cost_for(state: &AppState, lab_id: &str) -> Resul
     engine::perception_cost::perception_cost(&api, &tenant).await
 }
 
-/// Perception scenarios > External attack surface: what Defender EASM
+/// Web app attack and defense: what Defender EASM
 /// found, who may be tested, the last Perception runs. Reads only.
 #[tauri::command]
 pub(crate) async fn exposure_view(lab_id: String, state: State<'_, AppState>) -> Result<engine::exposure::ExposureView, String> {
@@ -182,7 +182,7 @@ pub(crate) async fn exposure_view_for(state: &AppState, lab_id: &str) -> Result<
     Ok(engine::exposure::view(&api, &lab, endpoint).await)
 }
 
-/// Perception scenarios > External attack surface's buttons: discover (Run
+/// Web app attack and defense's buttons: discover (Run
 /// discovery again), set-aside (set aside what is not the lab's), pen-test
 /// or protect on one host (starts a Perception session, billed), session
 /// (one session's status now).

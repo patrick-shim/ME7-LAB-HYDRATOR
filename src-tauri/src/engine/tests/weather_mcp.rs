@@ -304,7 +304,7 @@ async fn the_weather_check_waits_for_the_gateway_role_then_says_what_is_still_re
         api.expect(Method::Post, "/conversations", 200, json!({"id": "c"})).expect(Method::Post, "/responses", 200, refused.clone());
     }
     let error = super::mcp::McpAgentTool.apply(&ctx).await.unwrap_err();
-    assert!(error.contains("403 Forbidden") && error.contains("30 minutes") && error.ends_with("on Lab overview."), "{error}");
+    assert!(error.contains("403 Forbidden") && error.contains("30 minutes") && error.ends_with("on Agent chat."), "{error}");
     assert!(error.starts_with(super::SETTLING), "a role still settling: the run asks again at its end: {error}");
     assert!(!error.contains("Continue hydrating"), "the run says when it asks again: these words name no button the run has locked: {error}");
     assert_eq!(api.calls_matching(Method::Post, "/responses").len(), 7, "asked again for a few minutes");

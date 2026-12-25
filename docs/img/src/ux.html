@@ -2,23 +2,25 @@
 <html><head><meta charset="utf-8"><link rel="stylesheet" href="base.css">
 <script src="wires.js"></script>
 <style>
-  .rail { display: grid; grid-template-columns: repeat(8, 1fr); gap: 22px; margin-top: 26px; }
-  .page { border: 2px solid var(--identity-d); border-radius: 12px; padding: 8px 8px 9px; text-align: center; background: #fff; position: relative; }
-  .page b { display: block; font-size: 18px; color: var(--identity-d); line-height: 1.1; }
-  .page span { font-size: 14px; color: var(--muted); line-height: 1.2; display: block; margin-top: 3px; }
-  .page.on { background: #eaf3ff; box-shadow: 0 0 0 3px #b9d4ff; }
-  .page + .page::before { content: ""; position: absolute; left: -20px; top: 50%; width: 14px; height: 2px; background: #9fb0c8; }
-  .page + .page::after { content: ""; position: absolute; left: -9px; top: calc(50% - 5px); border: 6px solid transparent; border-left: 7px solid #9fb0c8; border-right: 0; }
+  .rail { display: grid; grid-template-columns: 190px 190px 270px 1fr 270px; gap: 16px; margin-top: 26px; }
+  .group { border: 2px solid var(--identity-d); border-radius: 12px; padding: 8px 10px 10px; text-align: center; background: #fff; height: 96px; }
+  .group b { display: block; font-size: 18px; color: var(--identity-d); line-height: 1.1; }
+  .group div { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 5px; margin-top: 6px; }
+  .group span { font-size: 14px; line-height: 1.2; color: var(--muted); background: var(--wash); border-radius: 999px; padding: 2px 9px 3px; white-space: nowrap; }
+  .group.on { background: #eaf3ff; box-shadow: 0 0 0 3px #b9d4ff; }
+  .group.on span { background: #fff; }
+  .group span.on { background: var(--identity-d); color: #fff; font-weight: 600; }
   .stage-wrap { display: grid; grid-template-columns: 1180px 1fr; gap: 0; margin-top: 30px; align-items: start; }
   .win { background: #0a1426; border-radius: 16px; overflow: hidden; color: #e6edf9; box-shadow: 0 24px 50px -28px rgba(10,20,38,.8); display: grid; grid-template-columns: 210px 1fr; font-size: 15px; }
   .side { background: #08111f; padding: 16px 10px; border-right: 1px solid #1a2c4a; }
-  .side .brand { font-weight: 700; font-size: 17px; color: #fff; padding: 0 8px 12px; }
-  .side .brand small { display: block; color: #7f8ead; font-weight: 500; font-size: 13px; }
-  .nav { padding: 7px 10px; border-radius: 9px; color: #a1afc8; display: flex; gap: 9px; align-items: center; }
-  .nav i { width: 20px; height: 20px; border-radius: 50%; border: 1.5px solid #3a5482; font-style: normal; font-size: 11px; display: grid; place-items: center; color: #7f8ead; flex: none; }
-  .nav.done i { background: rgba(61,220,151,.15); border-color: #3ddc97; color: #3ddc97; }
+  .side .brand { font-weight: 700; font-size: 17px; color: #fff; padding: 0 8px 9px; }
+  .picker { display: flex; align-items: center; gap: 9px; border: 1px solid #22385c; border-radius: 9px; padding: 5px 9px; margin-bottom: 7px; color: #fff; font-size: 14.5px; }
+  .picker svg { width: 10px; margin-left: auto; color: #7f8ead; }
+  .cap { color: #7f8ead; font-size: 12.5px; padding: 7px 9px 1px; }
+  .nav { padding: 3px 9px; border-radius: 8px; color: #a1afc8; font-size: 14px; line-height: 1.35; display: flex; gap: 8px; align-items: center; white-space: nowrap; }
+  .nav i, .picker i { width: 11px; height: 11px; border-radius: 3.5px; border: 1.5px solid #4a6595; flex: none; }
   .nav.sel { background: #13243f; color: #fff; }
-  .nav.sel i { background: #4c9bff; border-color: #4c9bff; color: #fff; }
+  .nav.sel i { background: #4c9bff; border-color: #4c9bff; }
   .main { padding: 14px 20px 18px; }
   .top { display: flex; align-items: center; gap: 12px; padding-bottom: 12px; border-bottom: 1px solid rgba(148,178,228,.13); }
   .top h2 { font-size: 22px; color: #fff; }
@@ -57,29 +59,35 @@
 <body><main id="frame">
   <svg class="wires" data-wires="turn>a1|h|#1f6f5c||d; segs>a2|h|#1f6f5c||d; logpane>a3|h|#1f6f5c||d; stagespane>a4|v|#1f6f5c||d"></svg>
   <h1>The app, page by page</h1>
-  <p class="lede">Eight pages in one line, left to right. The Hydrate page answers at a glance: is it working, is it waiting for Microsoft, is it my turn, did it fail, is it done.</p>
+  <p class="lede">The left menu, group by group. The Hydrate page answers at a glance: is it working, is it waiting for Microsoft, is it my turn, did it fail, is it done.</p>
   <div class="rail">
-    <div class="page"><b>Labs</b><span>Pick or add a tenant</span></div>
-    <div class="page"><b>Connect</b><span>Setup, sign-in, subscription</span></div>
-    <div class="page"><b>Readiness</b><span>Optional read-only scan</span></div>
-    <div class="page"><b>Lab options</b><span>Region, VM, personas, budget</span></div>
-    <div class="page on"><b>Hydrate</b><span>Build it, Identity to iSOC</span></div>
-    <div class="page"><b>Lab overview</b><span>Personas, desktop, portals</span></div>
-    <div class="page"><b>Perception scenarios</b><span>Signals and playbooks to demo</span></div>
-    <div class="page"><b>Dehydrate</b><span>Undo it, leave nothing behind</span></div>
+    <div class="group"><b>Lab picker</b><div><span>Switch labs</span><span>Add or manage</span></div></div>
+    <div class="group"><b>Overview</b><div><span>Status</span><span>Portals</span><span>Costs</span></div></div>
+    <div class="group on"><b>Build the lab</b><div><span>Lab options</span><span class="on">Hydrate</span><span>Dehydrate</span></div></div>
+    <div class="group"><b>Try the lab</b><div><span>VM and users</span><span>Agent chat</span><span>Threat signals</span><span>Web app attack and defense</span><span>Active Directory</span><span>Perception playbooks</span></div></div>
+    <div class="group"><b>Settings</b><div><span>Connect</span><span>Readiness</span><span>App settings</span></div></div>
   </div>
   <div class="stage-wrap">
     <div class="win">
       <aside class="side">
-        <div class="brand">E7 Lab Hydrator<small>lab a1f3c9</small></div>
-        <div class="nav done"><i>✓</i>Labs</div>
-        <div class="nav done"><i>✓</i>Connect</div>
-        <div class="nav done"><i>✓</i>Readiness</div>
-        <div class="nav done"><i>✓</i>Lab options</div>
-        <div class="nav sel"><i>5</i>Hydrate</div>
-        <div class="nav"><i>6</i>Lab overview</div>
-        <div class="nav"><i>7</i>Perception scenarios</div>
-        <div class="nav"><i>8</i>Dehydrate</div>
+        <div class="brand">E7 Lab Hydrator</div>
+        <div class="picker"><i></i>yourtenant<svg viewBox="0 0 10 6"><path d="M1 1l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.4"/></svg></div>
+        <div class="nav"><i></i>Overview</div>
+        <div class="cap">Build the lab</div>
+        <div class="nav"><i></i>Lab options</div>
+        <div class="nav sel"><i></i>Hydrate</div>
+        <div class="nav"><i></i>Dehydrate</div>
+        <div class="cap">Try the lab</div>
+        <div class="nav"><i></i>VM and users</div>
+        <div class="nav"><i></i>Agent chat</div>
+        <div class="nav"><i></i>Threat signals</div>
+        <div class="nav"><i></i>Web app attack and defense</div>
+        <div class="nav"><i></i>Active Directory</div>
+        <div class="nav"><i></i>Perception playbooks</div>
+        <div class="cap">Settings</div>
+        <div class="nav"><i></i>Connect</div>
+        <div class="nav"><i></i>Readiness</div>
+        <div class="nav"><i></i>App settings</div>
       </aside>
       <section class="main">
         <div class="top"><h2>Hydrate</h2><small>yourtenant.onmicrosoft.com</small><span class="status">Your turn</span></div>

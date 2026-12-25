@@ -2,7 +2,8 @@ import { cleanupVerdict, leftoverByLabel, leftoverParts, residualKind, stillDele
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ActivityLog } from "./HydratePage";
-import { gapsUnread, type CommandResult, type LabGaps } from "./lab-view";
+import type { CommandResult } from "./lab-view";
+import { MissingPermissions } from "./components/MissingPermissions";
 import { Icon, desktop, engineError, openLink, readableDate } from "./ui";
 import { DEHYDRATE_TAGLINE } from "./copy/taglines";
 import { T, mark, sentences, t, tx } from "./i18n";
@@ -75,19 +76,6 @@ export function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, 
     setConfirmOther(previous => ({ ...previous, [otherLabId]: "" }));
     await findOtherLabs();
   }
-  // Permissions added in later versions that this tenant's lab app lacks.
-  const [gapsFor, setGapsFor] = useState<LabGaps>({ labId: "", gaps: [] });
-  useEffect(() => {
-    if (!signedIn) { setGapsFor({ labId: "", gaps: [] }); return; }
-    const labId = lab.labId;
-    let current = true;
-    invoke<string[]>("lab_app_permission_gaps", { labId, page: "dehydrate" })
-      .then(found => { if (current) setGapsFor({ labId, gaps: found }); })
-      // A read that could not tell says nothing: the notices that were showing for this lab stay.
-      .catch(() => { if (current) setGapsFor(shown => gapsUnread(shown, labId)); });
-    return () => { current = false; };
-  }, [lab.labId, signedIn]);
-  const gaps = gapsFor.labId === lab.labId ? gapsFor.gaps : [];
 
   // What Save cost and Remove Active Directory would remove is read from
   // the lab's record. The newest read wins: an earlier one that answers
@@ -188,7 +176,7 @@ export function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, 
     <Heading kicker={t("Dehydrate lab {lab}", { lab: lab.labId })} title={t(DEHYDRATE_TAGLINE)} text={t("Every change the lab recorded is undone, newest first. Settings you changed by hand since are left alone and listed, so nothing of yours is overwritten.")} />
     <p className="panel-copy chooser"><T text="Done with the lab: {dehydrate}. Pausing it to stop the monthly charges: {save}. Something left from an interrupted run: {leftovers}." dehydrate={<strong>{t("Dehydrate lab")}</strong>} save={<strong>{t("Save cost")}</strong>} leftovers={<strong>{t("Leftovers")}</strong>} /></p>
     {!signedIn && <NeedSignIn onGo={onGo} />}
-    {gaps.map((gap, index) => <div key={index} className="notice turn"><Icon name="warning" size={17} /><div>{tx(gap)} <button className="button small ghost" onClick={onGo}>{t("Open Connect")}</button></div></div>)}
+    <MissingPermissions page="dehydrate" labId={lab.labId} signedIn={signedIn} onConnect={onGo} />
     {otherLabRunning && operation && <div className="notice turn"><Icon name="warning" size={17} /><div><T text="Another lab is busy: {operation}. Cleanup here waits until it ends." operation={<strong>{tx(operation.label)}</strong>} /></div></div>}
 
     {verdict && <section className={`verdict ${verdict.tone}`} role="status">

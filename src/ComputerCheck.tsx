@@ -4,12 +4,12 @@ import { useEvent } from "./events";
 import { ActivityLog } from "./HydratePage";
 import { dateLocale, t, tx } from "./i18n";
 import { Icon, desktop, errorText, type IconName } from "./ui";
-import { blockers, fixAll, headline, isNetwork, isWorking, mergeItem, progress, rowAction, settledLine, sidebarStatus } from "./computer-view";
+import { blockers, fixAll, headline, isNetwork, isWorking, mergeItem, progress, rowAction, settledLine, computerStatus } from "./computer-view";
 import type { ComputerItem, ComputerReport, LogLine } from "./types";
 
 type Running = "check" | "repair" | null;
 
-/** The computer check's state, shared by the sidebar row and the dialog. */
+/** The computer check's state, shared by the menu, Readiness and the dialog. */
 export function useComputerCheck(onError: (value: unknown) => void) {
   const [items, setItems] = useState<ComputerItem[]>([]);
   const [running, setRunning] = useState<Running>(null);
@@ -60,13 +60,16 @@ const TONE_ICON: Record<ComputerItem["state"], IconName> = {
   checking: "refresh", installing: "rocket", verifying: "shield", ready: "check", missing: "plus", failed: "warning", skipped: "clock",
 };
 
-/** The sidebar row: what state this computer is in, one click from the check. */
-export function ComputerStatusButton({ items, running, onOpen }: { items: ComputerItem[]; running: boolean; onOpen: () => void }) {
+/** Readiness > This computer: what state it is in, one click from the check. */
+export function ComputerPanel({ items, running, onOpen }: { items: ComputerItem[]; running: boolean; onOpen: () => void }) {
   if (!desktop) return null;
-  const status = sidebarStatus(items, running);
-  return <button className={`theme-toggle computer-status ${status.tone}`} onClick={onOpen} title={t("This computer: {status}. The network this app needs, and optional PowerShell extras", { status: status.text })} aria-label={t("This computer: {status}", { status: status.text })}>
-    <i className={`computer-dot ${status.tone}`} aria-hidden="true" /><span>{t("This computer: {status}", { status: status.text })}</span>
-  </button>;
+  const status = computerStatus(items, running);
+  return <section className="panel form-panel">
+    <div className="panel-title"><span className="brand-chip"><Icon name="device" size={20} /></span><h2>{t("This computer")}</h2>
+      <span className={`chip computer-status ${status.tone === "ok" ? "ok" : status.tone === "bad" ? "bad" : status.tone === "turn" ? "turn" : ""}`}><i className={`computer-dot ${status.tone}`} aria-hidden="true" />{status.text}</span></div>
+    <p className="panel-copy">{t("The network this app needs, and PowerShell extras that are optional.")}</p>
+    <div className="form-actions"><button className="button" onClick={onOpen}><Icon name="search" size={15} />{t("Check this computer")}</button></div>
+  </section>;
 }
 
 function Row({ item, busy, running, mac, onRetry }: { item: ComputerItem; busy: boolean; running: boolean; mac: boolean; onRetry: (id: string) => void }) {
@@ -147,7 +150,7 @@ export function ComputerCheckDialog({ items, running, log, busy, checkedAt, onRu
         ? <button className="button primary" onClick={() => onRun(true)} disabled={!!running || !!busy}><Icon name="rocket" size={14} />{running === "repair" ? t("Fixing…") : t("Fix everything")}</button>
         : <button className="button primary" onClick={onClose} disabled={!!running}>{ready ? t("Done") : t("Close")}</button>}
       {fixable && <button className="button ghost" onClick={onClose} disabled={!!running}>{t("Later")}</button>}
-      {running && <button className="button ghost" onClick={onClose} title={t("The check carries on; This computer in the sidebar shows how it is going")}>{t("Hide")}</button>}
+      {running && <button className="button ghost" onClick={onClose} title={t("The check carries on; Readiness shows how it is going")}>{t("Hide")}</button>}
     </div>
   </dialog>;
 }

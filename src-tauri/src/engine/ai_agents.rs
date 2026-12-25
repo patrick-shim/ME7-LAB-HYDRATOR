@@ -547,7 +547,7 @@ impl LocalAgents {
     /// The person's part: with the lab option on, only a sign-in.
     fn what_to_do(ctx: &StepCtx<'_>) -> &'static str {
         if ctx.lab.options.vm_agents {
-            "Sign in to the lab VM once (Lab overview > Open Windows App) and stay signed in for a few minutes: Claude Desktop and OpenClaw start by themselves. Defender can take a few hours to list them; choose Check now later."
+            "Sign in to the lab VM once (VM and users > Open Windows App) and stay signed in for a few minutes: Claude Desktop and OpenClaw start by themselves. Defender can take a few hours to list them; choose Check now later."
         } else {
             "Run an AI agent on the lab VM (for example OpenClaw) and leave it running, or turn on Lab options > Install Claude Desktop and OpenClaw on the VM. Defender can take a few hours to discover it; choose Check now later."
         }

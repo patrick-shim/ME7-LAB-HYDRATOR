@@ -20,17 +20,32 @@ The window groups the lab into nine stops, always in this order, with the short 
 
 Every engine step belongs to exactly one stop (`src/journey.ts`). iSOC has no steps of its own; it counts as in place when Signals, Defender and Perception are all in place. A step the window does not list yet is grouped under AI agents.
 
+## The menu
+
+The left menu (`src/menu.ts`, `src/components/Sidebar.tsx`) has the lab picker at the top, then the pages in groups:
+
+| Group | Pages |
+|---|---|
+| (none) | Overview |
+| Build the lab | Lab options, Hydrate, Dehydrate |
+| Try the lab | VM and users, Agent chat, Threat signals, Web app attack and defense, Active Directory, Perception playbooks |
+| Settings | Connect, Readiness, App settings |
+
+The lab picker switches labs; its last entry opens the Labs page, which has no menu item of its own. A page that cannot open yet is greyed out, and its tooltip says what it needs. A dot marks a page with something to look at: Readiness when this computer lacks something the app needs, App settings when an update is ready or failed.
+
 ## Screens
 
 - **Journey rail** (`src/components/JourneyRail.tsx`): nine nodes, each ring filling with its stop's progress. A node ripples while it is being built, breathes while Microsoft works, beckons when it needs you and shows a badge when it stopped. On the Labs page it is a static showcase.
 - **Run deck** (top of Hydrate): one headline that says what is happening, one button for the next action, a track with one segment per planned step in journey order (click a segment to jump to its step), counts you can click, and timers.
+- **Overview** (`src/OverviewPage.tsx`): six figures, one card for each practice page with its state, the portal links, and Perception's cost this month.
+- **Practice pages** (Try the lab, `src/practice/`): every page has the same three numbered parts in the same order (`src/components/Practice.tsx`): what is ready, try it, see the results and undo. Overview's cards and the pages take the state from one place (`src/practice/states.ts`), so they always agree.
 - **Live log**: a terminal-style log of every action and check, kept across pages. Connect and Dehydrate show the same log for setup and cleanup.
 - **Timeline**: steps grouped by stop, each with its official service icon, its monthly cost when it has one, why it exists, what it will change and, when it needs you, numbered clicks with exact labels and a **Do it for me** button on steps the app can do in its own Defender window.
 - **Status pill** in the top bar on every page: Idle, or what is running now.
 
 ## Tokens
 
-Defined in `src/theme.css`. Dark is the default; **Light theme** in the sidebar switches to light, and the choice is remembered. The sidebar and the live log stay dark in both. No `light-dark()`: the macOS build runs on WebKit versions without it.
+Defined in `src/theme.css`. Dark is the default; **Theme** on App settings switches to light, and the choice is remembered. The left menu and the live log stay dark in both. No `light-dark()`: the macOS build runs on WebKit versions without it.
 
 - Surfaces: `--bg` #0a1426, `--panel` #0f1d35, `--line` #22385c.
 - States: ok #3ddc97, waiting on Microsoft #b39dff, your turn #ffb900, failed #ff7482.

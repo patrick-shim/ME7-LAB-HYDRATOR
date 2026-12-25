@@ -321,7 +321,7 @@ pub fn agent_version_body(lab_id: &str, mcp_endpoint: &str) -> Value {
 /// Whether an agent (or one of its versions) already has the weather tool
 /// at this endpoint, set to run without asking as the lab sets it. A tool
 /// someone switched to ask for approval counts as not there, so the step
-/// writes it again (Try the agent says to choose Continue hydrating).
+/// writes it again (Agent chat says to choose Continue hydrating).
 pub fn agent_has_tool(agent: &Value, mcp_endpoint: &str) -> bool {
     let asks = |tool: &Value| text(tool, "/require_approval") == "always" || tool.pointer("/require_approval/always").is_some();
     ["/versions/latest/definition/tools", "/definition/tools"].iter().any(|pointer| {
@@ -1062,7 +1062,7 @@ async fn weather_check(ctx: &StepCtx<'_>, mark: &str) -> Result<String, String> 
             }
             Err(e) => {
                 return Err(format!(
-                    "The weather tool is set up, but the weather check could not ask agent {name}: {} Choose Continue hydrating to check again, or ask the agent about the weather on Lab overview.",
+                    "The weather tool is set up, but the weather check could not ask agent {name}: {} Choose Continue hydrating to check again, or ask the agent about the weather on Agent chat.",
                     e.message
                 ))
             }
@@ -1081,14 +1081,14 @@ async fn weather_check(ctx: &StepCtx<'_>, mark: &str) -> Result<String, String> 
         format!("{}{} {} {ASK_IT_YOURSELF}", super::SETTLING, not_passed(&last), check_hint(&last))
     } else {
         format!(
-            "The weather tool is set up, but the weather check did not pass: {last}. {} Choose Continue hydrating in a few minutes to check again, or ask the agent about the weather on Lab overview.",
+            "The weather tool is set up, but the weather check did not pass: {last}. {} Choose Continue hydrating in a few minutes to check again, or ask the agent about the weather on Agent chat.",
             check_hint(&last)
         )
     })
 }
 
 /// Said after a check that Microsoft may still settle: the user can try the agent meanwhile.
-const ASK_IT_YOURSELF: &str = "You can also ask the agent about the weather yourself on Lab overview.";
+const ASK_IT_YOURSELF: &str = "You can also ask the agent about the weather yourself on Agent chat.";
 
 fn not_passed(last: &str) -> String {
     format!("The weather tool is set up, but the weather check has not passed yet: {last}.")
@@ -1264,7 +1264,7 @@ mod tests {
         assert_eq!(tool["project_connection_id"], connection_name("abc123"));
         assert!(agent_has_tool(&json!({ "versions": { "latest": version.clone() } }), "https://gw/mcp"));
         assert!(!agent_has_tool(&json!({ "versions": { "latest": version.clone() } }), "https://other/mcp"));
-        // Switched to ask for approval in the portal: written again, as Try the agent promises.
+        // Switched to ask for approval in the portal: written again, as Agent chat promises.
         for approval in [json!("always"), json!({ "always": { "tool_names": ["get_weather"] } })] {
             let mut asks = version.clone();
             asks["definition"]["tools"][0]["require_approval"] = approval;

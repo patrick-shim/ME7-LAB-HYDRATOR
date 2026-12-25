@@ -105,7 +105,7 @@ pub(super) fn scenarios(state: &AppState, id: String) -> Result<(), String> {
 /// `cli identity`.
 pub(super) fn identity(state: &AppState, id: String) -> Result<(), String> {
     // The lab's Active Directory and Defender for Identity, as the
-    // Perception scenarios page shows it: 0 when the sensor watches
+    // Active Directory page shows it: 0 when the sensor watches
     // the domain, 3 while it waits, 1 when a step failed or it is off.
     let options = state.profiles.get(&id)?.options;
     if !options.as_ref().is_some_and(|o| o.identity) {

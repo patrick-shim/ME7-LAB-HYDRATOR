@@ -11,7 +11,7 @@
 //! - EASM may confirm more than the lab: the domain itself, or other hosts
 //!   under it. Each confirmed asset is billed, so the app sets aside
 //!   (dismisses) the domains, hosts and addresses that are not the lab's.
-//! - The Perception scenarios page lists what EASM found and starts
+//! - Web app attack and defense lists what EASM found and starts
 //!   Perception's playbooks on it (see `perception_run`).
 
 use super::journal::Change;
@@ -269,7 +269,7 @@ impl Step for EasmDiscovery {
     fn info(&self) -> StepInfo {
         StepInfo {
             id: DISCOVERY_STEP, stage: "Security operations", title: "Start Defender EASM's discovery from the lab's host names",
-            why: "EASM discovers what belongs to the lab by starting from known names, its seeds. The only seeds are the lab's own host names, never your whole domain, and the discovery runs again every week. EASM may still confirm things that are not the lab's, such as the domain itself; each confirmed asset is billed, so the app sets those aside. A first discovery can take a few hours and does not hold up the rest of Hydrate: the Perception scenarios page shows what it found.",
+            why: "EASM discovers what belongs to the lab by starting from known names, its seeds. The only seeds are the lab's own host names, never your whole domain, and the discovery runs again every week. EASM may still confirm things that are not the lab's, such as the domain itself; each confirmed asset is billed, so the app sets those aside. A first discovery can take a few hours and does not hold up the rest of Hydrate: Web app attack and defense shows what it found.",
             mode: StepMode::Auto, reversibility: Reversibility::Reversible,
             learn_url: LEARN_URL,
             portal_url: None,
@@ -336,7 +336,7 @@ impl Step for EasmDiscovery {
         let last = latest_run(&runs).map(|r| text(r, "/state"));
         if changed || matches!(last.as_deref(), None | Some("failed")) {
             run(ctx.api, ctx.lab, &endpoint).await?;
-            return Ok(format!("Defender EASM's discovery started from {}. A first discovery can take a few hours: the Perception scenarios page shows what it found.", seeds.join(" and ")));
+            return Ok(format!("Defender EASM's discovery started from {}. A first discovery can take a few hours: Web app attack and defense shows what it found.", seeds.join(" and ")));
         }
         let finished = last.as_deref() == Some("completed");
         if finished {
@@ -461,12 +461,12 @@ pub struct FoundHost {
 }
 
 /// What the discovery step says while nothing is left to change. What EASM
-/// confirmed and bills is read when the Perception scenarios page asks.
+/// confirmed and bills is read when Web app attack and defense asks.
 fn evidence(finished: bool) -> String {
     if finished {
-        "Discovery finished: the Perception scenarios page shows what EASM found.".into()
+        "Discovery finished: Web app attack and defense shows what EASM found.".into()
     } else {
-        "Discovery is running. EASM can take a few hours: the Perception scenarios page shows what it found.".into()
+        "Discovery is running. EASM can take a few hours: Web app attack and defense shows what it found.".into()
     }
 }
 
@@ -475,7 +475,7 @@ async fn runs(api: &dyn Api, base: &str, group: &str) -> Result<Vec<Value>, crat
     api.list(&data_url(base, &format!("/discoGroups/{group}/runs"), "")).await
 }
 
-/// The whole picture for the Perception scenarios page: the latest run, the
+/// The whole picture for Web app attack and defense: the latest run, the
 /// lab's hosts EASM confirmed, what is not the lab's, and what EASM bills.
 /// Reads only.
 pub async fn discovery(api: &dyn Api, lab: &LabContext, endpoint: &str) -> Result<Discovery, String> {

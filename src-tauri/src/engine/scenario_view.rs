@@ -192,9 +192,11 @@ const AD_TIMING: &str = "With Recommended test mode on in Defender for Identity'
 impl<'a> Facts<'a> {
     fn read(journal: &'a Journal, lab_id: &'a str, subscription_id: &'a str, options: &'a LabOptions) -> Result<Self, String> {
         let done = |step: &str| -> Result<bool, String> { Ok(journal.step_state(lab_id, step)? == StepState::Done) };
+        // A step Lab options left out is done too, but built nothing.
+        let built = |step: &str| super::plan::has_built(journal, lab_id, step);
         let output = |key: &str| journal.output(lab_id, key);
         let chosen = options.perception_scenarios;
-        let cloud = chosen && (done(CLOUD_STEP)? || still_there(journal, lab_id, CLOUD_STEP)?);
+        let cloud = chosen && (built(CLOUD_STEP)? || still_there(journal, lab_id, CLOUD_STEP)?);
         let waf_host = super::juice_waf::host_name(options).filter(|_| options.juice_waf && options.juice_shop);
         // A set sent before 1.0.29 named no kinds.
         let kinds: Vec<String> = output(SIGNAL_KINDS)?.unwrap_or_else(|| KINDS_BEFORE_1029.into()).split(',').filter(|k| !k.is_empty()).map(str::to_owned).collect();
@@ -202,14 +204,14 @@ impl<'a> Facts<'a> {
             (Some(to), Some(subject)) if kinds.iter().any(|k| k == "phish") => Some(scenario_phish::how(&to, &subject)),
             _ => None,
         };
-        let web = if done("juice-domain")? { super::juice::host_name(options) } else { None };
+        let web = if options.juice_shop && built("juice-domain")? { super::juice::host_name(options) } else { None };
         Ok(Self {
             journal,
             lab_id,
             subscription_id,
             options,
             cloud,
-            plans: chosen && done(PLANS_STEP)?,
+            plans: chosen && built(PLANS_STEP)?,
             personas: done("personas")?,
             signals_at: if chosen { output(SIGNALS_AT)? } else { None },
             kinds,
@@ -220,7 +222,7 @@ impl<'a> Facts<'a> {
             web,
             waf_built: waf_host.is_some()
                 && done(super::juice_waf::DOMAIN_STEP)?
-                && (super::plan::has_built(journal, lab_id, super::juice_waf::STEP)? || still_there(journal, lab_id, super::juice_waf::STEP)?),
+                && (built(super::juice_waf::STEP)? || still_there(journal, lab_id, super::juice_waf::STEP)?),
             waf_host,
         })
     }
@@ -275,9 +277,9 @@ impl<'a> Facts<'a> {
     /// What the playbooks that start from an alert wait for.
     fn needs_signals(&self) -> &'static str {
         if self.signals_at.is_some() {
-            "Nothing in the last set raises an alert (see what did not go out above): fix that, then choose Send the signals again."
+            "Nothing in the last set raises an alert (Threat signals says what did not go out): fix that, then choose Send the signals again."
         } else {
-            "Hydrate sends the signals once the scenario is built; then choose Send the signals again for each demo."
+            "Hydrate sends the signals once the scenario is built; then choose Send the signals again on Threat signals for each demo."
         }
     }
 

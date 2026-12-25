@@ -2,7 +2,10 @@ import { isCleanup, residualKind } from "./cleanup";
 import { mark, t, tx } from "./i18n";
 import type { DehydrateReport, LabOptions, LabProfile, Operation, PlannedStep, StepState, StepUpdate } from "./types";
 
-export type Page = "labs" | "connect" | "readiness" | "options" | "hydrate" | "overview" | "scenarios" | "dehydrate";
+export type Page = "labs" | "overview" | "options" | "hydrate" | "dehydrate" | "desktop" | "agent" | "signals" | "webapp" | "identity" | "playbooks" | "connect" | "readiness" | "settings";
+
+/** The pages that need the lab's options saved: what they show is the lab. */
+const LAB_PAGES: Page[] = ["overview", "hydrate", "dehydrate", "desktop", "agent", "signals", "webapp", "identity", "playbooks"];
 
 /** Groups planned steps by stage, keeping catalog order. */
 export function groupByStage(steps: PlannedStep[]): { stage: string; steps: PlannedStep[] }[] {
@@ -41,19 +44,19 @@ export function summarizePlan(steps: PlannedStep[], live: Record<string, StepSta
 
 /** The pages a lab can reach, based on how far its setup has come. */
 export function reachablePages(lab: LabProfile | null, signedIn: boolean): Set<Page> {
-  const pages = new Set<Page>(["labs"]);
+  const pages = new Set<Page>(["labs", "readiness", "settings"]);
   if (!lab) return pages;
   pages.add("connect");
-  if (!signedIn) return pages;
-  pages.add("readiness");
-  if (!lab.subscriptionId) return pages;
+  if (!signedIn || !lab.subscriptionId) return pages;
   pages.add("options");
-  if (!lab.options) return pages;
-  pages.add("hydrate");
-  pages.add("overview");
-  pages.add("scenarios");
-  pages.add("dehydrate");
+  if (lab.options) for (const page of LAB_PAGES) pages.add(page);
   return pages;
+}
+
+/** Where opening a lab leads: what is still to set up first, else its Overview. */
+export function landingPage(lab: LabProfile | undefined, signedIn: boolean): Page {
+  if (!signedIn || !lab?.subscriptionId) return "connect";
+  return lab.options ? "overview" : "options";
 }
 
 /** The page that shows an operation while it runs: Dehydrate for the cleanups and the leftover search, Hydrate for the rest. */
@@ -607,6 +610,8 @@ export function checkNote(step: { selfAttested: boolean; appBuilt: boolean }, hy
 
 /** What a command returned: its value, or the error it was rejected with. */
 export type CommandResult = { ok: true; value: unknown } | { ok: false; error: string };
+/** Runs a command that works in the lab, followed by the window until it ends (App.tsx). */
+export type RunOperation = (labId: string, kind: Operation["kind"], call: () => Promise<unknown>) => Promise<CommandResult>;
 export type EndTone = "done" | "turn" | "warning" | "error";
 export interface EndNotice { tone: EndTone; text: string; items: string[] }
 

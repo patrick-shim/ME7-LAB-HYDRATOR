@@ -45,7 +45,7 @@ interface Props {
   runOperation: (labId: string, kind: Operation["kind"], call: () => Promise<unknown>) => Promise<CommandResult>;
   /** The lab's options changed here (the Perception token box). */
   onLabSaved: (lab: LabProfile) => void;
-  /** Opens a playbook on the Perception scenarios page (the scenario tree's chips). */
+  /** Opens a playbook on the Perception playbooks page (the scenario tree's chips). */
   onPlaybook?: (name: string) => void;
 }
 
@@ -436,7 +436,7 @@ export function RunDeck(props: {
       break;
     case "done":
       detail = t("All {total} steps are in place. From identity to iSOC, your lab is live.", { total: run.total });
-      action = <button className="button primary" onClick={props.onDone}><Icon name="arrow" size={15} />{t("Open lab overview")}</button>;
+      action = <button className="button primary" onClick={props.onDone}><Icon name="arrow" size={15} />{t("Open Overview")}</button>;
       break;
   }
   // Another lab on this PC is busy: this lab's buttons wait for it, and the deck says so.
@@ -584,7 +584,7 @@ export function Timeline(props: {
   onSaveToken: (token: string, field: "juiceToken" | "juiceWafToken") => Promise<void>;
   /** Saves the sample users you confirmed may lend a license (Licenses step). */
   onSaveLenders: (ids: string[]) => Promise<void>;
-  /** Opens a playbook on the Perception scenarios page. */
+  /** Opens a playbook on the Perception playbooks page. */
   onPlaybook?: (name: string) => void;
 }) {
   const { plan, states, live, lab, run, rows, stepStarted, now, busy, locked, journey } = props;

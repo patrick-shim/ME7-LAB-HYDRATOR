@@ -1,43 +1,40 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
 import pkg from "../package.json";
 import { useEvent } from "./events";
 import { HydratePage, type CachedPlan } from "./HydratePage";
 import { ReadinessPanel } from "./ReadinessPanel";
-import { ComputerCheckDialog, ComputerStatusButton, useComputerCheck } from "./ComputerCheck";
-import { appMissing, blockedReason, gapsUnread, keepUnchanged, labLabel, notificationTitle, operationOutcome, operationTarget, reachablePages, stepsUnderWay, type CommandResult, type EndNotice, type LabGaps, type Page, type RunningStep } from "./lab-view";
-import { Icon, desktop, engineError, errorText, openLink, type IconName } from "./ui";
-import { ScenariosPage } from "./components/Scenarios";
-import { Logo } from "./components/Logo";
-import { AUTHOR, CLOSING_LINE, PRODUCT_NAME, PRODUCT_TAGLINE } from "./copy/taglines";
-import { LANGUAGES, T, english, isLang, mark, sentences, setLang, t, tx, useLang } from "./i18n";
+import { ComputerCheckDialog, ComputerPanel, useComputerCheck } from "./ComputerCheck";
+import { appMissing, blockedReason, gapsUnread, keepUnchanged, landingPage, labLabel, notificationTitle, operationOutcome, operationTarget, reachablePages, stepsUnderWay, type CommandResult, type EndNotice, type LabGaps, type Page, type RunningStep } from "./lab-view";
+import { Icon, desktop, engineError, openLink } from "./ui";
+import { LABS_PAGE, menuGroup, menuItem } from "./menu";
+import { Sidebar } from "./components/Sidebar";
+import { AUTHOR, CLOSING_LINE, PRODUCT_NAME } from "./copy/taglines";
+import { T, english, sentences, t, tx, useLang } from "./i18n";
 import type { CleanupKind, LogLine, Operation, ActiveSession, DehydrateReport, LabProfile, SignedIn, StepUpdate, TenantLabNotice, ThreatArticleLook, UpdateStatus } from "./types";
-import { Heading, NeedSignIn, BrandChip } from "./components/PageParts";
+import { Heading, NeedSignIn } from "./components/PageParts";
 import { Markdown } from "./components/Markdown";
 import { LabsPage } from "./LabsPage";
 import { ConnectPage } from "./ConnectPage";
 import { useConnect } from "./connect";
 import { OptionsPage } from "./OptionsPage";
 import { OverviewPage } from "./OverviewPage";
+import { SettingsPage, type Theme } from "./SettingsPage";
+import { BuildRecord } from "./components/BuildRecord";
+import { DesktopPage } from "./practice/DesktopPage";
+import { AgentPage, useAgentChats } from "./practice/AgentPage";
+import { SignalsPage } from "./practice/SignalsPage";
+import { WebAppPage } from "./practice/WebAppPage";
+import { IdentityPage } from "./practice/IdentityPage";
+import { PlaybooksPage } from "./practice/PlaybooksPage";
 import { Boundary } from "./components/Boundary";
 import { DehydratePage } from "./DehydratePage";
+import { computerNeedsYou } from "./computer-view";
 import { isCleanup } from "./cleanup";
 import { sessionPage, useThreatArticles } from "./threat-articles";
 
 const VERSION: string = pkg.version;
-
-/** The pages, in English: translated with t() where they are shown. */
-const pages: { id: Page; name: string; icon: IconName; caption: string; needs: string }[] = [
-  { id: "labs", name: mark("Labs"), icon: "layers", caption: mark("Pick or add a tenant"), needs: "" },
-  { id: "connect", name: mark("Connect"), icon: "key", caption: mark("Setup, sign-in, subscription"), needs: mark("Pick a lab first.") },
-  { id: "readiness", name: mark("Readiness"), icon: "search", caption: mark("Optional read-only scan"), needs: mark("Sign in on Connect first.") },
-  { id: "options", name: mark("Lab options"), icon: "license", caption: mark("Region, VM, personas, budget"), needs: mark("Sign in and choose a subscription first.") },
-  { id: "hydrate", name: mark("Hydrate"), icon: "rocket", caption: mark("Build it, Identity to iSOC"), needs: mark("Save lab options first.") },
-  { id: "overview", name: mark("Lab overview"), icon: "device", caption: mark("Personas, desktop, portals"), needs: mark("Save lab options first.") },
-  { id: "scenarios", name: mark("Perception scenarios"), icon: "pulse", caption: mark("Signals and playbooks to demo"), needs: mark("Save lab options first.") },
-  { id: "dehydrate", name: mark("Dehydrate"), icon: "broom", caption: mark("Undo it, leave nothing behind"), needs: mark("Save lab options first.") },
-];
 
 const LAST_LAB_KEY = "e7lab.lastLab";
 const THEME_KEY = "e7lab.theme";
@@ -56,11 +53,11 @@ export default function App() {
   const [labId, setLabIdState] = useState<string | null>(null);
   const [session, setSession] = useState<ActiveSession | null>(null);
   const [page, setPage] = useState<Page>("labs");
-  // A playbook chosen in Hydrate's scenario tree, shown when Perception scenarios opens.
+  // A playbook chosen in Hydrate's scenario tree, shown when Perception playbooks opens.
   const [playbookFocus, setPlaybookFocus] = useState<string | null>(null);
   const clearPlaybookFocus = useCallback(() => setPlaybookFocus(null), []);
   const [error, setError] = useState<string | null>(null);
-  const [theme, setTheme] = useState<"dark" | "light">(() => document.documentElement.dataset.theme === "light" ? "light" : "dark");
+  const [theme, setTheme] = useState<Theme>(() => document.documentElement.dataset.theme === "light" ? "light" : "dark");
   useEffect(() => { document.documentElement.dataset.theme = theme; try { localStorage.setItem(THEME_KEY, theme); } catch { /* private mode */ } }, [theme]);
 
   const setLabId = useCallback((id: string | null) => {
@@ -92,7 +89,7 @@ export default function App() {
     setError(engineError(value));
   }, [noteAppGone]);
   // Permissions a newer version needs that this tenant's lab app was set up
-  // without: said on Connect, Hydrate and Lab overview until setup adds them.
+  // without: said on Connect, Hydrate and Overview until setup adds them.
   // Kept with the lab they were read for: a late answer for a lab you left never shows on another.
   const [gapsFor, setGapsFor] = useState<LabGaps>({ labId: "", gaps: [] });
   const computer = useComputerCheck(fail);
@@ -103,6 +100,7 @@ export default function App() {
   // The check at start reports here when it could not install (a run going on, no network).
   useEvent<UpdateStatus>("update-status", useCallback(next => setUpdates(next), []));
   useEvent<Operation | null>("operation", useCallback(next => setOperation(next), []));
+  const agentChat = useAgentChats();
   // Lab option New threat articles: the last run it started by itself.
   const [articleRun, setArticleRun] = useState<{ labId: string; look: ThreatArticleLook } | null>(null);
   useThreatArticles(signedIn && lab.options?.threatArticles ? lab.labId : null, useCallback((forLab: string, look: ThreatArticleLook) => {
@@ -361,8 +359,7 @@ export default function App() {
       if (active) {
         setSession(active);
         setLabId(active.labId);
-        const open = list.find(item => item.labId === active.labId);
-        setPage(!open?.subscriptionId ? "connect" : !open.options ? "options" : "hydrate");
+        setPage(landingPage(list.find(item => item.labId === active.labId), true));
         return;
       }
       // Reopen the lab used last time, so a returning user is one click from signing in.
@@ -386,8 +383,8 @@ export default function App() {
         // Another lab chosen while this one signed in: the window stays there.
         if (openLab.current !== pick.labId && openLab.current !== resumed.labId) return;
         setLabId(resumed.labId);
-        const open = fresh.find(item => item.labId === resumed.labId);
-        setPage(current => current === "connect" ? (!open?.subscriptionId ? "connect" : !open.options ? "options" : "hydrate") : current);
+        const next = landingPage(fresh.find(item => item.labId === resumed.labId), true);
+        setPage(current => current === "connect" ? next : current);
       }).catch(value => {
         // The kept sign-in was made with a sign-in app that is gone: Connect says so in step 1.
         if (!noteAppGone(pick.labId, value)) fail(value);
@@ -410,7 +407,7 @@ export default function App() {
 
   function chooseLab(id: string) {
     setLabId(id);
-    go("connect");
+    go(landingPage(labs.find(item => item.labId === id), session?.labId === id));
   }
 
   // The pill and the banner's Open Hydrate: the running operation's page, on
@@ -426,45 +423,26 @@ export default function App() {
     try { await invoke("sign_out", { labId: session?.labId }); setSession(null); go("connect"); } catch (value) { fail(value); }
   }
 
-  const current = pages.find(item => item.id === page)!;
+  const pageName = t(menuItem(page)?.name ?? LABS_PAGE);
+  const group = menuGroup(page);
   // An app update belongs to no lab: the banner says the app restarts.
   const otherLabRunning = !!operation && !!lab && operation.kind !== "update" && operation.labId !== lab.labId;
 
+  // What every practice page is given.
+  const practice = { signedIn, operation, locked: !!operation || !signedIn,
+    why: operation ? t("Wait for the running operation to end.") : !signedIn ? t("Sign in on Connect first.") : undefined, onConnect: () => go("connect"), onOptions: () => go("options"), onError: fail };
+
   return <div className="app">
-    <aside className="sidebar" aria-label={t("Lab steps")}>
-      <div className="brand"><Logo size={38} /><div className="brand-name">{PRODUCT_NAME}<span>{t(PRODUCT_TAGLINE)}</span></div></div>
-      <nav className="nav-section" aria-label={t("Pages")}>
-        <div className="nav-caption">{lab ? labLabel(lab) : t("No lab selected")}</div>
-        {pages.map((item, index) => {
-          const open = reachable.has(item.id);
-          return <button key={item.id} className={`nav-item ${page === item.id ? "selected" : ""} ${operation && item.id === "hydrate" && operation.kind === "hydrate" ? "live" : ""}`}
-            aria-current={page === item.id ? "page" : undefined} disabled={!open} aria-label={t(item.name)} title={sentences(`${t(item.name)}:`, open ? t(item.caption) : t(item.needs))} onClick={() => go(item.id)}>
-            <span className="nav-step" aria-hidden="true">{index + 1}</span>
-            <Icon name={item.icon} size={18} />
-            <span className="nav-text"><strong>{t(item.name)}</strong><small>{open ? t(item.caption) : t(item.needs)}</small></span>
-          </button>;
-        })}
-      </nav>
-      <div className="sidebar-foot">
-        <div className="sidebar-note"><Icon name="lock" size={15} /><span>{t("Everything the lab creates is tagged and recorded, so Dehydrate can take it all back.")}</span></div>
-        <ComputerStatusButton items={computer.items} running={!!computer.running} onOpen={() => computer.setOpen(true)} />
-        <div className="sidebar-toggles">
-          <button className="theme-toggle" onClick={() => setTheme(theme === "dark" ? "light" : "dark")} aria-label={theme === "dark" ? t("Switch to light theme") : t("Switch to dark theme")}>
-            <Icon name={theme === "dark" ? "sun" : "moon"} size={15} /><span>{theme === "dark" ? t("Light theme") : t("Dark theme")}</span>
-          </button>
-          <LanguagePicker lang={lang} />
-        </div>
-        <UpdatesPanel status={updates} onStatus={setUpdates} busy={!!operation} />
-        <div className="credit"><T text="Designed and built by {author}" author={<strong>{AUTHOR}</strong>} /><span>{t("Version {version}", { version: VERSION })}</span></div>
-      </div>
-    </aside>
+    <Sidebar labs={labs} lab={lab} page={page} reachable={reachable} building={operation?.kind === "hydrate"} version={VERSION}
+      attention={{ readiness: computerNeedsYou(computer.items, !!computer.running), settings: updates?.last === "available" || updates?.last === "failed" }}
+      onLab={chooseLab} onGo={go} />
 
     {computer.open && <ComputerCheckDialog items={computer.items} running={computer.running} log={computer.log} busy={operation?.label ?? null} checkedAt={computer.checkedAt}
       onRun={(repair, only) => { void computer.run(repair, only); }} onClose={() => computer.setOpen(false)} />}
 
     <div className="workspace">
       <header className="topbar">
-        <div className="breadcrumb">{lab ? labLabel(lab) : t("Labs")}<Icon name="chevron" size={11} /><strong>{t(current.name)}</strong></div>
+        <div className="breadcrumb">{lab && <>{labLabel(lab)}<Icon name="chevron" size={11} /></>}{group && <><span>{t(group)}</span><Icon name="chevron" size={11} /></>}<strong>{pageName}</strong></div>
         <span className="version-pill" title={`E7 Lab Hydrator ${VERSION}`}>v{VERSION}</span>
         <StatusPill operation={operation} titles={titles} step={currentStep} waits={!!currentStep && waitSteps.has(currentStep.id)} needYou={needYou.length} onOpen={openOperation} />
         <div className="tenant-pill"><i className={`status-dot ${signedIn ? "connected" : ""}`} /><span>{signedIn ? session!.info.userPrincipalName : t("Not signed in")}</span>
@@ -508,20 +486,30 @@ export default function App() {
             return message;
           }} onError={fail} />}
           {page === "connect" && lab && <ConnectPage key={lab.labId} lab={lab} session={signedIn ? session : null} log={log} notice={labNotice} gaps={gaps} updating={operation?.kind === "update"} running={operation && operation.kind !== "update" && (operation.labId === lab.labId || operation.where !== "elsewhere") ? { label: operation.label, here: operation.where !== "elsewhere" } : null} resuming={resuming && !session} appMissing={appGone && appGone.labId === lab.labId && appGone.clientId === lab.clientId.toLowerCase() ? appGone.message : null} onAppMissing={message => noteAppGone(lab.labId, message)} connecting={connecting} cancelling={cancelling} setupFrom={setupFrom?.labId === lab.labId ? setupFrom.at : null} connect={connect} onLab={acceptLab} onNext={() => go(lab.options ? "hydrate" : "options")} onReadiness={() => go("readiness")} onError={fail} />}
-          {page === "readiness" && lab && !signedIn && <><Heading kicker={t("Optional")} title={t("See what is already in place.")} text={t("A read-only look at licenses, roles, connectors and pay-as-you-go settings. Nothing is changed.")} /><NeedSignIn onGo={() => go("connect")} /></>}
-          {page === "readiness" && lab && signedIn && <>
-            <Heading kicker={t("Optional")} title={t("See what is already in place.")} text={t("A read-only look at licenses, roles, connectors and pay-as-you-go settings. Nothing is changed.")} />
-            <ReadinessPanel tenantId={session!.info.tenantId} subscriptionId={lab.subscriptionId} onError={fail} />
-            <div className="form-actions end">{lab.subscriptionId
-              ? <button className="button primary" onClick={() => go("options")}>{t("Continue to lab options")}<Icon name="arrow" size={15} /></button>
-              : <><span className="faint">{t("Choose the Azure subscription on Connect first.")}</span><button className="button primary" onClick={() => go("connect")}>{t("Open Connect")}</button></>}</div>
+          {page === "readiness" && <>
+            <Heading kicker={t("Settings")} title={t("See what is already in place.")} text={t("Two optional checks: what the app needs on this computer, and a read-only look at the tenant's licenses, roles, connectors and pay-as-you-go settings.")} />
+            <ComputerPanel items={computer.items} running={!!computer.running} onOpen={() => computer.setOpen(true)} />
+            {!lab ? <div className="notice"><Icon name="info" size={17} /><div>{t("Pick a lab first to check its tenant.")} <button className="button small" onClick={() => go("labs")}>{t("Open Labs")}</button></div></div>
+              : !signedIn ? <NeedSignIn onGo={() => go("connect")} /> : <>
+              <ReadinessPanel tenantId={session!.info.tenantId} subscriptionId={lab.subscriptionId} onError={fail} />
+              <div className="form-actions end">{lab.subscriptionId
+                ? <button className="button primary" onClick={() => go("options")}>{t("Continue to lab options")}<Icon name="arrow" size={15} /></button>
+                : <><span className="faint">{t("Choose the Azure subscription on Connect first.")}</span><button className="button primary" onClick={() => go("connect")}>{t("Open Connect")}</button></>}</div>
+            </>}
           </>}
           {page === "options" && lab && <OptionsPage key={lab.labId} lab={lab} running={operation && operation.where !== "elsewhere" ? operation : null} onSaved={profile => { acceptLab(profile); go("hydrate"); }} onError={fail} />}
           {page === "hydrate" && lab && (signedIn
-            ? <HydratePage key={lab.labId} lab={lab} operation={operation} log={log} stepStarted={stepStarted} cached={plans[lab.labId] ?? null} onPlan={savePlan} onDone={() => go("overview")} onDehydrate={() => go("dehydrate")} onError={fail} runOperation={runOperation} onLabSaved={acceptLab} onPlaybook={name => { setPlaybookFocus(name); go("scenarios"); }} />
+            ? <HydratePage key={lab.labId} lab={lab} operation={operation} log={log} stepStarted={stepStarted} cached={plans[lab.labId] ?? null} onPlan={savePlan} onDone={() => go("overview")} onDehydrate={() => go("dehydrate")} onError={fail} runOperation={runOperation} onLabSaved={acceptLab} onPlaybook={name => { setPlaybookFocus(name); go("playbooks"); }} />
             : <><Heading kicker={t("Hydrate")} title={t("Build the lab.")} text={t("Sign in to see the plan.")} /><NeedSignIn onGo={() => go("connect")} /></>)}
-          {page === "overview" && lab && <OverviewPage key={lab.labId} lab={lab} signedIn={signedIn} operator={signedIn ? session!.info.userPrincipalName : null} titles={titles} operation={operation} onConnect={() => go("connect")} onError={fail} />}
-          {page === "scenarios" && lab && <ScenariosPage key={lab.labId} lab={lab} signedIn={signedIn} operation={operation} runOperation={runOperation} focus={playbookFocus} onFocused={clearPlaybookFocus} onOptions={() => go("options")} onSignIn={() => go("connect")} onError={fail} />}
+          {page === "hydrate" && lab && <BuildRecord key={`record ${lab.labId}`} lab={lab} titles={titles} operation={operation} />}
+          {page === "overview" && lab && <OverviewPage key={lab.labId} lab={lab} signedIn={signedIn} stepCount={Object.keys(titles).length} operation={operation} onGo={go} onError={fail} />}
+          {page === "desktop" && lab && <DesktopPage {...practice} key={lab.labId} lab={lab} operator={signedIn ? session!.info.userPrincipalName : null} />}
+          {page === "agent" && lab && <AgentPage {...practice} key={lab.labId} lab={lab} chat={agentChat(lab.labId)} />}
+          {page === "signals" && lab && <SignalsPage {...practice} key={lab.labId} lab={lab} runOperation={runOperation} />}
+          {page === "webapp" && lab && <WebAppPage {...practice} key={lab.labId} lab={lab} runOperation={runOperation} />}
+          {page === "identity" && lab && <IdentityPage {...practice} key={lab.labId} lab={lab} runOperation={runOperation} />}
+          {page === "playbooks" && lab && <PlaybooksPage key={lab.labId} lab={lab} operation={operation} focus={playbookFocus} onFocused={clearPlaybookFocus} onOptions={() => go("options")} onError={fail} />}
+          {page === "settings" && <SettingsPage lang={lang} theme={theme} version={VERSION} updates={updates} busy={!!operation} onTheme={setTheme} onUpdates={setUpdates} />}
           {page === "dehydrate" && lab && <DehydratePage key={lab.labId} lab={lab} signedIn={signedIn} operation={operation} otherLabRunning={otherLabRunning} log={log} runOperation={runOperation} report={cleanupReport?.labId === lab.labId ? cleanupReport.report : null} reportKind={cleanupReport?.labId === lab.labId ? cleanupReport.kind : null} onRemoved={async kept => { const removed = lab.labId; setSession(null); setLabId(null); await refreshLabs(); go("labs"); setEnded({ say: () => ({ tone: "done", text: sentences(t("Removed the tenant setup and forgot lab {lab}.", { lab: removed }), kept && tx(kept)), items: [] }), labId: removed, kind: "dehydrate" }); }} onError={fail} onGo={() => go("connect")} />}
         </Boundary>
 
@@ -552,64 +540,6 @@ function StatusPill({ operation, step, titles, waits, needYou, onOpen }: { opera
   return <button className="status-pill working" onClick={onOpen} title={t("Open the running operation")} aria-label={sentences([label, doing, yours].filter(Boolean).join(". ") + ".", t("Open it"))}>
     <i />{label}{doing && <span>{doing}</span>}{yours && <b className="pill-turn">{yours}</b>}
   </button>;
-}
-
-/** English, 한국어, 日本語: switches the whole window at once and is kept for the next start. */
-function LanguagePicker({ lang }: { lang: string }) {
-  return <label className="theme-toggle lang-picker" title={t("Language of the window. The command line always answers in English.")}>
-    <Icon name="globe" size={15} />
-    <select value={lang} aria-label={t("Language")} onChange={event => {
-      const next = event.target.value;
-      if (!isLang(next)) return;
-      setLang(next);
-      if (desktop) invoke("set_ui_language", { lang: next }).catch(() => undefined);
-    }}>
-      {LANGUAGES.map(item => <option key={item.id} value={item.id} lang={item.id}>{item.name}</option>)}
-    </select>
-  </label>;
-}
-
-// ------------------------------------------------------------------ operation
-
-/** The newest published installers, for a download by hand when an update fails. */
-const LATEST_RELEASE_PAGE = "https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest";
-
-/** Sidebar: install updates by themselves (on by default) and Check for updates. */
-function UpdatesPanel({ status, onStatus, busy }: { status: UpdateStatus | null; onStatus: Dispatch<SetStateAction<UpdateStatus | null>>; busy: boolean }) {
-  const [checking, setChecking] = useState(false);
-  const [percent, setPercent] = useState<number | null>(null);
-  useEvent<{ percent: number }>("update-progress", useCallback(next => setPercent(next.percent), []));
-  // A download that failed part way must not keep showing its percentage.
-  const failed = status?.last === "failed";
-  // Saving the setting failed: apart from what the last check found.
-  const [unsaved, setUnsaved] = useState("");
-  useEffect(() => { if (failed) setPercent(null); }, [failed, status?.message]);
-  if (!desktop || !status) return null;
-  async function check() {
-    setChecking(true);
-    try { onStatus(await invoke<UpdateStatus>("check_for_updates")); }
-    catch (value) { setPercent(null); onStatus({ ...status!, last: "failed", message: errorText(value) }); }
-    finally { setChecking(false); }
-  }
-  async function toggle(on: boolean) {
-    try {
-      const next = await invoke<UpdateStatus>("set_auto_update", { on });
-      // What the last check found stays on view.
-      onStatus(now => ({ ...next, last: now?.last ?? next.last, message: now?.last ? now.message : next.message }));
-      setUnsaved("");
-    } catch (value) { setUnsaved(engineError(value)); }
-  }
-  const installing = percent !== null && percent < 100;
-  const message = tx(status.message);
-  return <div className="updates" aria-label={t("Updates")}>
-    <label className="updates-auto" title={t("On (the default): when the app starts and no lab run is going on, it installs the newest published version and restarts. While it stays open it looks every 6 hours and says here when a newer version is ready.")}>
-      <input type="checkbox" checked={status.auto} onChange={event => toggle(event.target.checked)} aria-label={t("Install updates automatically")} /><span>{t("Install updates automatically")}</span></label>
-    <button className={`theme-toggle${failed ? " bad" : ""}`} onClick={check} disabled={checking || busy} title={busy ? t("Wait for the running operation to end.") : failed && message ? message : t("Check for updates")} aria-label={failed && message ? t("Check for updates. Last try failed: {error}", { error: message }) : t("Check for updates")}>
-      <Icon name="refresh" size={14} spin={checking} /><span>{installing ? t("Downloading update, {percent}%", { percent: percent ?? 0 }) : checking ? t("Checking…") : t("Check for updates")}</span></button>
-    {unsaved && <p className="updates-note bad" role="alert">{tx(unsaved)}</p>}
-    {message && <p className={`updates-note ${status.last === "failed" ? "bad" : ""}`} role="status">{message}</p>}
-    {failed && <button className="link-button" onClick={() => openLink(LATEST_RELEASE_PAGE).catch(error => onStatus({ ...status, message: errorText(error) }))}>{t("Download the newest version")}<Icon name="external" size={13} /></button>}
-  </div>;
 }
 
 /** The steps behind the run's long wait: the VM build and its Intune enrollment. */

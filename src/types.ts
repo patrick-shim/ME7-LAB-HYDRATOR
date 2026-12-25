@@ -150,7 +150,7 @@ export interface SignalAlerts {
   kinds: { kind: "endpoint" | "cloud" | "phish"; count: number; last: string | null }[];
 }
 
-/** The Perception scenarios page (engine/scenarios.rs ScenarioView). */
+/** What the practice pages show of the scenario (engine/scenarios.rs ScenarioView). */
 export interface ScenarioView {
   chosen: boolean;
   /** The last Reset the scenario did not finish: the scenario is there, the reset is still to do. Missing before 1.0.44. */
@@ -233,7 +233,7 @@ export interface ToolUse {
   error: string;
 }
 
-/** The lab agent's answer to one message (Lab overview > Try the agent). */
+/** The lab agent's answer to one message (Agent chat). */
 export interface AgentReply {
   agent: string;
   /** Pass back with the next message to keep the conversation. */
@@ -621,7 +621,7 @@ export interface OtherLabs {
   unchecked: string[];
 }
 
-/** Perception scenarios > External attack surface (engine/exposure.rs ExposureView). */
+/** Web app attack and defense (engine/exposure.rs ExposureView). */
 export interface ExposureView {
   workspace: boolean;
   discovery?: EasmDiscovery | null;

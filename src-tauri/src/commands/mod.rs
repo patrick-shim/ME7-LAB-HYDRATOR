@@ -153,7 +153,7 @@ pub(crate) async fn control_command(app: tauri::AppHandle, command: String, args
         "agent-chat" => value(agent_chat(lab()?, text("conversation"), text("message").ok_or("Missing --message.")?, state()).await),
         "perception-cost" => value(perception_cost(lab()?, state()).await),
         "scenario-alerts" => value(scenario_alerts(lab()?, state()).await),
-        // External attack surface: the panel, or one of its buttons (--action).
+        // Web app attack and defense: what the page shows, or one of its buttons (--action).
         "exposure" => match text("action") {
             None => value(exposure_view(lab()?, state()).await),
             Some(action) if crate::engine::exposure::starts_a_session(&action) && args.get("yes").and_then(Value::as_bool) != Some(true) => Err(crate::engine::exposure::needs_yes(&action)),

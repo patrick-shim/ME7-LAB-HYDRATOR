@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
-import { PlaybookList, WafPanel, groupUrl, playbookId, sortedFindings, sortedPlaybooks } from "./components/Scenarios";
+import { groupUrl } from "./lab-links";
+import { PlaybookList } from "./practice/PlaybooksPage";
+import { Results } from "./practice/WebAppPage";
+import { playbookId, sortedFindings, sortedPlaybooks } from "./components/scenario-states";
 import { ByPlaybook, ScenarioTree } from "./components/ScenarioTree";
-import { IdentityPanel } from "./components/IdentityPanel";
+import { IdentityPractice } from "./practice/IdentityPage";
 import { AGENT_GLYPHS, AgentChips } from "./components/AgentChip";
 import type { IdentityView, LabProfile, Playbook, ScenarioFinding, ScenarioView } from "./types";
 
@@ -53,7 +56,7 @@ const view: ScenarioView = {
   queries: [],
 };
 
-describe("Perception scenarios page", () => {
+describe("Perception playbooks page", () => {
   it("lists what can run now first", () => {
     expect(sortedPlaybooks(view.playbooks).map(item => item.state)).toEqual(["ready", "ready", "ready", "ready", "ready", "ready", "partly", "waiting", "unavailable"]);
     expect(sortedFindings(view.findings).map(item => item.state)).toEqual(["present", "present", "fixed", "blocked"]);
@@ -61,7 +64,6 @@ describe("Perception scenarios page", () => {
 
   it("shows each playbook with what it asks for, its agents, how to run it, and a Copy button only for a value", () => {
     const html = renderToStaticMarkup(<PlaybookList view={view} onError={() => undefined} />);
-    expect(html).toContain("6 of 9 playbooks have what they need in this lab.");
     expect(html).toContain("Perception &gt; Playbooks");
     expect(html).toContain("<strong lang=\"en\">Assess identity risks</strong>");
     expect(html).toContain(`id="${playbookId("Assess identity risks")}"`);
@@ -108,9 +110,8 @@ describe("Perception scenarios page", () => {
 
   it("shows Juice Shop behind WAF with the policy the agent changes and Reset WAF", () => {
     const lab = { labId: "abc123", tenantId: "t-1", tenant: "contoso.onmicrosoft.com", subscriptionId: "sub-1" } as LabProfile;
-    const html = renderToStaticMarkup(<WafPanel lab={lab} waf={{ host: "juice-waf.contoso.com", policy: "e7labjuicewaf", resourceGroup: "rg-e7lab-juice-waf", tier: "Standard" }} locked={false} runOperation={async () => ({ ok: true, value: null })} onDone={() => {}} onError={() => {}} />);
+    const html = renderToStaticMarkup(<Results lab={lab} exposure={null} waf={{ host: "juice-waf.contoso.com", policy: "e7labjuicewaf", resourceGroup: "rg-e7lab-juice-waf", tier: "Standard" }} locked={false} runOperation={async () => ({ ok: true, value: null })} onDone={() => {}} onError={() => {}} />);
     expect(html).toContain("https://juice-waf.contoso.com reaches the second Juice Shop through Azure Front Door Standard and its WAF policy e7labjuicewaf");
-    expect(html).toContain("Approved targets");
     expect(html).toContain("Reset WAF");
     expect(html).toContain("Open Front Door and the WAF policy");
   });
@@ -190,7 +191,7 @@ describe("Perception scenario tree", () => {
   });
 });
 
-describe("Active Directory and Defender for Identity panel", () => {
+describe("Active Directory page", () => {
   const lab = { labId: "abc123", tenantId: "t-1", tenant: "contoso.onmicrosoft.com", subscriptionId: "sub-1" } as LabProfile;
   const identity: IdentityView = {
     domain: "e7lab-abc123.internal", netbios: "E7LABABC123", resourceGroup: "rg-e7lab-abc123-identity",
@@ -202,7 +203,7 @@ describe("Active Directory and Defender for Identity panel", () => {
     tagsUrl: "https://security.microsoft.com/settings/identities?tabid=entityTags",
     honeytoken: "e7lab-honeytoken", queries: [],
   };
-  const panel = (view: IdentityView) => renderToStaticMarkup(<IdentityPanel lab={lab} identity={view} locked={false} groupUrl={group => groupUrl(lab, group)} runOperation={async () => ({ ok: true, value: null })} onDone={() => {}} onError={() => {}} />);
+  const panel = (view: IdentityView) => renderToStaticMarkup(<IdentityPractice lab={lab} view={{ identity: view } as ScenarioView} identity={view} locked={false} runOperation={async () => ({ ok: true, value: null })} onDone={() => {}} onError={() => {}} />);
 
   it("says what it waits for and keeps the signals for once the sensor runs", () => {
     const html = panel(identity);

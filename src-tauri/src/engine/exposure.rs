@@ -1,4 +1,4 @@
-//! The Perception scenarios page's External attack surface panel (1.0.50):
+//! The Web app attack and defense page (1.0.50):
 //! what Defender EASM found of the lab, whether Perception may test each
 //! host, its last Perception run, and the WAF in front of it. From there the
 //! person starts Perception's Run web pen test or Protect web app on a host.

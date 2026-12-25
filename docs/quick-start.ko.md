@@ -44,11 +44,11 @@
    curl -fsSL https://raw.githubusercontent.com/patrick-shim/ME7-LAB-HYDRATOR/main/scripts/install-mac.sh | bash
    ```
 
-3. 앱 창은 Mac의 언어를 따릅니다. 언어를 바꾸려면 사이드바 아래쪽의 언어 목록을 사용하세요.
+3. 앱 창은 Mac의 언어를 따릅니다. 언어를 바꾸려면 왼쪽 메뉴의 **앱 설정**(App settings)에서 **언어**(Language)를 고르세요.
 
 ## 첫 랩 구축
 
-1. **랩**(Labs): 랩 테넌트의 도메인(예: `contoso-lab.onmicrosoft.com`)을 입력하고 **랩 추가**(Add lab)를 선택합니다. 회사 테넌트가 아니라 랩 테넌트를 사용하세요.
+1. **랩**(Labs, 왼쪽 메뉴 맨 위의 랩 목록에서 **랩 추가…**(Add your lab…)): 랩 테넌트의 도메인(예: `contoso-lab.onmicrosoft.com`)을 입력하고 **랩 추가**(Add lab)를 선택합니다. 회사 테넌트가 아니라 랩 테넌트를 사용하세요.
 2. **연결**(Connect):
    1. 공용 컴퓨터나 업무용 컴퓨터에서는 먼저 **로그인 및 포털을 열 위치**(Open sign-ins and portals in)를 **Edge InPrivate 창**(Edge InPrivate window)으로 설정하세요. 그러면 매번 랩 계정으로 깨끗하게 로그인할 수 있습니다.
    2. **테넌트 설정**(Set up tenant)을 선택하고(테넌트마다 한 번) 랩 테넌트의 전역 관리자로 로그인합니다.
@@ -58,7 +58,13 @@
    - **본인 차례**(Your turn)가 표시되면 해당 단계를 엽니다. 열어야 할 포털 페이지와 클릭할 곳이 하나씩 나와 있습니다. 변경을 마친 다음 **지금 점검**(Check now)을 선택하세요. Microsoft가 앱에서 확인할 방법을 제공하지 않는 단계에서는 **완료했습니다**(I've done it)를 선택합니다. Defender 포털 단계에서는 **대신 해 주세요**(Do it for me)를 선택하면 앱의 자체 창에서 변경을 수행합니다.
    - 단계가 실패하면 그 이유가 표시됩니다. 원인을 해결한 다음 **구축 계속**(Continue hydrating)을 선택하세요.
    - VM 구축이 가장 오래 걸리며, 자동으로 진행되는 구축 시간은 모두 합쳐 약 35분입니다. 모든 랩 옵션을 켜면 2시간 정도 여유를 두세요.
-5. **랩 개요**(Lab overview): VM을 시작하거나 중지하고(중지된 VM에는 컴퓨팅 비용이 들지 않습니다), 임시 액세스 패스를 받아 랩 페르소나로 로그인하고, **샘플 에이전트 사용해 보기**(Try the sample agent)에서 샘플 에이전트와 대화할 수 있습니다.
+5. **개요**(Overview): 랩의 현재 상태와 바로 해 볼 수 있는 항목을 보여 줍니다. 카드를 선택하면 **랩 실습**(Try the lab)의 해당 페이지가 열립니다. 페이지마다 **1. 준비 상태**, **2. 해 보기**, **3. 결과 보기와 되돌리기**의 같은 순서로 되어 있습니다.
+   - **VM과 사용자**(VM and users): VM을 시작하거나 중지하고(중지된 VM에는 컴퓨팅 비용이 들지 않습니다), 임시 액세스 패스를 받아 랩 페르소나로 로그인합니다.
+   - **에이전트 대화**(Agent chat): 랩의 샘플 에이전트와 대화합니다.
+   - **위협 신호**(Threat signals): 테스트 경고를 보내고 Defender에서 확인합니다.
+   - **웹 앱 공격과 방어**(Web app attack and defense): Juice Shop을 WAF가 있을 때와 없을 때 테스트해 비교합니다.
+   - **Active Directory**: 도메인의 약점과 ID 공격을 조사합니다.
+   - **Perception 플레이북**(Perception playbooks): 실행할 플레이북과 플레이북마다 입력할 값을 보여 줍니다.
 6. 랩 사용을 마쳤다면:
    - **비용 절약**(Save cost)은 요금이 발생하는 Azure 리소스만 삭제합니다. 다음에 구축하면 다시 만들어집니다.
    - **정리**(Dehydrate)는 앱이 기록한 모든 변경을 되돌리고, 테넌트 전체에 적용된 변경은 항목마다 어떻게 할지 묻고, 랩이 만든 것 중 비용이 발생하는 항목이 남아 있지 않은지 확인합니다.
@@ -67,11 +73,11 @@
 
 Perception 데모나 학습에 쓸 신호와 대상을 앱이 준비해 줍니다.
 
-1. 새 랩에는 **랩 옵션**(Lab options)의 **Perception 시나리오**(Perception scenarios)가 켜져 있어 구축할 때 함께 만들어집니다. 꺼 두었다면 켜고 저장한 다음 **구축**(Hydrate)에서 **구축 계속**(Continue hydrating)을 선택합니다. 앱은 일부러 잘못 구성한 작은 Azure 리소스(인터넷에 열린 SSH, 서버에 둔 취약한 라이브러리(파일만), 권한이 과한 관리 ID, 가짜 고객 데이터가 든 스토리지 계정과 키 자격 증명 모음)를 별도 리소스 그룹에 만들고, Defender CSPM과 Defender for Key Vault를 켠 다음 테스트 경고를 보냅니다. 구독의 Azure Policy가 허용하지 않는 설정은 만들지 않고 [Perception 시나리오] 페이지에 [여기서는 구성 안 됨]과 이유로 표시합니다. 비용은 시나리오 리소스에 월 약 US$39이고(구독에 작은 서버 크기가 열려 있지 않으면 다음으로 배포되는 크기를 써서 최대 월 약 US$129), 여기에 구독 전체의 Defender CSPM(서버, 스토리지 계정, 데이터베이스마다 월 약 US$5.11)과 Defender for Key Vault(키 자격 증명 모음마다 월 약 US$0.25)가 더해집니다. 앱은 만들기 전에 구독 기준 합계를 보여 줍니다.
-2. 시나리오가 만들어지면 **구축**(Hydrate)의 해당 단계와 사이드바의 **Perception 시나리오**(Perception scenarios) 페이지에 **이 랩이 Perception에 주는 것** 트리가 나옵니다. 시나리오가 만든 리소스마다 일부러 잘못 구성한 항목(발견 가능, 수정됨, 여기서는 구성 안 됨)과 그 항목을 다루는 플레이북이 함께 보이고, **플레이북별**을 고르면 플레이북마다 실행하는 Perception 에이전트와 이 랩에서 다루는 대상이 보입니다. 에이전트는 Defender 포털처럼 팀 색(레드, 블루, 그린) 타일에 에이전트마다 다른 아이콘으로 표시됩니다. 아래에는 Perception 플레이북 13개가 준비된 것부터 나옵니다. 플레이북마다 입력할 값이 있으면 **복사**(Copy)로 복사하세요.
+1. 새 랩에는 **랩 옵션**(Lab options)의 **Perception 시나리오**(Perception scenarios)가 켜져 있어 구축할 때 함께 만들어집니다. 꺼 두었다면 켜고 저장한 다음 **구축**(Hydrate)에서 **구축 계속**(Continue hydrating)을 선택합니다. 앱은 일부러 잘못 구성한 작은 Azure 리소스(인터넷에 열린 SSH, 서버에 둔 취약한 라이브러리(파일만), 권한이 과한 관리 ID, 가짜 고객 데이터가 든 스토리지 계정과 키 자격 증명 모음)를 별도 리소스 그룹에 만들고, Defender CSPM과 Defender for Key Vault를 켠 다음 테스트 경고를 보냅니다. 구독의 Azure Policy가 허용하지 않는 설정은 만들지 않고 [Perception 플레이북] 페이지에 [여기서는 구성 안 됨]과 이유로 표시합니다. 비용은 시나리오 리소스에 월 약 US$39이고(구독에 작은 서버 크기가 열려 있지 않으면 다음으로 배포되는 크기를 써서 최대 월 약 US$129), 여기에 구독 전체의 Defender CSPM(서버, 스토리지 계정, 데이터베이스마다 월 약 US$5.11)과 Defender for Key Vault(키 자격 증명 모음마다 월 약 US$0.25)가 더해집니다. 앱은 만들기 전에 구독 기준 합계를 보여 줍니다.
+2. 시나리오가 만들어지면 **구축**(Hydrate)의 해당 단계와 **Perception 플레이북**(Perception playbooks) 페이지에 **이 랩이 Perception에 주는 것** 트리가 나옵니다. 시나리오가 만든 리소스마다 일부러 잘못 구성한 항목(발견 가능, 수정됨, 여기서는 구성 안 됨)과 그 항목을 다루는 플레이북이 함께 보이고, **플레이북별**을 고르면 플레이북마다 실행하는 Perception 에이전트와 이 랩에서 다루는 대상이 보입니다. 에이전트는 Defender 포털처럼 팀 색(레드, 블루, 그린) 타일에 에이전트마다 다른 아이콘으로 표시됩니다. 아래에는 Perception 플레이북 13개가 준비된 것부터 나옵니다. 플레이북마다 입력할 값이 있으면 **복사**(Copy)로 복사하세요.
 3. Defender 포털에서 **Perception > Playbooks**, 플레이북, **New session**을 차례로 선택하고 값을 넣은 다음 **Start session**을 선택합니다.
-4. 앱은 신호를 보낼 때마다 본인 사서함으로 무해한 테스트 피싱 메일("Action needed: confirm your payroll details before Friday")도 보냅니다. Outlook에서 이 메일을 열고 **보고 > 피싱 보고**(Report > Report phishing)를 선택하면 10~30분 안에 Defender가 "Email reported by user as malware or phish" 경고를 만들고, **Triage alert** 플레이북에 이 경고를 쓸 수 있습니다. Defender의 기본 제공 경고 튜닝이 이 경고를 바로 닫을 수 있습니다(**Resolved**, 담당 **Suppression rule**). 그럴 때는 경고를 열고 **Manage alert**에서 상태를 **New**로 바꾼 뒤 플레이북을 실행하세요. 판정은 **False Positive**로 나오는 것이 정상입니다. 메일에 랩 메일이라고 적혀 있고 링크도 무해하기 때문이며, 에이전트의 근거에서 무엇을 확인했는지 볼 수 있습니다. [Perception 시나리오] 페이지의 **경고 확인**(Check the alerts)을 선택하면 마지막 신호 세트로 생긴 경고(엔드포인트 테스트, 샘플 경고, 신고한 피싱)를 포털에 가지 않고 확인할 수 있습니다. [Perception 시나리오] 페이지에 메일 보내기 권한이 없다는 안내가 보이면, 안내대로 **연결**(Connect)에서 **이 테넌트 다시 설정**(Set up this tenant again)을 전역 관리자로 한 번 실행하세요(메일 보내기 권한 `Mail.Send`).
-5. 데모 전에는 **신호 다시 보내기**(Send the signals again)로 새 경고를 보내고, 누군가 리소스를 고쳤다면 **시나리오 초기화**(Reset the scenario)로 다시 잘못된 상태로 되돌리세요. **비용 절약**(Save cost)과 **정리**(Dehydrate)는 시나리오 리소스를 지우고 두 플랜을 원래대로 돌려놓습니다.
+4. 앱은 신호를 보낼 때마다 본인 사서함으로 무해한 테스트 피싱 메일("Action needed: confirm your payroll details before Friday")도 보냅니다. Outlook에서 이 메일을 열고 **보고 > 피싱 보고**(Report > Report phishing)를 선택하면 10~30분 안에 Defender가 "Email reported by user as malware or phish" 경고를 만들고, **Triage alert** 플레이북에 이 경고를 쓸 수 있습니다. Defender의 기본 제공 경고 튜닝이 이 경고를 바로 닫을 수 있습니다(**Resolved**, 담당 **Suppression rule**). 그럴 때는 경고를 열고 **Manage alert**에서 상태를 **New**로 바꾼 뒤 플레이북을 실행하세요. 판정은 **False Positive**로 나오는 것이 정상입니다. 메일에 랩 메일이라고 적혀 있고 링크도 무해하기 때문이며, 에이전트의 근거에서 무엇을 확인했는지 볼 수 있습니다. **위협 신호**(Threat signals) 페이지의 **경고 확인**(Check the alerts)을 선택하면 마지막 신호 세트로 생긴 경고(엔드포인트 테스트, 샘플 경고, 신고한 피싱)를 포털에 가지 않고 확인할 수 있습니다. [위협 신호] 페이지에 메일 보내기 권한이 없다는 안내가 보이면, 안내대로 **연결**(Connect)에서 **이 테넌트 다시 설정**(Set up this tenant again)을 전역 관리자로 한 번 실행하세요(메일 보내기 권한 `Mail.Send`).
+5. 데모 전에는 [위협 신호] 페이지의 **신호 다시 보내기**(Send the signals again)로 새 경고를 보내고, 누군가 리소스를 고쳤다면 **시나리오 초기화**(Reset the scenario)로 다시 잘못된 상태로 되돌리세요. **비용 절약**(Save cost)과 **정리**(Dehydrate)는 시나리오 리소스를 지우고 두 플랜을 원래대로 돌려놓습니다.
 
 ## Active Directory 및 Defender for Identity(선택)
 
@@ -79,17 +85,17 @@ Perception 데모나 학습에 쓸 신호와 대상을 앱이 준비해 줍니�
 
 1. 새 랩에는 **랩 옵션**(Lab options)의 **Active Directory 및 Defender for Identity**가 켜져 있어 구축할 때 함께 만들어집니다. 꺼 두었다면 켜고 저장한 다음 **구축**(Hydrate)에서 **구축 계속**(Continue hydrating)을 선택합니다. 앱은 공용 주소가 없는 Windows Server 2025 서버 두 대(도메인 컨트롤러 `e7dc-<월일-시각>`, 멤버 서버 `e7ws-<월일-시각>`. 예: 랩 `20261221-1930`이면 `e7dc-1221-1930`)를 별도 리소스 그룹 `rg-e7lab-<id>-identity`에 만들고, 도메인 `e7lab-<id>.internal`을 구성하고, 일부러 약점 4개(암호가 만료되지 않는 관리자, 아무도 쓰지 않는 관리자, 서비스 주체 이름이 있는 관리자 서비스 계정, 제약 없는 위임이 설정된 멤버 서버)를 만듭니다. 비용은 월 약 US$288이며, 구독에 작은 크기가 열려 있지 않거나 구독에 Defender for Servers Plan 2가 켜져 있으면 최대 월 약 US$337입니다. 앱은 만들기 전에 비용을 먼저 보여 줍니다.
 2. Defender for Identity 센서는 도메인 컨트롤러의 Defender for Endpoint 안에서 실행됩니다. 앱이 센서를 활성화하고 실행될 때까지 기다리며, 테넌트에서 처음 활성화할 때는 최대 1시간이 걸릴 수 있습니다. 센서 권한이 없다는 안내가 보이면 **연결**(Connect)에서 **이 테넌트 다시 설정**(Set up this tenant again)을 전역 관리자로 한 번 실행하세요. Microsoft가 앱의 센서 활성화를 받아 주지 않는 테넌트에서는 단계가 Defender 포털 **Settings > Identities > Sensors**에서 이 랩의 도메인 컨트롤러에 **Activate**를 선택하라고 안내하고, 그 뒤 센서의 활동으로 실행을 확인합니다. 이전 랩의 도메인 컨트롤러가 목록에 남아 있을 수 있으니 이 랩의 것만 활성화하세요.
-3. 센서가 실행되면 앱이 멤버 서버에서 랩 직원 계정으로 ID 신호(계정 열거, SAMR, LDAP 조회, 암호 스프레이, 미끼 계정 로그인 시도 등)를 보냅니다. Defender for Identity는 대부분의 경고를 도메인을 1~4주 학습한 뒤에 만듭니다. 바로 보려면 Defender 포털 **Settings > Identities > Adjust alert thresholds**에서 **Recommended test mode**를 켜고, 미끼 계정 `e7lab-honeytoken`을 **Entity tags**에서 honeytoken으로 지정하세요. [Perception 시나리오] 페이지에 두 설정으로 가는 버튼이 있습니다.
-4. 데모 전에는 [Perception 시나리오] 페이지의 **신호 다시 보내기**(Send the signals again)로 새 신호를 보내고, 누군가 약점을 고쳤다면 **약점 다시 설정**(Set up the weak spots again)을 선택하세요. **비용 절약**(Save cost)과 **정리**(Dehydrate)는 두 서버가 든 리소스 그룹을 지웁니다. 도메인만 지우고 랩의 나머지는 그대로 두려면 **정리**(Dehydrate) 페이지의 **Active Directory 제거**(Remove Active Directory)를 선택하세요.
+3. 센서가 실행되면 앱이 멤버 서버에서 랩 직원 계정으로 ID 신호(계정 열거, SAMR, LDAP 조회, 암호 스프레이, 미끼 계정 로그인 시도 등)를 보냅니다. Defender for Identity는 대부분의 경고를 도메인을 1~4주 학습한 뒤에 만듭니다. 바로 보려면 Defender 포털 **Settings > Identities > Adjust alert thresholds**에서 **Recommended test mode**를 켜고, 미끼 계정 `e7lab-honeytoken`을 **Entity tags**에서 honeytoken으로 지정하세요. [Active Directory] 페이지에 두 설정으로 가는 버튼이 있습니다.
+4. 데모 전에는 [Active Directory] 페이지의 **신호 다시 보내기**(Send the signals again)로 새 신호를 보내고, 누군가 약점을 고쳤다면 **약점 다시 설정**(Set up the weak spots again)을 선택하세요. **비용 절약**(Save cost)과 **정리**(Dehydrate)는 두 서버가 든 리소스 그룹을 지웁니다. 도메인만 지우고 랩의 나머지는 그대로 두려면 **정리**(Dehydrate) 페이지의 **Active Directory 제거**(Remove Active Directory)를 선택하세요.
 
 ## 언어
 
-- 앱 창은 영어, 한국어, 일본어로 표시됩니다. 사이드바 아래쪽의 테마 전환 옆에 있는 언어 목록에서 바꿀 수 있습니다.
+- 앱 창은 영어, 한국어, 일본어로 표시됩니다. **앱 설정**(App settings)의 **언어와 테마**(Language and theme)에서 바꿀 수 있습니다.
 - 명령줄, 로그, Microsoft의 오류 메시지는 영어로 유지됩니다. 페르소나 이름과 역할 이름도 영어로 표시됩니다.
 - Microsoft 포털의 메뉴 이름은 본인의 언어로 표시될 수도 있고 영어로 표시될 수도 있습니다. 단계 안내에는 두 가지가 모두 나와 있습니다.
 
 ## 도움말
 
-- 사이드바 아래쪽의 **이 컴퓨터**(This computer)는 이 컴퓨터가 Microsoft에 연결할 수 있는지, 앱에 필요한 것이 갖춰져 있는지 점검합니다. 누락된 것은 **모두 해결**(Fix everything)을 선택하면 추가됩니다. Windows에서 PowerShell 7(선택 사항)은 해당 행의 **설치**(Install) 버튼으로 따로 추가합니다.
-- **진단 정보 저장**(Save diagnostics)을 선택하면 암호와 토큰을 제외한 zip 파일 하나가 저장됩니다. Windows에서는 바탕 화면에, Mac에서는 앱의 데이터 폴더 안 diagnostics 폴더(`~/Library/Application Support/E7LabHydrator/diagnostics`)에 저장되며, 저장이 끝나면 창에 저장 위치가 표시됩니다. 질문할 때 이 파일을 함께 보내세요.
+- **사전 점검**(Readiness) 페이지의 **이 컴퓨터 점검**(Check this computer)은 이 컴퓨터가 Microsoft에 연결할 수 있는지, 앱에 필요한 것이 갖춰져 있는지 점검합니다. 누락된 것은 **모두 해결**(Fix everything)을 선택하면 추가됩니다. Windows에서 PowerShell 7(선택 사항)은 해당 행의 **설치**(Install) 버튼으로 따로 추가합니다.
+- **구축**(Hydrate) 페이지 아래쪽의 **진단 정보 저장**(Save diagnostics)을 선택하면 암호와 토큰을 제외한 zip 파일 하나가 저장됩니다. Windows에서는 바탕 화면에, Mac에서는 앱의 데이터 폴더 안 diagnostics 폴더(`~/Library/Application Support/E7LabHydrator/diagnostics`)에 저장되며, 저장이 끝나면 창에 저장 위치가 표시됩니다. 질문할 때 이 파일을 함께 보내세요.
 - 문제와 해결 방법: [support.md](support.md)(영어)

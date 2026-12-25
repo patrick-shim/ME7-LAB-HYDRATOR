@@ -76,7 +76,7 @@ pub fn since_utc(signals_at: &str) -> Option<String> {
 /// lab app may not run hunting queries.
 pub async fn read(api: &dyn Api, journal: &Journal, lab_id: &str) -> Result<SignalAlerts, String> {
     let Some(signals_at) = journal.output(lab_id, SIGNALS_AT)? else {
-        return Err("No signals were sent yet: choose Send the signals again on Perception scenarios first.".into());
+        return Err("No signals were sent yet: choose Send the signals again on Threat signals first.".into());
     };
     let since = since_utc(&signals_at).ok_or_else(|| format!("The time of the last set ({signals_at}) could not be read: choose Send the signals again."))?;
     // As the scenarios page reads it: a set sent before 1.0.29 named no kinds.

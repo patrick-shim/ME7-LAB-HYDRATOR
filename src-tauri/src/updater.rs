@@ -728,7 +728,7 @@ pub async fn install_headless(client: &reqwest::Client, latest: &Latest) -> Resu
         return Err(format!("Update {} refused: its download is not this repository's release for that version.", latest.version));
     }
     if !cfg!(windows) {
-        return Err("On a Mac, updates install from the app window: open the app (it installs them when it starts), or choose Check for updates in its sidebar.".into());
+        return Err("On a Mac, updates install from the app window: open the app (it installs them when it starts), or choose Check for updates in its App settings.".into());
     }
     let (_, pubkey) = config();
     log("install", &format!("Command line: downloading {}", platform.url));

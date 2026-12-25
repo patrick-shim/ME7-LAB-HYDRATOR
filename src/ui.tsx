@@ -7,7 +7,7 @@ import {
   Desktop20Regular, DismissCircle20Regular, DocumentLock20Regular, FolderZip20Regular, Globe20Regular, Grid20Regular, HandRight20Regular,
   History20Regular, Hourglass20Regular, Info20Regular, Key20Regular, Layer20Regular, LockClosed20Regular, Money20Regular, Open20Regular,
   People20Regular, PlugConnected20Regular, Play20Regular, Power20Regular, Pulse20Regular, QuestionCircle20Regular, Rocket20Regular,
-  Search20Regular, ShieldCheckmark20Regular, ShieldTask20Regular, SignOut20Regular, Sparkle20Regular, Warning20Regular,
+  Search20Regular, Settings20Regular, ShieldCheckmark20Regular, ShieldTask20Regular, SignOut20Regular, Sparkle20Regular, Warning20Regular,
   WeatherMoon20Regular, WeatherSunny20Regular, WindowConsole20Regular, Person20Regular,
 } from "@fluentui/react-icons";
 
@@ -22,6 +22,7 @@ const GLYPHS = {
   pulse: Pulse20Regular, data: DocumentLock20Regular, defender: ShieldTask20Regular, people: People20Regular, broom: Broom20Regular,
   history: History20Regular, copy: Copy20Regular, moon: WeatherMoon20Regular, sun: WeatherSunny20Regular, warning: Warning20Regular,
   hourglass: Hourglass20Regular, terminal: WindowConsole20Regular, rocket: Rocket20Regular, undo: ArrowUndo20Regular, zip: FolderZip20Regular,
+  settings: Settings20Regular,
 } satisfies Record<string, ComponentType<{ className?: string; style?: CSSProperties }>>;
 
 export type IconName = keyof typeof GLYPHS;

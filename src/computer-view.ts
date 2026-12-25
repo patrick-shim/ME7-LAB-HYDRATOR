@@ -69,8 +69,13 @@ export function headline(items: ComputerItem[], running: "check" | "repair" | nu
   return needs.length === 1 ? t("One thing to add: {item}.", { item: tx(needs[0].label) }) : t("{count} things to add. Fix everything adds them.", { count: needs.length });
 }
 
-/** The sidebar's one-word status. */
-export function sidebarStatus(items: ComputerItem[], running: boolean): { tone: "ok" | "work" | "turn" | "bad" | "idle"; text: string } {
+/** Whether something this computer needs is missing or failed: the menu marks Readiness. */
+export function computerNeedsYou(items: ComputerItem[], running: boolean): boolean {
+  return !running && blockers(items).length > 0;
+}
+
+/** The check in a word or two, for Readiness. */
+export function computerStatus(items: ComputerItem[], running: boolean): { tone: "ok" | "work" | "turn" | "bad" | "idle"; text: string } {
   if (running) return { tone: "work", text: t("Checking…") };
   if (!items.length) return { tone: "idle", text: t("Not checked") };
   const needs = blockers(items);

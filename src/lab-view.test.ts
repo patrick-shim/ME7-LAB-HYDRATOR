@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { checkNote, followSavedOptions, groupByStage, optionProblems, optionsForm, reachablePages, summarizePlan, fillGuide, runLooksBack, runStatus, minutesText, remainingCost, runHeadline, settleInterrupted, operationOutcome, notificationTitle, monthlyUsdText, keepNewer, blockedReason, shownMessage, isLeftBehind, leftBehind, operationTarget, keepUnchanged, gapsUnread, stepsUnderWay, withDefaultOptions, withRecommendedLicense, withSavedOptions, INTERRUPTED_MESSAGE, type OptionsForm, type RunningStep, monthlyEstimate, needsDomain, optionProblems as allProblems, withoutDomainOptions } from "./lab-view";
+import { checkNote, followSavedOptions, groupByStage, optionProblems, optionsForm, landingPage, reachablePages, summarizePlan, fillGuide, runLooksBack, runStatus, minutesText, remainingCost, runHeadline, settleInterrupted, operationOutcome, notificationTitle, monthlyUsdText, keepNewer, blockedReason, shownMessage, isLeftBehind, leftBehind, operationTarget, keepUnchanged, gapsUnread, stepsUnderWay, withDefaultOptions, withRecommendedLicense, withSavedOptions, INTERRUPTED_MESSAGE, type OptionsForm, type RunningStep, monthlyEstimate, needsDomain, optionProblems as allProblems, withoutDomainOptions } from "./lab-view";
 import type { Inspection, LabOptions, LabProfile, Operation, PlannedStep, StepState } from "./types";
 import { setLang, t, tx } from "./i18n";
+import { MENU } from "./menu";
 import { engineError, errorText } from "./ui";
 
 function step(id: string, stage: string, status: "done" | "needed" | "blocked", cost = 0): PlannedStep {
@@ -24,11 +25,23 @@ describe("lab view", () => {
   });
 
   it("unlocks pages as the lab progresses", () => {
-    expect([...reachablePages(null, false)]).toEqual(["labs"]);
-    expect(reachablePages(lab, false).has("readiness")).toBe(false);
+    // This computer's check and the app's own settings need no lab.
+    expect([...reachablePages(null, false)]).toEqual(["labs", "readiness", "settings"]);
+    expect(reachablePages(lab, false).has("connect")).toBe(true);
+    expect(reachablePages(lab, true).has("options")).toBe(false);
     expect(reachablePages({ ...lab, subscriptionId: "s" }, true).has("options")).toBe(true);
     expect(reachablePages({ ...lab, subscriptionId: "s" }, true).has("hydrate")).toBe(false);
-    expect(reachablePages({ ...lab, subscriptionId: "s", options }, true).has("dehydrate")).toBe(true);
+    const built = reachablePages({ ...lab, subscriptionId: "s", options }, true);
+    expect(built.has("dehydrate")).toBe(true);
+    // Every item of the menu can be reached once the options are saved.
+    expect(MENU.flatMap(group => group.items).filter(item => !built.has(item.id))).toEqual([]);
+  });
+
+  it("opens a lab on what is still to set up, else on its overview", () => {
+    expect(landingPage(undefined, true)).toBe("connect");
+    expect(landingPage({ ...lab, subscriptionId: "s", options }, false)).toBe("connect");
+    expect(landingPage({ ...lab, subscriptionId: "s" }, true)).toBe("options");
+    expect(landingPage({ ...lab, subscriptionId: "s", options }, true)).toBe("overview");
   });
 
   it("finds steps an option left in the lab when it was turned off", () => {

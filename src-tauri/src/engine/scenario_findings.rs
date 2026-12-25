@@ -415,7 +415,7 @@ PY
 pub fn server_script(storage: &str, vault: &str, client_id: &str) -> Result<String, String> {
     let plain = |v: &str| !v.is_empty() && v.len() <= 64 && v.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
     if !(plain(storage) && plain(vault) && plain(client_id)) {
-        return Err("The scenario's resource names are not plain Azure names, so the web server was not set up. Choose Reset the scenario on Perception scenarios.".into());
+        return Err("The scenario's resource names are not plain Azure names, so the web server was not set up. Choose Reset the scenario on Threat signals.".into());
     }
     Ok(SERVER_SCRIPT.replace("@STORAGE@", storage).replace("@VAULT@", vault).replace("@CLIENT@", client_id))
 }
@@ -622,7 +622,7 @@ pub fn evidence(findings: &[FindingView]) -> Vec<String> {
     if !fixed.is_empty() {
         lines.push(format!("Fixed since it was built ({}):", fixed.len()));
         lines.extend(fixed);
-        lines.push("To show them again from the start, choose Reset the scenario on Perception scenarios.".into());
+        lines.push("To show them again from the start, choose Reset the scenario on Threat signals.".into());
     }
     lines
 }

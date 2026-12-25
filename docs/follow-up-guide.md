@@ -115,7 +115,7 @@ In the app: the step **Watch the domain with Defender for Identity**, only with 
 2. Select the lab's domain controller, `e7dc-MMDD-HHMM` (such as `e7dc-1221-2100`; the step names it), and choose **Activate**.
 3. Activate only that one. A domain controller of an earlier lab can still be listed there after its Dehydrate, because Defender keeps a removed server's record until it is inactive after 7 days. That server is gone: leave it.
 
-**Done when:** after **Check now** or **Continue hydrating**, the step sees the sensor run from the activity Defender for Identity records on the domain controller, read through advanced hunting (in the tenant the app was tested in, about 30 to 40 minutes after **Activate**). The next step then sends the identity signals by itself. For alerts soon after, turn on **Settings** > **Identities** > **Adjust alert thresholds** > **Recommended test mode**, and tag `e7lab-honeytoken` as a honeytoken under **Settings** > **Identities** > **Entity tags**; the **Perception scenarios** page has a button for each.
+**Done when:** after **Check now** or **Continue hydrating**, the step sees the sensor run from the activity Defender for Identity records on the domain controller, read through advanced hunting (in the tenant the app was tested in, about 30 to 40 minutes after **Activate**). The next step then sends the identity signals by itself. For alerts soon after, turn on **Settings** > **Identities** > **Adjust alert thresholds** > **Recommended test mode**, and tag `e7lab-honeytoken` as a honeytoken under **Settings** > **Identities** > **Entity tags**; the **Active Directory** page has a button for each.
 
 ## Global Secure Access
 
@@ -161,9 +161,9 @@ In the app: the **Let Agent 365 discover the gateway's MCP servers** step, only 
 
 ## The sample agent: where to chat with it
 
-Hydrate builds the Foundry agent `e7lab-<id>-helpdesk`. With the MCP server option on, it also gives the agent the weather tool and asks it about the weather once. Then the app publishes the agent to Teams and Microsoft 365 Copilot as **E7 Lab helpdesk \<id\>**. Every place below uses the same agent, model and tools. If Foundry kept an agent of the usual name that it cannot delete, the lab's agent is `e7lab-<id>-helpdesk-<yymmddHHMM>` instead: **Lab overview** > **Try the sample agent** names the one in use.
+Hydrate builds the Foundry agent `e7lab-<id>-helpdesk`. With the MCP server option on, it also gives the agent the weather tool and asks it about the weather once. Then the app publishes the agent to Teams and Microsoft 365 Copilot as **E7 Lab helpdesk \<id\>**. Every place below uses the same agent, model and tools. If Foundry kept an agent of the usual name that it cannot delete, the lab's agent is `e7lab-<id>-helpdesk-<yymmddHHMM>` instead: **Agent chat** names the one in use.
 
-- **In the app:** **Lab overview** > **Try the sample agent**. Type a question, or pick a suggestion. Each answer shows the tools the agent called through the gateway, with what each sent and got back. **New conversation** starts again. On the command line: `cli agent-chat --lab <lab> --message "What is the weather in Seattle?"`; pass the `CONVERSATION` line it prints as `--conversation <id>` to go on in the same conversation.
+- **In the app:** **Agent chat**. Type a question, or pick a suggestion. Each answer shows the tools the agent called through the gateway, with what each sent and got back. **New conversation** starts again. On the command line: `cli agent-chat --lab <lab> --message "What is the weather in Seattle?"`; pass the `CONVERSATION` line it prints as `--conversation <id>` to go on in the same conversation.
 - **In Foundry:** https://ai.azure.com > project `lab-<id>` > **Agents** > `e7lab-<id>-helpdesk` > **Playground**.
 - **In Microsoft 365 Copilot:** https://m365.cloud.microsoft/chat > **Agents** > **Your agents** (or **Built by your org** once an organization-wide agent is approved) > **E7 Lab helpdesk \<id\>**.
 - **In Teams:** **Apps** > search for **E7 Lab helpdesk \<id\>**.
@@ -223,7 +223,7 @@ DSPM's **AI observability** page lists the Agent 365 agents automatically. DSPM 
 
 The app runs this check itself while the step waits (during a run between its steps, so a long step can delay that; every 20 seconds on the Hydrate page after it), and when you choose **Check now**. To watch for it yourself in Defender:
 
-1. Connect to the lab VM (Lab overview > **Open Windows App**) and stay signed in for a few minutes. With the lab option **Install Claude Desktop and OpenClaw on the VM** (on for new labs), both start by themselves when you sign in: Claude Desktop opens its sign-in window, and the OpenClaw gateway runs in the background. Without it, start an AI agent such as OpenClaw yourself and leave it running. Defender lists an agent once it has seen the agent's process running.
+1. Connect to the lab VM (**VM and users** > **Open Windows App (web)**) and stay signed in for a few minutes. With the lab option **Install Claude Desktop and OpenClaw on the VM** (on for new labs), both start by themselves when you sign in: Claude Desktop opens its sign-in window, and the OpenClaw gateway runs in the background. Without it, start an AI agent such as OpenClaw yourself and leave it running. Defender lists an agent once it has seen the agent's process running.
 2. Open advanced hunting: https://security.microsoft.com/v2/advanced-hunting (Defender > **Investigation & response** > **Hunting** > **Advanced hunting**).
 3. Paste one of the queries below into the query editor and choose **Run query**.
 

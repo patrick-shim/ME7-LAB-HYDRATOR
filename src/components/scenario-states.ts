@@ -2,7 +2,7 @@ import { mark } from "../i18n";
 import type { IconName } from "../ui";
 import type { Playbook, ScenarioFinding, SignalAlerts } from "../types";
 
-/** What the Perception scenarios page and Hydrate's scenario tree share. */
+/** What the Perception playbooks page and Hydrate's scenario tree share. */
 
 /** The playbook states, in English: translated with t() where they are shown. */
 export const STATES: Record<Playbook["state"], { label: string; tone: string; icon: IconName }> = {
@@ -33,7 +33,7 @@ export function sortedPlaybooks(list: Playbook[]): Playbook[] {
   return [...list].sort((a, b) => ORDER.indexOf(a.state) - ORDER.indexOf(b.state));
 }
 
-/** A playbook row's element id on the Perception scenarios page. */
+/** A playbook row's element id on the Perception playbooks page. */
 export function playbookId(name: string): string {
   return "playbook-" + name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 }

@@ -284,7 +284,7 @@ impl SessionHost {
         }
         Ok(match Self::power_state(ctx, &vm).await?.as_deref() {
             Some("deallocated" | "deallocating" | "stopped" | "stopping") => Built::Ready(format!(
-                "{vm} is built and switched off (it switches off every day at {} {}). Start it from Lab overview > Start the VM when you want to use it.",
+                "{vm} is built and switched off (it switches off every day at {} {}). Start it from VM and users > Start the VM when you want to use it.",
                 clock(&ctx.lab.options.shutdown_time),
                 ctx.lab.options.time_zone
             )),
@@ -292,7 +292,7 @@ impl SessionHost {
             // Running and registered, but not "Available" yet: the minutes after a
             // start, an agent update or a pending restart. Built, never deployed again.
             Some(_) if registered.is_some() => Built::Ready(format!(
-                "{vm} is built; Azure Virtual Desktop reports it as {} for now. This clears by itself a few minutes after a start or an update; if it stays, stop and start the VM from Lab overview.",
+                "{vm} is built; Azure Virtual Desktop reports it as {} for now. This clears by itself a few minutes after a start or an update; if it stays, stop and start the VM on VM and users.",
                 registered.unwrap_or_default()
             )),
             _ => Built::No,

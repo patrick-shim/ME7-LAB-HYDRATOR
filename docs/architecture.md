@@ -6,7 +6,7 @@ E7 Lab Hydrator is a desktop app (Tauri v2): a React and TypeScript window over 
 
 | Part | What it does |
 | --- | --- |
-| **Window** (React) | The eight pages, the status bar, the progress bar and the live log, in English, Korean or Japanese ([window design](design.md)) |
+| **Window** (React) | The pages, the status bar, the progress bar and the live log, in English, Korean or Japanese ([window design](design.md)) |
 | **Engine** (Rust) | Runs the steps in dependency order: each one inspects the tenant, applies only what is missing, records it and verifies it ([how each step runs](lab-reference.md#how-each-step-runs)). It polls Microsoft during long waits, retries throttled (429) and busy (409) answers and other transient errors, honouring Retry-After, and allows one operation per lab at a time across windows, computers and the command line |
 | **Journal** (SQLite, on your computer) | Every change the app made and exactly how to undo it. Dehydrate and Save cost work from it, then from the lab's markers in the tenant |
 | **Activity log** | One line per action, wait and Microsoft error, with Microsoft's request ids. Passwords, tokens and cookies are removed before anything is written |

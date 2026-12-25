@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
-import { CostView, TryAgentPanel, TurnView, agentState, suggestions } from "./TryAgent";
+import { CostView } from "../components/PerceptionCost";
+import { AgentPractice, TurnView, agentState, suggestions, type AgentChat } from "./AgentPage";
 import type { LabProfile, PerceptionCost, StepRecord } from "../types";
 
 const lab = (options: Partial<NonNullable<LabProfile["options"]>> = {}): LabProfile => ({
@@ -9,7 +10,9 @@ const lab = (options: Partial<NonNullable<LabProfile["options"]>> = {}): LabProf
 } as LabProfile);
 const step = (stepId: string, state: StepRecord["state"] = "done"): StepRecord => ({ stepId, state, message: "", updatedAt: "" });
 
-describe("Try the sample agent", () => {
+const chat: AgentChat = { turns: [], conversation: null, busy: false, send: async () => {}, restart: () => {} };
+
+describe("Agent chat", () => {
   it("offers the weather question only once the agent has the weather tool", () => {
     expect(suggestions(true)[0]).toContain("weather");
     expect(suggestions(false).join(" ")).not.toContain("weather");
@@ -18,20 +21,26 @@ describe("Try the sample agent", () => {
   });
 
   it("says the agent is not built yet, and where it is published once it is", () => {
-    const before = renderToStaticMarkup(<TryAgentPanel onError={() => {}} lab={lab()} signedIn steps={[]} />);
+    const before = renderToStaticMarkup(<AgentPractice chat={chat} onOptions={() => {}} onError={() => {}} lab={lab()} signedIn steps={[]} />);
     expect(before).toContain("not built yet");
-    const mine = renderToStaticMarkup(<TryAgentPanel onError={() => {}} lab={lab()} signedIn steps={[step("foundry-agent"), step("agent-publish")]} />);
+    const mine = renderToStaticMarkup(<AgentPractice chat={chat} onOptions={() => {}} onError={() => {}} lab={lab()} signedIn steps={[step("foundry-agent"), step("agent-publish")]} />);
     expect(mine).toContain("only for you");
     expect(mine).toContain("E7 Lab helpdesk abc123");
     expect(mine).toContain("Open Microsoft 365 Copilot");
-    const shared = renderToStaticMarkup(<TryAgentPanel onError={() => {}} lab={lab({ agentOrgShare: true })} signedIn steps={[step("foundry-agent"), step("agent-publish")]} />);
+    const shared = renderToStaticMarkup(<AgentPractice chat={chat} onOptions={() => {}} onError={() => {}} lab={lab({ agentOrgShare: true })} signedIn steps={[step("foundry-agent"), step("agent-publish")]} />);
     expect(shared).toContain("Agents &gt; Requests");
   });
 
   it("names the agent the lab uses, also after Hydrate moved it to a new name", () => {
-    expect(renderToStaticMarkup(<TryAgentPanel onError={() => {}} lab={lab()} signedIn steps={[step("foundry-agent")]} />)).toContain("e7lab-abc123-helpdesk");
-    const moved = renderToStaticMarkup(<TryAgentPanel onError={() => {}} lab={lab()} signedIn steps={[step("foundry-agent")]} agent="e7lab-abc123-helpdesk-2612182340" />);
+    expect(renderToStaticMarkup(<AgentPractice chat={chat} onOptions={() => {}} onError={() => {}} lab={lab()} signedIn steps={[step("foundry-agent")]} />)).toContain("e7lab-abc123-helpdesk");
+    const moved = renderToStaticMarkup(<AgentPractice chat={chat} onOptions={() => {}} onError={() => {}} lab={lab()} signedIn steps={[step("foundry-agent")]} agent="e7lab-abc123-helpdesk-2612182340" />);
     expect(moved).toContain("e7lab-abc123-helpdesk-2612182340");
+  });
+
+  it("shows a chat you come back to, also while the agent still thinks", () => {
+    const html = renderToStaticMarkup(<AgentPractice chat={{ ...chat, turns: [{ who: "you", text: "How do I reset my password?" }], busy: true }} onOptions={() => {}} onError={() => {}} lab={lab()} signedIn steps={[step("foundry-agent")]} />);
+    expect(html).toContain("How do I reset my password?");
+    expect(html).toContain("Thinking…");
   });
 
   it("shows the tool the agent called, and a failed call with its reason", () => {

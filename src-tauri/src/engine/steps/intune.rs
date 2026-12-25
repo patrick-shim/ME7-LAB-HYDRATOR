@@ -200,7 +200,7 @@ impl Step for IntuneEnrollment {
                 Self::journal_entra_device(ctx, &object_id).await?;
             }
             if tokio::time::Instant::now() > deadline {
-                return Err(format!("{} has not checked in with Intune after 30 minutes. Connect to it once (Lab overview > Open Windows App), then choose Continue hydrating.", ctx.vm_name()?));
+                return Err(format!("{} has not checked in with Intune after 30 minutes. Connect to it once (VM and users > Open Windows App), then choose Continue hydrating.", ctx.vm_name()?));
             }
             ctx.note(format!("Checked Intune: {} has not checked in yet. Next check in 60 s.", ctx.vm_name()?));
             crate::engine::stop::pause(&ctx.lab.lab_id, Duration::from_secs(60)).await?;

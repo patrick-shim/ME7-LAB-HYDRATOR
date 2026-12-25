@@ -91,7 +91,7 @@ async fn discovery_starts_from_the_hosts_and_sets_aside_the_rest() {
         .expect(Method::Get, "/assets?filter=", 200, json!({ "value": [{ "kind": "domain", "name": "contoso.com" }] }))
         .expect(Method::Post, "/assets?filter=", 200, json!({ "id": "task-1", "state": "pending" }));
     // What it confirmed is for the page that reads it: nothing here says that it found none.
-    assert_eq!(EasmDiscovery.apply(&ctx).await.unwrap(), "Discovery finished: the Perception scenarios page shows what EASM found.");
+    assert_eq!(EasmDiscovery.apply(&ctx).await.unwrap(), "Discovery finished: Web app attack and defense shows what EASM found.");
     let dismissed = api.calls_matching(Method::Post, "/assets?filter=");
     assert_eq!(dismissed.len(), 1);
     assert_eq!(dismissed[0].as_ref().unwrap()["state"], "dismissed");

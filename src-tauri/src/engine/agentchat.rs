@@ -1,5 +1,5 @@
 //! Talking to the lab's sample agent: one message in, the agent's answer and
-//! the tools it called out. Lab overview's Try the agent, `cli agent-chat`
+//! the tools it called out. The Agent chat page, `cli agent-chat`
 //! and the weather check at the end of the weather-tool step all use it.
 //!
 //! The agent answers on its own endpoint
