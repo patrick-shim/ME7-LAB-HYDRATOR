@@ -9,6 +9,7 @@
 //! read back from Azure each time, so a fix made by Perception, or by hand,
 //! shows as fixed.
 
+use super::answers::text;
 use super::scenarios::{identity_name, in_rg, rg_name, vm_name};
 use super::vm_agents::VmAgents;
 use super::StepCtx;
@@ -190,10 +191,6 @@ pub struct Observed {
     pub vm_id: Option<String>,
     /// The key vault has purge protection, which Azure never turns off again.
     pub purge_protected: bool,
-}
-
-fn text(value: &Value, pointer: &str) -> String {
-    value.pointer(pointer).and_then(Value::as_str).unwrap_or_default().to_owned()
 }
 
 fn flag(value: &Value, pointer: &str) -> Option<bool> {

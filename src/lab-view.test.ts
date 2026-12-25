@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { checkNote, followSavedOptions, groupByStage, optionProblems, optionsForm, landingPage, reachablePages, summarizePlan, fillGuide, fillValue, runLooksBack, runStatus, minutesText, remainingCost, runHeadline, settleInterrupted, operationOutcome, notificationTitle, monthlyUsdText, keepNewer, blockedReason, shownMessage, isLeftBehind, leftBehind, operationTarget, keepUnchanged, gapsUnread, stepsUnderWay, withDefaultOptions, withRecommendedLicense, withSavedOptions, INTERRUPTED_MESSAGE, type OptionsForm, type RunningStep, monthlyEstimate, needsDomain, optionProblems as allProblems, withoutDomainOptions } from "./lab-view";
+import { followSavedOptions, monthlyEstimate, needsDomain, optionProblems, optionsForm, type OptionsForm, withDefaultOptions, withRecommendedLicense, withSavedOptions, withoutDomainOptions } from "./lab-options";
+import { checkNote, landingPage, reachablePages, fillGuide, fillValue, runLooksBack, runStatus, minutesText, remainingCost, runHeadline, settleInterrupted, operationOutcome, notificationTitle, monthlyUsdText, keepNewer, blockedReason, shownMessage, isLeftBehind, leftBehind, operationTarget, keepUnchanged, gapsUnread, stepsUnderWay, INTERRUPTED_MESSAGE, type RunningStep } from "./lab-view";
 import type { Inspection, LabOptions, LabProfile, Operation, PlannedStep, StepState } from "./types";
 import { setLang, t, tx } from "./i18n";
 import { MENU } from "./menu";
@@ -15,16 +16,6 @@ const options: LabOptions = { region: "eastus2", vmSize: "Standard_D4s_v5", lice
 const lab: LabProfile = { labId: "a1b2c3", tenant: "x.onmicrosoft.com", tenantId: "", tenantName: "", defaultDomain: "", clientId: "", subscriptionId: "", subscriptionName: "", options: null, createdAt: "" };
 
 describe("lab view", () => {
-  it("groups steps by stage in order", () => {
-    const groups = groupByStage([step("a", "Identity", "done"), step("b", "Identity", "needed"), step("c", "Azure", "needed")]);
-    expect(groups.map(group => [group.stage, group.steps.length])).toEqual([["Identity", 2], ["Azure", 1]]);
-  });
-
-  it("summarizes plan with live states and skips blocked cost", () => {
-    const summary = summarizePlan([step("a", "s", "done", 5), step("b", "s", "needed", 100), step("c", "s", "blocked", 50)], { b: "waiting_for_user" });
-    expect(summary).toMatchObject({ done: 1, waiting: 1, blocked: 1, needed: 0, monthlyUsd: 105 });
-  });
-
   it("unlocks pages as the lab progresses", () => {
     // This computer's check and the app's own settings need no lab.
     expect([...reachablePages(null, false)]).toEqual(["labs", "readiness", "settings"]);
@@ -273,7 +264,7 @@ describe("operation outcome", () => {
         expect(lost.text).toBe(t("{operation} stopped: {error}", { operation: tx("Hydrating"), error: tx(offline) }));
       } finally { setLang("en"); }
     }
-    expect(engineError(42)).toBe("The request could not be completed. Please try again.");
+    expect(engineError(42)).toMatch(/^This did not work, and the app got no reason for it\./);
   });
 
   it("words the note under a portal step for who checks it", () => {
@@ -448,13 +439,13 @@ describe("operation outcome", () => {
   });
 
   it("warns about what a cleanup left in place", () => {
-    const report = { removed: ["rg"], residuals: [{ label: "Group", reason: "in use", portalUrl: null }, { label: "Role", reason: "", portalUrl: null }] };
+    const report = { removed: ["rg"], residuals: [{ label: "Group", reason: "in use", portalUrl: null, kind: "failed" }, { label: "Role", reason: "", portalUrl: null, kind: "failed" }] };
     const notice = operationOutcome("Dehydrating", [], { ok: true, value: report });
     expect(notice).toMatchObject({ tone: "warning", items: ["Group: in use", "Role"] });
     expect(notice.text).toContain("2 items were left");
     expect(notificationTitle(notice.tone)).not.toBe("Finished");
     // Licenses kept on purpose are what the user asked for, not a leftover.
-    const kept = { removed: ["rg"], residuals: [{ label: "License of lab-user1", reason: "Kept: you chose to keep the persona licenses.", portalUrl: null }] };
+    const kept = { removed: ["rg"], residuals: [{ label: "License of lab-user1", reason: "Kept: you chose to keep the persona licenses.", portalUrl: null, kind: "kept" }] };
     const fine = operationOutcome("Removing billable resources", [], { ok: true, value: kept });
     expect(fine.tone).toBe("done");
     expect(fine.items).toEqual(["License of lab-user1: Kept: you chose to keep the persona licenses."]);
@@ -589,10 +580,10 @@ describe("a new lab with every option on", () => {
   const all: LabOptions = { ...options, vmAgents: true, mcpGateway: true, agentOrgShare: true, juiceShop: true, juiceWaf: true, easm: true, perceptionScenarios: true, identity: true };
   it("asks for a domain, or turns WAF and EASM off in one go", () => {
     expect(needsDomain(all)).toBe(true);
-    expect(allProblems(all).length).toBeGreaterThan(0);
+    expect(optionProblems(all).length).toBeGreaterThan(0);
     const without = withoutDomainOptions(all);
     expect(without).toMatchObject({ juiceShop: true, juiceWaf: false, easm: false, identity: true });
-    expect(allProblems(without)).toEqual([]);
+    expect(optionProblems(without)).toEqual([]);
     expect(needsDomain({ ...all, juiceDomain: "contoso.com", juiceHost: "juice" })).toBe(false);
   });
   it("adds up what the options cost", () => {

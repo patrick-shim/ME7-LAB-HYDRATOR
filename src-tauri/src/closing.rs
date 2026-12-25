@@ -19,7 +19,7 @@ impl Question {
     /// `system_buttons`: the dialog shows Windows's own Yes and No.
     pub(crate) fn new(lang: Option<&str>, op: &Operation, system_buttons: bool) -> Self {
         // Only a Hydrate stops part-way; a cleanup finishes what it started.
-        let stoppable = op.kind == "hydrate";
+        let stoppable = op.kind.stoppable();
         let lab = &op.lab_id;
         let (running, yes, no, does, keeps, after) = match (lang, stoppable) {
             (Some("ko"), true) => (
@@ -79,20 +79,21 @@ impl Question {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::lablock::Work;
 
     #[test]
     fn the_question_names_the_buttons_the_dialog_shows() {
         for lang in [None, Some("en"), Some("ko"), Some("ja")] {
-            for kind in ["hydrate", "dehydrate"] {
+            for kind in [Work::Hydrate, Work::Dehydrate] {
                 for system_buttons in [true, false] {
-                    let op = Operation { lab_id: "20261224-1313".into(), kind: kind.into(), label: "Hydrating lab 20261224-1313".into(), started_at: chrono::Utc::now(), place: "here" };
+                    let op = Operation { lab_id: "20261224-1313".into(), kind, label: "Hydrating lab 20261224-1313".into(), started_at: chrono::Utc::now(), place: "here" };
                     let asked = Question::new(lang, &op, system_buttons);
                     assert!(asked.text.contains(&format!("\n{}: ", asked.yes)) && asked.text.contains(&format!("\n{}: ", asked.no)), "{}", asked.text);
                     assert!(asked.text.contains("20261224-1313") && asked.yes != asked.no, "{}", asked.text);
                 }
             }
         }
-        let op = Operation { lab_id: "a".into(), kind: "dehydrate".into(), label: "Dehydrating lab a".into(), started_at: chrono::Utc::now(), place: "here" };
+        let op = Operation { lab_id: "a".into(), kind: Work::Dehydrate, label: "Dehydrating lab a".into(), started_at: chrono::Utc::now(), place: "here" };
         assert!(Question::new(Some("ko"), &op, true).text.contains("중지할 수 없습니다"));
     }
 }

@@ -4,7 +4,7 @@
 use super::*;
 use crate::api::{ApiError, ApiResponse};
 use crate::engine::easm::{self, EasmDiscovery};
-use crate::engine::exposure;
+use crate::engine::{exposure, ownership};
 use crate::engine::targets::{self, RunTarget, Target, TargetsDns, TargetsNetwork, DVWA, WEBGOAT};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -38,7 +38,7 @@ impl Api for Azure {
     async fn send(&self, method: Method, url: &str, body: Option<Value>) -> Result<ApiResponse, ApiError> {
         let at = url.split('?').next().unwrap().to_owned();
         let short = at.rsplit('/').take(2).collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("/");
-        let reply = |status, body| Ok(ApiResponse { status, body, follow: None });
+        let reply = |status, body| Ok(ApiResponse { status, body, ..Default::default() });
         if method != Method::Get {
             self.writes.lock().unwrap().push(format!("{} {short}", method.as_str()));
         }
@@ -80,7 +80,7 @@ impl Api for Azure {
             Method::Post if at.ends_with("/importImage") => {
                 let from = body.unwrap()["source"]["registryUri"].as_str().unwrap().to_owned();
                 if self.refusing.lock().unwrap().contains(&from) {
-                    return Ok(ApiResponse { status: 202, body: Value::Null, follow: Some("https://management.azure.com/operationResults/registries-1".into()) });
+                    return Ok(ApiResponse { status: 202, body: Value::Null, follow: Some("https://management.azure.com/operationResults/registries-1".into()), ..Default::default() });
                 }
                 reply(200, Value::Null)
             }
@@ -165,7 +165,7 @@ async fn the_apps_are_built_behind_their_rules_and_connected() {
     assert!(place("managedEnvironments/") < place("importImage") && place("importImage") < place("containerApps/"));
     assert_eq!(writes.iter().filter(|w| w.contains("importImage")).count(), 3, "DVWA, its database and WebGoat");
     let at = |step_id| StepCtx { lab: &lab, api: &api, journal: &journal, step_id };
-    assert!(done(&TargetsNetwork, &at(targets::NETWORK_STEP)).await.contains("rg-me7lab-261226-0930-targets lets nothing out"));
+    assert!(done(&TargetsNetwork, &at(targets::NETWORK_STEP)).await.contains("rg-me7lab-261226-0930-targets blocks connections out"));
     for target in Target::all() {
         assert!(done(&RunTarget(target), &at(target.id)).await.starts_with(&format!("https://{}.lab.contoso.com serves", target.id)));
         let app = api.find(&target.app_name(&lab.lab_id)).unwrap();
@@ -182,13 +182,22 @@ async fn the_apps_are_built_behind_their_rules_and_connected() {
     assert_eq!(api.writes(), ["PUT TXT/_msft-verify.dvwa"]);
     done(&RunTarget(&DVWA), &ctx).await;
 
+    // The page writes it without a Hydrate, and Hydrate then has nothing left to do.
+    let options = ownership::with_token(&lab.options, "webgoat.lab.contoso.com", "token-2").unwrap();
+    lab.options = options;
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "webgoat" };
+    let proven = ownership::prove(&ctx, "webgoat.lab.contoso.com").await.unwrap();
+    assert!(proven.ready && proven.message.contains("choose Verify for webgoat.lab.contoso.com"), "{}", proven.message);
+    assert_eq!(api.writes(), ["PUT TXT/_msft-verify.webgoat"]);
+    done(&RunTarget(&WEBGOAT), &ctx).await;
+
     // An address for call backs: only the rules change.
     lab.options.targets_callback = "20.1.2.3".into();
     let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: targets::NETWORK_STEP };
     assert!(needed(&TargetsNetwork, &ctx).await[0].starts_with("Set the rules"));
     TargetsNetwork.apply(&ctx).await.unwrap();
     assert_eq!(api.writes(), ["PUT networkSecurityGroups/nsg-me7lab-261226-0930-targets"]);
-    assert!(done(&TargetsNetwork, &ctx).await.ends_with("connections to 20.1.2.3."));
+    assert!(done(&TargetsNetwork, &ctx).await.ends_with("start them and to 20.1.2.3."));
 }
 
 /// Seen 2026-12-25: Amazon's registry refused Azure's copy of MariaDB with
@@ -384,4 +393,57 @@ async fn not_chosen_the_steps_are_done_without_a_change() {
         assert!(done(step, &ctx).await.contains("ot chosen"), "{}", step.info().id);
     }
     assert!(api.writes().is_empty());
+}
+
+/// The apps' network deleted in the portal bills again when it is made
+/// again, and the plan says so; one never built has its own estimate.
+#[tokio::test(start_paused = true)]
+async fn what_is_built_again_states_its_price_again() {
+    let (lab, api, journal) = (targets_lab(), Azure::default(), Journal::in_memory().unwrap());
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: targets::NETWORK_STEP };
+    assert!(!needed(&TargetsNetwork, &ctx).await.iter().any(|line| line.starts_with("Cost: ")));
+    build(&lab, &api, &journal).await;
+    journal.set_step(&lab.lab_id, targets::NETWORK_STEP, StepState::Done, "Verified.").unwrap();
+    api.kept.lock().unwrap().clear();
+    let changes = needed(&TargetsNetwork, &ctx).await;
+    assert!(changes.iter().any(|line| line.starts_with("Cost: about US$") && line.contains(" a month again, because")), "{changes:?}");
+    let steps: Vec<Box<dyn Step>> = vec![Box::new(TargetsNetwork)];
+    let planned = plan(&lab, &api, &journal, &steps).await.unwrap();
+    assert_eq!(remaining_cost(&planned, &[]).len(), 1, "asked about before the run");
+}
+
+/// Outbound rules somebody else added are named: they let the apps out.
+#[tokio::test(start_paused = true)]
+async fn another_way_out_of_the_apps_network_is_named() {
+    let (lab, api, journal) = (targets_lab(), Azure::default(), Journal::in_memory().unwrap());
+    build(&lab, &api, &journal).await;
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: targets::NETWORK_STEP };
+    assert!(!done(&TargetsNetwork, &ctx).await.contains("more ways out"));
+    let rule = |name: &str, direction: &str, access: &str, priority: u32| json!({ "name": name, "properties": { "direction": direction, "access": access, "priority": priority } });
+    api.change("nsg-me7lab-261226-0930-targets", |group| {
+        group["properties"]["securityRules"].as_array_mut().unwrap().extend([rule("LetAllOut", "Outbound", "Allow", 101), rule("LetIn", "Inbound", "Allow", 102), rule("KeepIn", "Outbound", "Deny", 103), rule("TooLate", "Outbound", "Allow", 4096)]);
+    });
+    let said = done(&TargetsNetwork, &ctx).await;
+    assert!(said.ends_with("Rules the app did not make open more ways out: LetAllOut. Check them in the Azure portal, on nsg-me7lab-261226-0930-targets."), "{said}");
+}
+
+/// The zone is on the lab's record before Azure is asked for it, so a run
+/// that ends there leaves nothing Dehydrate does not know of. One Azure
+/// refused was never made, and leaves no record.
+#[tokio::test(start_paused = true)]
+async fn a_zone_is_on_record_before_it_is_made() {
+    let lab = targets_lab();
+    for (status, kept) in [(503, 1), (403, 0)] {
+        let journal = Journal::in_memory().unwrap();
+        let api = FakeApi::lenient();
+        for provider in ["Microsoft.Network?", "Microsoft.App?"] {
+            api.expect(Method::Get, &format!("providers/{provider}"), 200, json!({ "registrationState": "Registered" }));
+        }
+        api.expect(Method::Put, "dnsZones/lab.contoso.com?", status, json!({ "error": { "code": "Refused", "message": "Not now." } }));
+        let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: targets::DNS_STEP };
+        assert!(TargetsDns.apply(&ctx).await.is_err());
+        assert_eq!(api.calls_matching(Method::Put, "dnsZones/lab.contoso.com?").len(), 1);
+        let zones = journal.open_entries(&lab.lab_id).unwrap().into_iter().filter(|e| format!("{:?}", e.change).contains("dnsZones/lab.contoso.com")).count();
+        assert_eq!(zones, kept, "after {status}");
+    }
 }

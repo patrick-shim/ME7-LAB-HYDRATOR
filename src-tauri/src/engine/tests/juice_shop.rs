@@ -20,7 +20,7 @@ async fn juice_shop_is_not_taken_from_a_lab_that_still_uses_it() {
     let journal = Journal::in_memory().unwrap();
     let lab = juice_lab();
     let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "juice-shop" };
-    let theirs = json!({"tags": {"e7lab": "xyz789"}, "properties": {"provisioningState": "Succeeded", "template": {"containers": [{"image": super::juice::IMAGE}]}, "configuration": {"ingress": {"fqdn": "e7lab-juice-shop.example.azurecontainerapps.io"}}}});
+    let theirs = json!({"tags": {"e7lab": "xyz789"}, "properties": {"provisioningState": "Succeeded", "template": {"containers": [{"image": super::juice::first_image()}]}, "configuration": {"ingress": {"fqdn": "e7lab-juice-shop.example.azurecontainerapps.io"}}}});
     let env = json!({"id": "/env", "location": "eastus2", "properties": {"provisioningState": "Succeeded"}});
     api.expect(Method::Get, HOME_ENV_URL, 200, env.clone())
         .expect(Method::Get, HOME_APP_URL, 200, theirs.clone())
@@ -53,7 +53,7 @@ async fn juice_shop_is_not_taken_from_a_dated_lab_that_still_uses_it() {
     let mut lab = juice_lab();
     lab.lab_id = "20261221-1930".into();
     let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "juice-shop" };
-    let theirs = json!({"tags": {"e7lab": "20261218-0900"}, "properties": {"provisioningState": "Succeeded", "template": {"containers": [{"image": super::juice::IMAGE}]}, "configuration": {"ingress": {"fqdn": "e7lab-juice-shop.example.azurecontainerapps.io"}}}});
+    let theirs = json!({"tags": {"e7lab": "20261218-0900"}, "properties": {"provisioningState": "Succeeded", "template": {"containers": [{"image": super::juice::first_image()}]}, "configuration": {"ingress": {"fqdn": "e7lab-juice-shop.example.azurecontainerapps.io"}}}});
     let env = json!({"id": "/env", "location": "eastus2", "properties": {"provisioningState": "Succeeded"}});
     api.expect(Method::Get, HOME_ENV_URL, 200, env)
         .expect(Method::Get, HOME_APP_URL, 200, theirs)
@@ -93,7 +93,7 @@ fn running_app(lab_id: &str) -> serde_json::Value {
     json!({ "location": "Korea Central", "tags": { "e7lab": lab_id }, "properties": {
         "provisioningState": "Succeeded",
         "configuration": { "ingress": { "fqdn": "e7lab-juice-shop.happy-sky.koreacentral.azurecontainerapps.io" } },
-        "template": { "containers": [{ "image": super::juice::IMAGE }] }
+        "template": { "containers": [{ "image": super::juice::first_image() }] }
     } })
 }
 
@@ -134,6 +134,45 @@ async fn juice_shop_gets_a_home_outside_the_lab_that_dehydrate_keeps_by_default(
     let home = items.iter().find(|i| i.step_id == HOME_STEP).expect("Dehydrate offers the home");
     assert!(!home.default_undo && !home.billing, "kept unless you choose Remove; free while empty");
     assert!(kept_steps(&items, None).contains(&HOME_STEP.to_owned()));
+}
+
+/// Docker Hub counts the downloads of everyone behind the same Azure
+/// address: its mirror has the same image.
+#[tokio::test]
+async fn juice_shop_comes_from_the_mirror_when_docker_hub_limits_downloads() {
+    let journal = Journal::in_memory().unwrap();
+    let lab = juice_lab();
+    let limited = json!({ "properties": { "provisioningState": "Failed", "provisioningError": "TOOMANYREQUESTS: You have reached your pull rate limit." } });
+    let body = |image: &str| json!({ "image": image });
+
+    let api = FakeApi::lenient();
+    api.expect(Method::Put, HOME_APP_URL, 201, json!({}))
+        .expect(Method::Get, HOME_APP_URL, 200, limited.clone())
+        .expect(Method::Put, HOME_APP_URL, 201, json!({}))
+        .expect(Method::Get, HOME_APP_URL, 200, running_app("abc123"));
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "juice-shop" };
+    let url = format!("https://management.azure.com/{HOME_APP_URL}?api-version=2024-03-01");
+    super::juice::run_shop(&ctx, &url, "Juice Shop", "Juice Shop", body).await.unwrap();
+    let images: Vec<String> = api.calls_matching(Method::Put, HOME_APP_URL).into_iter().map(|b| b.unwrap()["image"].as_str().unwrap().split('/').next().unwrap().to_owned()).collect();
+    assert_eq!(images, ["docker.io", "mirror.gcr.io"]);
+    assert_eq!(journal.open_entries("abc123").unwrap().len(), 1, "one app on the record, however often it is written");
+
+    // Both limited: the advice says what to do. Another reason is not a download.
+    let api = FakeApi::lenient();
+    for _ in 0..2 {
+        api.expect(Method::Put, HOME_APP_URL, 201, json!({})).expect(Method::Get, HOME_APP_URL, 200, limited.clone());
+    }
+    let ctx = StepCtx { api: &api, ..ctx };
+    let error = super::juice::run_shop(&ctx, &url, "Juice Shop", "Juice Shop", body).await.unwrap_err();
+    assert!(error.contains("pull rate limit") && error.contains("wait an hour"), "{error}");
+
+    let api = FakeApi::lenient();
+    api.expect(Method::Put, HOME_APP_URL, 201, json!({}))
+        .expect(Method::Get, HOME_APP_URL, 200, json!({ "properties": { "provisioningState": "Failed", "provisioningError": "The subscription has no quota left." } }));
+    let ctx = StepCtx { api: &api, ..ctx };
+    let error = super::juice::run_shop(&ctx, &url, "Juice Shop", "Juice Shop", body).await.unwrap_err();
+    assert!(error.contains("no quota") && !error.contains("Docker Hub"), "{error}");
+    assert_eq!(api.calls_matching(Method::Put, HOME_APP_URL).len(), 1);
 }
 
 /// Dehydrate removes Juice Shop, keeps its home and says the DNS records stay.
@@ -289,4 +328,26 @@ async fn juice_shop_moves_out_of_the_lab_resource_group_once() {
     assert!(!journal.open_entries("abc123").unwrap().iter().any(|e| matches!(&e.change, Change::Created { delete_url, .. } if delete_url.contains(old_app))), "the old record is closed");
     assert!(super::juice::where_it_runs(false, false, None, "a").contains("Found your Juice Shop home"));
     assert!(super::juice::where_it_runs(true, false, Some("old.example"), "new.example").contains("address changed from old.example"));
+}
+
+/// The home's environment and the DNS zone in it stay while the Juice Shop
+/// that runs there belongs to a lab built from another computer, which this
+/// one's record does not know of. Once that lab is gone, they go.
+#[tokio::test]
+async fn the_juice_home_stays_for_a_lab_of_another_computer() {
+    let base = format!("https://management.azure.com/subscriptions/{SUB}");
+    let zone = format!("{base}/resourceGroups/rg-e7lab-shared/providers/Microsoft.Network/dnsZones/lab.contoso.com");
+    for (url, part) in [(format!("{base}/{HOME_ENV_URL}?api-version=2024-03-01"), "managedEnvironments/"), (format!("{zone}?api-version=2018-05-01"), "dnsZones/")] {
+        for there in [true, false] {
+            let api = FakeApi::lenient();
+            let journal = Journal::in_memory().unwrap();
+            journal.record("abc123", super::juice::HOME_STEP, &Change::Created { label: "Juice Shop home".into(), delete_url: url.clone(), purge_url: None }).unwrap();
+            api.expect(Method::Get, HOME_APP_URL, 200, json!({ "tags": { "e7lab": "xyz789" } }));
+            if there {
+                api.expect(Method::Get, "resourcegroups/rg-e7lab-xyz789?", 200, json!({ "properties": { "provisioningState": "Succeeded" } }));
+            }
+            let report = dehydrate(&juice_lab(), &api, &journal, &[], |_| {}).await.unwrap();
+            assert_eq!(api.calls_matching(Method::Delete, part).is_empty(), there, "{part} {there}: {report:?}");
+        }
+    }
 }

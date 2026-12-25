@@ -563,7 +563,7 @@ fn until_ready_sums_up_only_the_steps_it_ran() {
 #[test]
 fn only_real_refusals_stop_until_ready_and_a_slow_vm_is_retried() {
     assert!(is_refusal("This run starts about US$90 a month in Azure charges. Run again with --yes to go ahead."));
-    assert!(is_refusal(&crate::lablock::acquire("refusal-test", "Hydrate").and_then(|_l| crate::lablock::acquire("refusal-test", "Hydrate").map(|_| ())).unwrap_err()));
+    assert!(is_refusal(&crate::lablock::acquire("refusal-test", crate::lablock::Work::Hydrate, "Hydrate").and_then(|_l| crate::lablock::acquire("refusal-test", crate::lablock::Work::Hydrate, "Hydrate").map(|_| ())).unwrap_err()));
     assert!(!is_refusal("VM deployment is still running after 50 minutes. Choose Continue hydrating later to check again."));
     assert!(!is_refusal("Sign in first."));
     assert!(is_refusal("Sign in to this lab's tenant first."));
@@ -782,7 +782,7 @@ fn long_secrets_split_into_entries_under_the_platform_limit() {
 fn rejects_unknown_and_incomplete_arguments() {
     assert!(parse_args(&[]).is_err());
     assert!(parse_args(&v(&["plan", "--lab"])).is_err());
-    assert!(parse_args(&v(&["plan", "--token", "x"])).is_err());
+    assert!(parse_args(&v(&["plan", "--not-an-option", "x"])).is_err());
     assert!(parse_args(&v(&["plan", "stray"])).is_err());
 }
 
@@ -849,7 +849,7 @@ fn the_command_line_names_commands_where_the_window_names_buttons() {
         ("Not installed. Fix everything installs it for your user account.", "cli prereqs installs it"),
         ("This check did not get an answer for it. Choose Check again.", "Run cli prereqs again."),
         ("PowerShell 7 is optional: choose Install on its row to ask again, or carry on without it.", "run cli prereqs --only powershell to ask again"),
-        ("In the app, open This computer and choose Fix everything (it installs Microsoft's signed PowerShell 7 package).", "Run cli prereqs (it installs"),
+        ("In the app, open Readiness, choose Check this computer, then Fix everything (it installs Microsoft's signed PowerShell 7 package).", "Run cli prereqs (it installs"),
         // A Mac whose password prompt was closed, and one where the installer left PowerShell 7 not found.
         ("The password prompt was closed, so PowerShell 7 was not installed. Press Try again when you or an administrator can type the password.", "Run cli prereqs again when you or an administrator can type the password."),
         ("The installer finished, but PowerShell 7 was not found. Restart the app and check again.", "was not found. Run cli prereqs again."),
@@ -1033,7 +1033,7 @@ fn a_scenario_is_marked_to_run_again_only_once_it_runs() {
     assert!(!include_str!("run.rs").contains("scenario_prepare("));
     let runs = include_str!("runs.rs");
     let marked = runs.find("scenario_prepare(").expect("the run marks it");
-    for before in ["lablock::acquire(&id, &format!(\"Hydrating lab", "args.flag(\"yes\")", "mark_run(state, &id, \"Hydrate\")"] {
+    for before in ["LabWork::start(&id, Work::Hydrate", "args.flag(\"yes\")", "mark_run(state, &id, \"Hydrate\")"] {
         assert!(runs.find(before).is_some_and(|at| at < marked), "{before}");
     }
 }

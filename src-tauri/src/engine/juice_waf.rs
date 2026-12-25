@@ -19,12 +19,13 @@
 //! - As for Juice Shop, the app never asks for a DNS login: it shows the
 //!   records to add and reads them back from public DNS.
 
+use super::arm::{finish_or_again, gone_within, needs_put, not_chosen, put_ready, register_provider, state, text, wait_ready, GROUP_API, ROLE_API};
+use super::dns::{self, DnsRecord, RecordStatus};
+use super::juice::{self, Home};
+use super::probe::Dns;
 use super::journal::{Change, Journal, StepState};
-use super::juice::{self, DnsRecord, Home, RecordStatus};
-use super::mcp::{finish_or_again, needs_put, not_chosen, state, text, wait_ready};
 use super::naming::{self, Names};
 use super::perception::{Agent, Holder};
-use super::secops::register_provider;
 use super::{Inspection, LabContext, LabOptions, Reversibility, Step, StepCtx, StepInfo, StepMode};
 use crate::api::{Method, ARM};
 use async_trait::async_trait;
@@ -44,8 +45,6 @@ const ORIGIN: &str = "juice-shop";
 const ROUTE: &str = "juice-shop";
 const CDN_API: &str = "api-version=2024-02-01";
 const WAF_API: &str = "api-version=2024-02-01";
-const RG_API: &str = "api-version=2021-04-01";
-const ROLE_API: &str = "api-version=2022-04-01";
 
 /// Front Door's base fee a month (US list prices, December 2026); requests
 /// and traffic of a lab add cents.
@@ -68,7 +67,6 @@ pub const ENDPOINT_KEY: &str = "juiceWafEndpoint";
 
 pub const FRONT_DOOR_DOC: &str = "https://learn.microsoft.com/en-us/azure/frontdoor/standard-premium/how-to-add-custom-domain";
 pub const WAF_DOC: &str = "https://learn.microsoft.com/en-us/azure/web-application-firewall/afds/afds-overview";
-const NOT_CHOSEN: &str = "Not chosen in Lab options.";
 
 // ------------------------------------------------------------ options
 
@@ -117,7 +115,7 @@ pub fn host_name(options: &LabOptions) -> Option<String> {
 /// The rules for the WAF fields; the window applies the same ones.
 pub fn check_options(options: &LabOptions) -> Result<(), String> {
     let host = options.juice_waf_host.trim();
-    if !host.is_empty() && !juice::valid_label(host) {
+    if !host.is_empty() && !dns::valid_label(host) {
         return Err("Enter one host name label for Juice Shop behind WAF, such as juice-waf: lowercase letters, digits and hyphens, no dots.".into());
     }
     if !["", "standard", "premium"].contains(&options.juice_waf_tier.trim().to_ascii_lowercase().as_str()) {
@@ -213,7 +211,7 @@ impl FrontDoor {
 
     /// Its resource group, as the lab's record names it.
     pub fn group_url(&self) -> String {
-        format!("{}?{RG_API}", self.base())
+        format!("{}?{GROUP_API}", self.base())
     }
 
     pub fn policy_url(&self) -> String {
@@ -448,7 +446,7 @@ pub fn note(record: &DnsRecord) -> String {
             record.seen.join(", ")
         );
     }
-    juice::note(record)
+    dns::note(record)
 }
 
 /// Front Door's endpoint address and the host name's validation value and state.
@@ -468,7 +466,7 @@ pub async fn current_records(ctx: &StepCtx<'_>) -> Result<Vec<DnsRecord>, String
     let mut records = expected_records(&ctx.lab.options, &endpoint, &token, state == "Approved");
     if !endpoint.is_empty() {
         let domain = ctx.lab.options.juice_domain.trim().trim_end_matches('.').to_ascii_lowercase();
-        let (_, caa) = futures_util::future::join(juice::look_up(&mut records), juice::caa_check(&host, &domain)).await;
+        let (_, caa) = futures_util::future::join(dns::look_up(&mut records), dns::caa_check(&host, &domain)).await;
         for r in &mut records {
             r.note = note(r);
         }
@@ -672,6 +670,42 @@ pub fn dns_hint(label: &str) -> String {
     format!("Front Door is gone. If you will not use Juice Shop behind WAF again, remove the CNAME, the _dnsauth TXT and the _msft-verify TXT records for {host}. If you will, you can leave them: the next Hydrate shows the records it needs and which of these to change.")
 }
 
+/// Notes the tier of a Front Door this computer did not make, which decides
+/// what it costs. One that cannot be read now is noted by the next look.
+pub async fn note_tier(api: &dyn super::Api, journal: &Journal, lab_id: &str, door: &FrontDoor) -> Result<(), String> {
+    if let Ok(Some(profile)) = api.get_opt(&door.profile_url()).await {
+        let premium = text(&profile, "/sku/name").starts_with("Premium");
+        journal.set_output(lab_id, TIER_KEY, &tier_name(premium).to_ascii_lowercase())?;
+    }
+    Ok(())
+}
+
+/// What Reset WAF finds in Azure: a reset writes the WAF policy again, and
+/// anything else that is not as Lab options ask would be built with it.
+#[derive(Debug, PartialEq, Eq)]
+pub enum BeforeReset {
+    Ready,
+    /// Front Door or the second Juice Shop is not there any more.
+    Gone,
+    /// Lab options ask for the other tier: Front Door would be made again.
+    OtherTier,
+}
+
+pub async fn before_reset(api: &dyn super::Api, lab: &LabContext) -> Result<BeforeReset, String> {
+    let door = FrontDoor::of(api, lab).await?;
+    let Some(profile) = api.get_opt(&door.profile_url()).await? else { return Ok(BeforeReset::Gone) };
+    let mut shop = false;
+    for home in Home::open_to(&lab.lab_id, &lab.subscription_id) {
+        shop = shop || api.get_opt(&home.waf_app_url()).await?.is_some();
+    }
+    if !shop {
+        return Ok(BeforeReset::Gone);
+    }
+    let policy = api.get_opt(&door.policy_url()).await?;
+    let other = |r: &Value| !text(r, "/sku/name").is_empty() && text(r, "/sku/name") != sku(premium(&lab.options));
+    Ok(if other(&profile) || policy.as_ref().is_some_and(other) { BeforeReset::OtherTier } else { BeforeReset::Ready })
+}
+
 /// The resource group for Front Door, made when it is not there.
 async fn front_door_group(ctx: &StepCtx<'_>, door: &FrontDoor) -> Result<(), String> {
     let (group, url) = (door.group(), door.group_url());
@@ -700,38 +734,12 @@ async fn front_door_group(ctx: &StepCtx<'_>, door: &FrontDoor) -> Result<(), Str
     }
 }
 
-/// Writes one Front Door resource when it is missing, failed or `again`,
-/// then waits for it.
-async fn put_ready(ctx: &StepCtx<'_>, url: &str, body: Value, what: &str, again: bool) -> Result<Value, String> {
-    let existing = ctx.get_opt_registered(url).await?;
-    if needs_put(existing.as_ref()) || again {
-        if existing.is_some() {
-            ctx.note(format!("Writing {what} again…"));
-            ctx.api.call(Method::Put, url, Some(body)).await.map_err(|e| format!("Could not write {what} again: {e}"))?;
-        } else {
-            ctx.note(format!("Creating {what}…"));
-            ctx.api.call(Method::Put, url, Some(body)).await.map_err(|e| format!("Could not create {what}: {e}"))?;
-        }
-    } else if existing.as_ref().is_some_and(|e| state(e) == "Succeeded") {
-        return Ok(existing.expect("checked above"));
-    }
-    wait_ready(ctx, url, what, 15).await
-}
-
 /// Deletes Front Door and its WAF policy to make them again as another tier.
 async fn remove_for_new_tier(ctx: &StepCtx<'_>, door: &FrontDoor) -> Result<(), String> {
     for (url, what) in [(door.profile_url(), "Front Door"), (door.policy_url(), "the WAF policy")] {
         ctx.note(format!("Removing {what} to make it again as the tier chosen in Lab options…"));
         ctx.api.delete(&url).await.map_err(|e| format!("Could not remove {what}: {e}"))?;
-        let mut gone = false;
-        for _ in 0..90 {
-            if ctx.api.get_opt(&url).await?.is_none() {
-                gone = true;
-                break;
-            }
-            super::stop::pause(&ctx.lab.lab_id, super::POLL).await?;
-        }
-        if !gone {
+        if !gone_within(ctx, &url, 15).await? {
             return Err(format!("Azure is still removing {what}. Choose Continue hydrating in a few minutes."));
         }
     }
@@ -760,18 +768,11 @@ async fn second_shop(ctx: &StepCtx<'_>) -> Result<String, String> {
             return Err(in_use_by(&home.waf_app(), &owner));
         }
     }
-    let current = existing.as_ref().is_some_and(|app| state(app) == "Succeeded" && text(app, "/properties/template/containers/0/image") == juice::IMAGE && naming::lab_of(app) == id);
+    let current = existing.as_ref().is_some_and(|app| state(app) == "Succeeded" && juice::runs_this_version(app) && naming::lab_of(app) == id);
     let app = if current && ctx.recorded(&url)? {
         existing.expect("checked above")
     } else {
-        let entry = if ctx.recorded(&url)? { None } else { Some(ctx.record_first(&Change::Created { label: home.waf_app_label(), delete_url: url.clone(), purge_url: None })?) };
-        if let Err(e) = ctx.api.call(Method::Put, &url, Some(juice::app_body(id, &region, &env_id, &[]))).await {
-            if let Some(entry) = entry {
-                ctx.abandon(entry, &e)?;
-            }
-            return Err(e.to_string());
-        }
-        wait_ready(ctx, &url, "The second Juice Shop", 15).await?
+        juice::run_shop(ctx, &url, &home.waf_app_label(), "The second Juice Shop", |image| juice::app_body(id, &region, &env_id, image, &[])).await?
     };
     let fqdn = text(&app, "/properties/configuration/ingress/fqdn");
     if fqdn.is_empty() {
@@ -818,7 +819,7 @@ impl Step for JuiceWaf {
                 changes.push(format!("Take over Juice Shop {app_name}, left by an earlier lab, for this lab"));
             }
             Some(app) if state(&app) != "Succeeded" => changes.push(finish_or_again(&format!("Juice Shop {app_name}"), &app)),
-            Some(app) if text(&app, "/properties/template/containers/0/image") != juice::IMAGE => changes.push(format!("Update Juice Shop {app_name} to version {}", juice::VERSION)),
+            Some(app) if !juice::runs_this_version(&app) => changes.push(format!("Update Juice Shop {app_name} to version {}", juice::VERSION)),
             Some(_) => {}
         }
         let policy = ctx.get_opt_registered(&door.policy_url()).await?;
@@ -896,6 +897,15 @@ impl Step for JuiceWaf {
         Ok(Inspection::Needed { changes })
     }
 
+    /// In place means in place as the tier Lab options ask for: noted here
+    /// too, for a Front Door made on another computer.
+    async fn found_done(&self, ctx: &StepCtx<'_>, _evidence: &str) -> Result<(), String> {
+        if chosen(ctx) {
+            ctx.set_output(TIER_KEY, &tier_name(premium(&ctx.lab.options)).to_ascii_lowercase())?;
+        }
+        Ok(())
+    }
+
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
         let options = &ctx.lab.options;
         let host = host_name(options).ok_or("Juice Shop behind Azure WAF needs your domain: enter it with Juice Shop's host name in Lab options.")?;
@@ -923,34 +933,36 @@ impl Step for JuiceWaf {
         // 3. The WAF policy: written only when it is missing, failed or to be
         // reset, so the agent's changes stay.
         let reset = ctx.output(RESET_KEY)?.is_some();
-        let policy = put_ready(ctx, &door.policy_url(), door.policy_body(premium), &format!("WAF policy {policy_name}"), reset).await?;
+        let policy = put_ready(ctx, &door.policy_url(), door.policy_body(premium), &format!("WAF policy {policy_name}"), reset, 15).await?;
         if reset {
             ctx.note(format!("WAF policy {policy_name} is back as it started: {}.", policy_summary(&policy)));
         }
 
-        // 4. Front Door, from the profile down to the WAF policy's link.
-        put_ready(ctx, &door.profile_url(), door.profile_body(premium), &format!("Azure Front Door {tier} {profile_name}"), false).await?;
-        let endpoint = put_ready(ctx, &door.endpoint_url(), door.endpoint_body(), &format!("Front Door endpoint {endpoint_name}"), false).await?;
-        let group = put_ready(ctx, &door.origin_group_url(), origin_group_body(), "Front Door's origin group", false).await?;
+        // 4. Front Door, from the profile down to the WAF policy's link. Its
+        // tier decides the price, so it is noted before Azure is asked.
+        ctx.set_output(TIER_KEY, &tier.to_ascii_lowercase())?;
+        put_ready(ctx, &door.profile_url(), door.profile_body(premium), &format!("Azure Front Door {tier} {profile_name}"), false, 15).await?;
+        let endpoint = put_ready(ctx, &door.endpoint_url(), door.endpoint_body(), &format!("Front Door endpoint {endpoint_name}"), false, 15).await?;
+        let group = put_ready(ctx, &door.origin_group_url(), origin_group_body(), "Front Door's origin group", false, 15).await?;
         let origin = ctx.get_opt_registered(&door.origin_url()).await?;
         let moved = origin.as_ref().is_some_and(|o| !text(o, "/properties/hostName").eq_ignore_ascii_case(&fqdn));
-        put_ready(ctx, &door.origin_url(), origin_body(&fqdn), "Front Door's origin (the second Juice Shop)", moved).await?;
-        let domain = put_ready(ctx, &door.domain_url(&host), domain_body(&host), &format!("your host name {host} in Front Door"), false).await?;
+        put_ready(ctx, &door.origin_url(), origin_body(&fqdn), "Front Door's origin (the second Juice Shop)", moved, 15).await?;
+        let domain = put_ready(ctx, &door.domain_url(&host), domain_body(&host), &format!("Your host name {host} in Front Door"), false, 15).await?;
         if needs_new_token(&validation(&domain)) {
             ctx.note(format!("Front Door's check of {host} ended as {}: asking for a new _dnsauth value…", validation(&domain)));
             let refresh = format!("{}/refreshValidationToken?{CDN_API}", door.domain_url(&host).split('?').next().unwrap_or_default());
             ctx.api.call(Method::Post, &refresh, None).await.map_err(|e| format!("Could not ask Front Door for a new _dnsauth value: {e}"))?;
-            wait_ready(ctx, &door.domain_url(&host), &format!("your host name {host} in Front Door"), 10).await?;
+            wait_ready(ctx, &door.domain_url(&host), &format!("Your host name {host} in Front Door"), 10).await?;
         }
         let domain_id = arm_id(&door.domain_url(&host));
         let endpoint_id = arm_id(&door.endpoint_url());
         let route = ctx.get_opt_registered(&door.route_url()).await?;
         let route_again = route.as_ref().is_some_and(|r| !lists_all(r, "/properties/customDomains", std::slice::from_ref(&domain_id)));
-        put_ready(ctx, &door.route_url(), route_body(&text(&group, "/id"), std::slice::from_ref(&domain_id)), "Front Door's route", route_again).await?;
+        put_ready(ctx, &door.route_url(), route_body(&text(&group, "/id"), std::slice::from_ref(&domain_id)), "Front Door's route", route_again, 15).await?;
         let linked = [endpoint_id, domain_id];
         let link = ctx.get_opt_registered(&door.security_url()).await?;
         let link_again = link.as_ref().is_some_and(|l| !lists_all(l, "/properties/parameters/associations/0/domains", &linked));
-        put_ready(ctx, &door.security_url(), security_body(&text(&policy, "/id"), &linked), &format!("WAF policy {policy_name}'s link to Front Door"), link_again).await?;
+        put_ready(ctx, &door.security_url(), security_body(&text(&policy, "/id"), &linked), &format!("WAF policy {policy_name}'s link to Front Door"), link_again, 15).await?;
 
         // 5. The agent may change the policy: its identity and its agent user.
         let agent = grant_agent(ctx, &door).await?;
@@ -959,14 +971,13 @@ impl Step for JuiceWaf {
         ctx.journal.delete_output(&id, RESET_KEY)?;
 
         let address = text(&endpoint, "/properties/hostName");
-        ctx.set_output(TIER_KEY, &tier.to_ascii_lowercase())?;
         ctx.set_output(ENDPOINT_KEY, &format!("https://{address}"))?;
         let origin = format!("https://{address}");
         // A short look only: a new Front Door takes up to 20 minutes to reach
         // all its sites, and the host name's step checks the whole path.
         let mut answered = false;
         for attempt in 0..4 {
-            if matches!(juice::version_within(&origin, 15).await, Ok(v) if v == juice::VERSION) {
+            if matches!(juice::version_at(&address, 15, Dns::ThisComputer).await, Ok(v) if v == juice::VERSION) {
                 answered = true;
                 break;
             }
@@ -1024,9 +1035,9 @@ impl Step for JuiceWafDns {
 
     async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
         if !chosen(ctx) {
-            return Ok(Inspection::Done { evidence: NOT_CHOSEN.into() });
+            return Ok(Inspection::Done { evidence: super::arm::NOT_CHOSEN.into() });
         }
-        let Some(host) = host_name(&ctx.lab.options) else { return Ok(Inspection::Done { evidence: NOT_CHOSEN.into() }) };
+        let Some(host) = host_name(&ctx.lab.options) else { return Ok(Inspection::Done { evidence: super::arm::NOT_CHOSEN.into() }) };
         let records = current_records(ctx).await?;
         if records.first().is_none_or(|r| r.value.is_empty()) {
             return Ok(Inspection::Needed { changes: vec![format!("Add a CNAME and two TXT records for {host} at your DNS provider, once Front Door is ready")] });
@@ -1086,18 +1097,18 @@ impl Step for JuiceWafDomain {
 
     async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
         if !chosen(ctx) {
-            return Ok(Inspection::Done { evidence: NOT_CHOSEN.into() });
+            return Ok(Inspection::Done { evidence: super::arm::NOT_CHOSEN.into() });
         }
-        let Some(host) = host_name(&ctx.lab.options) else { return Ok(Inspection::Done { evidence: NOT_CHOSEN.into() }) };
+        let Some(host) = host_name(&ctx.lab.options) else { return Ok(Inspection::Done { evidence: super::arm::NOT_CHOSEN.into() }) };
         let Some(domain) = ctx.get_opt_registered(&FrontDoor::of(ctx.api, ctx.lab).await?.domain_url(&host)).await? else {
             return Ok(Inspection::Needed { changes: vec![format!("Wait for Front Door to check {host} and issue its free certificate (from a few minutes up to an hour)")] });
         };
         let origin = format!("https://{host}");
         if validation(&domain) == "Approved" {
-            if matches!(juice::version_within(&origin, 8).await, Ok(v) if v == juice::VERSION) {
+            if matches!(juice::version_at(&host, 8, Dns::ThisComputer).await, Ok(v) if v == juice::VERSION) {
                 return Ok(Inspection::Done { evidence: done_text(&host) });
             }
-            if matches!(juice::version_by_public_dns(&host, 8).await, Ok(v) if v == juice::VERSION) {
+            if matches!(juice::version_at(&host, 8, Dns::Public).await, Ok(v) if v == juice::VERSION) {
                 return Ok(Inspection::Done { evidence: format!("Juice Shop answers at https://{host} through Azure Front Door's WAF on the internet, but this computer's DNS does not find {host}, so it does not open here. A DNS server on your network (such as Pi-hole, or your company's) probably answers for your domain itself: have it ask public DNS for {host} (in Pi-hole, the dnsmasq line server=/{host}/1.1.1.1), or turn on secure DNS in your browser. Perception tests from the internet, so this does not stop it.") });
             }
         }
@@ -1122,7 +1133,7 @@ impl Step for JuiceWafDomain {
                 return Err(format!("Front Door's check of {host} ended as {check}. Choose Continue hydrating: the app asks Front Door for a new _dnsauth value; then replace the value at your DNS provider."));
             }
             if check == "Approved" {
-                match juice::version_at(&origin).await {
+                match juice::version_at(&host, 30, Dns::ThisComputer).await {
                     Ok(v) if v == juice::VERSION => {
                         ctx.set_output("juiceWafHostUrl", &origin)?;
                         return Ok(format!("Juice Shop {} answers at {origin} through Azure Front Door's WAF. Next, in Perception > Approved targets, add {host} and verify it, then run Protect web app on it.", juice::VERSION));
@@ -1134,7 +1145,7 @@ impl Step for JuiceWafDomain {
                 // DNS answers for the domain itself (a home or company DNS server
                 // with its own records for it) or keeps an old answer:
                 // Perception tests from the internet.
-                if matches!(juice::version_by_public_dns(&host, 15).await, Ok(v) if v == juice::VERSION) {
+                if matches!(juice::version_at(&host, 15, Dns::Public).await, Ok(v) if v == juice::VERSION) {
                     ctx.set_output("juiceWafHostUrl", &origin)?;
                     return Ok(format!("Juice Shop {} answers at {origin} through Azure Front Door's WAF, reached through the address public DNS gives. This computer's DNS does not find {host}, so it does not open here: a DNS server on your network (such as Pi-hole, or your company's) probably answers for your domain itself. Have it ask public DNS for {host} (in Pi-hole, the dnsmasq line server=/{host}/1.1.1.1), or turn on secure DNS in your browser; Perception tests from the internet, so this does not stop it. Next, in Perception > Approved targets, add {host} and verify it, then run Protect web app on it.", juice::VERSION));
                 }
@@ -1255,14 +1266,14 @@ mod tests {
 
         // Placeholders entered before Front Door was there are wrong values, not done.
         let mut cname = rows[0].clone();
-        juice::judge(&mut cname, Some(&juice::Answer { cnames: vec!["juice-waf.azure-neostation.co.kr".into()], ..Default::default() }));
+        dns::judge(&mut cname, Some(&dns::Answer { cnames: vec!["juice-waf.azure-contoso.com".into()], ..Default::default() }));
         assert_eq!(cname.status, RecordStatus::Wrong);
         assert!(note(&cname).contains("not at Front Door"), "{}", note(&cname));
         let mut txt = rows[1].clone();
-        juice::judge(&mut txt, Some(&juice::Answer { texts: vec!["x".into()], ..Default::default() }));
+        dns::judge(&mut txt, Some(&dns::Answer { texts: vec!["x".into()], ..Default::default() }));
         assert_eq!(txt.status, RecordStatus::Wrong);
         let mut verify = rows[2].clone();
-        juice::judge(&mut verify, Some(&juice::Answer { texts: vec!["xxx".into()], ..Default::default() }));
+        dns::judge(&mut verify, Some(&dns::Answer { texts: vec!["xxx".into()], ..Default::default() }));
         assert_eq!(verify.status, RecordStatus::Wrong);
     }
 

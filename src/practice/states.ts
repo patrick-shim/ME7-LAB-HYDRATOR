@@ -1,7 +1,7 @@
 /** How far each practice is, in a few words: Overview's cards and the practice pages say the same. */
 
 import { mark, t } from "../i18n";
-import { juiceHostName } from "../lab-view";
+import { juiceHostName } from "../lab-options";
 import type { Practice } from "../menu";
 import type { DesktopAccess, LabProfile, LabStatus, ScenarioView, StepRecord } from "../types";
 

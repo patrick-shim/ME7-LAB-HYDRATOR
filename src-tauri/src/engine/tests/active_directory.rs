@@ -95,10 +95,6 @@ fn the_cost_follows_the_sizes_built_and_the_defender_plan() {
     assert_eq!(identity::recorded_usd(&journal, "abc123").unwrap(), identity::MOST_USD);
     journal.set_output("abc123", identity::MDE_KEY, "servers").unwrap();
     assert_eq!(identity::recorded_usd(&journal, "abc123").unwrap(), identity::MOST_USD - 20);
-    // The window shows the same numbers.
-    let app = include_str!("../../../../src/OptionsPage.tsx");
-    let view = include_str!("../../../../src/lab-view.ts");
-    assert!(view.contains(&format!("IDENTITY_MONTHLY_USD = {};", identity::MONTHLY_USD)) && app.contains(&format!("IDENTITY_MOST_USD = {};", identity::MOST_USD)));
 
     // Save cost prices the servers as they were built.
     journal.record("abc123", identity::SERVERS_STEP, &Change::Created { label: "Active Directory resource group rg-e7lab-abc123-identity".into(), delete_url: format!("https://management.azure.com/subscriptions/{SUB}/{RG}api-version=2021-04-01"), purge_url: None }).unwrap();
@@ -119,8 +115,8 @@ fn each_server_tries_its_sizes_in_order_and_keeps_the_one_it_was_built_as() {
     assert_eq!(ws[1].name, "Standard_D2als_v6");
     assert!(identity::SIZES.iter().all(|(name, ..)| dc.iter().any(|s| s.name == *name)), "every priced size is one the domain controller may take");
 
-    assert!(identity::no_room("SkuNotAvailable: The requested size is not available"));
-    assert!(!identity::no_room("InvalidTemplate"));
+    assert!(crate::engine::deployment::no_room("SkuNotAvailable: The requested size is not available"));
+    assert!(!crate::engine::deployment::no_room("InvalidTemplate"));
     let refused = "RequestDisallowedByPolicy: Resource 'vm-e7lab-abc123-dc' was disallowed by policy. Reasons: 'The vmSize Standard_D2as_v6 is not allowed'.";
     assert!(identity::size_refused(refused, "Standard_D2as_v6"));
     assert!(!identity::size_refused("RequestDisallowedByPolicy: Resource 'nsg-e7lab-abc123-identity' was disallowed by policy 'Deny NSG rules'.", "Standard_D2as_v6"), "not about the size: another size will not help");
@@ -955,7 +951,7 @@ async fn signals_azure_cannot_run_as_the_employee_run_as_system() {
 // ---------------------------------------------------------------- the scenarios page
 
 fn watched(journal: &Journal) {
-    for step in ["perception-ready", identity::SERVERS_STEP, identity::DOMAIN_STEP, identity::SENSOR_STEP] {
+    for step in ["perception-agents", identity::SERVERS_STEP, identity::DOMAIN_STEP, identity::SENSOR_STEP] {
         journal.set_step("abc123", step, StepState::Done, "").unwrap();
     }
 }
@@ -967,7 +963,7 @@ fn the_playbooks_take_what_the_lab_domain_gives() {
     let journal = Journal::in_memory().unwrap();
     let options = ad_lab().options;
     let get = |v: &scenario_view::ScenarioView, name: &str| v.playbooks.iter().find(|p| p.name == name).cloned().unwrap();
-    journal.set_step("abc123", "perception-ready", StepState::Done, "").unwrap();
+    journal.set_step("abc123", "perception-agents", StepState::Done, "").unwrap();
     let view = scenario_view::view(&journal, "abc123", "sub-1", &options).unwrap();
     let paths = get(&view, scenario_view::IDENTITY_PATHS);
     assert_eq!(paths.state, "waiting");
@@ -1051,7 +1047,7 @@ async fn dehydrate_removes_the_domain_and_the_sensor_record() {
     assert_eq!(api.calls_matching(Method::Delete, "identities/sensors/sensor-1").len(), 1);
     assert!(report.removed.iter().any(|r| r == "Defender for Identity sensor record of e7dc-abc123"), "{:?}", report.removed);
     let devices = report.residuals.iter().find(|r| r.label.starts_with("Defender for Endpoint device records of e7dc-abc123")).expect("named");
-    assert_eq!(devices.kind(), teardown::ResidualKind::Note, "costs nothing, not a failure");
+    assert_eq!(devices.kind(), super::ResidualKind::Note, "costs nothing, not a failure");
     assert!(journal.open_entries("abc123").unwrap().is_empty());
     assert!(journal.output("abc123", identity::SENSOR_ID_KEY).unwrap().is_none());
 }
@@ -1074,7 +1070,7 @@ async fn the_sensor_record_stays_while_the_servers_are_still_in_azure() {
     assert_eq!(journal.output("abc123", identity::SENSOR_ID_KEY).unwrap().as_deref(), Some("sensor-1"));
     // Said, with Save cost's own button: servers that still run are not passed over in silence.
     let left = report.residuals.iter().find(|r| r.label == "Active Directory resource group rg-e7lab-abc123-identity").expect("named");
-    assert_eq!(left.kind(), teardown::ResidualKind::Failed, "{left:?}");
+    assert_eq!(left.kind(), super::ResidualKind::Failed, "{left:?}");
     assert!(left.reason.starts_with("Not removed: it is still in Azure") && left.reason.ends_with("Choose Save cost again."), "{}", left.reason);
     // Once Azure no longer has the group, the record goes.
     crate::engine::remove_billable(&ad_lab(), &api, &journal, &[], |_| {}).await.unwrap();
@@ -1093,22 +1089,22 @@ async fn a_group_that_cannot_be_read_after_its_delete_leaves_the_dehydrate_not_c
         journal.set_step("abc123", step, StepState::Done, "").unwrap();
     }
     journal.set_output("abc123", identity::SENSOR_ID_KEY, "sensor-1").unwrap();
-    let mut report = teardown::DehydrateReport { removed: vec![], residuals: vec![] };
+    let mut report = super::DehydrateReport { removed: vec![], residuals: vec![] };
     api.expect(Method::Get, RG, 503, json!({"error": {"code": "ServiceUnavailable", "message": "The service is unavailable."}}));
     teardown::identity_gone(&ad_lab(), &api, &journal, &mut report, "Choose Dehydrate lab again.").await.unwrap();
     assert!(api.calls_matching(Method::Delete, "identities/sensors").is_empty(), "not deleted on a guess");
     let unread = report.residuals.iter().find(|r| r.label == "Could not check: Active Directory resource group rg-e7lab-abc123-identity").expect("named");
-    assert_eq!(unread.kind(), teardown::ResidualKind::Unknown);
+    assert_eq!(unread.kind(), super::ResidualKind::Unknown);
     assert!(unread.reason.starts_with("Not read (") && unread.reason.ends_with("Choose Dehydrate lab again."), "{}", unread.reason);
-    assert_eq!(teardown::not_searched(&report), 1, "a place that was not read: Not confirmed clean");
-    assert_eq!(teardown::not_removed(&report), 1, "Remove tenant setup waits for it");
+    assert_eq!(super::not_searched(&report), 1, "a place that was not read: Not confirmed clean");
+    assert_eq!(super::not_removed(&report), 1, "Remove tenant setup waits for it");
     assert_eq!(journal.output("abc123", identity::SENSOR_ID_KEY).unwrap().as_deref(), Some("sensor-1"), "kept for the next Dehydrate");
     // The servers may still be in Azure, so the command line does not end as if nothing billable were left.
     let said = crate::cli::headlines("dehydrate", &serde_json::to_value(&report).unwrap()).unwrap_err();
     assert_eq!(said, "Could not check whether anything still costs money. Could not search every place that may hold the lab's objects.");
 
     // A line about the group that is already there (its delete failed) is not said twice.
-    let mut report = teardown::DehydrateReport { removed: vec![], residuals: vec![teardown::Residual { label: "Active Directory resource group rg-e7lab-abc123-identity".into(), reason: "Azure refused the delete.".into(), portal_url: None }] };
+    let mut report = super::DehydrateReport { removed: vec![], residuals: vec![super::Residual { label: "Active Directory resource group rg-e7lab-abc123-identity".into(), reason: "Azure refused the delete.".into(), portal_url: None }] };
     api.expect(Method::Get, RG, 200, json!({"properties": {"provisioningState": "Succeeded"}}));
     teardown::identity_gone(&ad_lab(), &api, &journal, &mut report, "Choose Dehydrate lab again.").await.unwrap();
     assert_eq!(report.residuals.len(), 1, "{:?}", report.residuals);
@@ -1117,7 +1113,7 @@ async fn a_group_that_cannot_be_read_after_its_delete_leaves_the_dehydrate_not_c
     // button, as the line's last sentence does: never Continue hydrating,
     // which would build again what the cleanup removes.
     for (again, button) in [("Choose Dehydrate lab again.", "Dehydrate lab again"), ("Choose Save cost again.", "Save cost again"), ("Choose Remove Active Directory again.", "Remove Active Directory again")] {
-        let mut report = teardown::DehydrateReport { removed: vec![], residuals: vec![] };
+        let mut report = super::DehydrateReport { removed: vec![], residuals: vec![] };
         api.expect(Method::Get, RG, 429, json!({"error": {"code": "TooManyRequests", "message": "Too many requests."}}));
         teardown::identity_gone(&ad_lab(), &api, &journal, &mut report, again).await.unwrap();
         assert_eq!(report.residuals.len(), 1, "{:?}", report.residuals);
@@ -1130,7 +1126,7 @@ async fn a_group_that_cannot_be_read_after_its_delete_leaves_the_dehydrate_not_c
     assert!(api.calls_matching(Method::Delete, "identities/sensors").is_empty(), "still not deleted on a guess");
 
     // Read, and gone: the sensor record is deleted as before.
-    let mut report = teardown::DehydrateReport { removed: vec![], residuals: vec![] };
+    let mut report = super::DehydrateReport { removed: vec![], residuals: vec![] };
     teardown::identity_gone(&ad_lab(), &api, &journal, &mut report, "Choose Dehydrate lab again.").await.unwrap();
     assert_eq!(api.calls_matching(Method::Delete, "identities/sensors/sensor-1").len(), 1);
 }
@@ -1144,7 +1140,7 @@ async fn a_sensor_record_graph_keeps_is_left_to_the_portal() {
     api.expect(Method::Delete, "identities/sensors/sensor-1", 400, json!({ "error": { "code": "BadRequest", "message": "Sensor is busy" } }));
     let report = dehydrate(&ad_lab(), &api, &journal, &[], |_| {}).await.unwrap();
     let left = report.residuals.iter().find(|r| r.label == "Defender for Identity sensor record of e7dc-abc123").expect("named");
-    assert_eq!(left.kind(), teardown::ResidualKind::Portal);
+    assert_eq!(left.kind(), super::ResidualKind::Portal);
     assert_eq!(left.portal_url.as_deref(), Some(identity::SENSORS_PORTAL));
 }
 
@@ -1160,7 +1156,7 @@ async fn a_sensor_graph_never_showed_is_looked_up_or_left_to_the_portal() {
     let report = dehydrate(&ad_lab(), &api, &journal, &[], |_| {}).await.unwrap();
     assert!(api.calls_matching(Method::Delete, SENSORS).is_empty());
     let left = report.residuals.iter().find(|r| r.label == "Defender for Identity sensor record of e7dc-abc123").expect("named");
-    assert_eq!(left.kind(), teardown::ResidualKind::Portal);
+    assert_eq!(left.kind(), super::ResidualKind::Portal);
     assert!(report.residuals.iter().any(|r| r.label.starts_with("Defender for Endpoint device records of e7dc-abc123")));
     assert!(journal.output("abc123", identity::SENSOR_ID_KEY).unwrap().is_none());
 
@@ -1181,7 +1177,7 @@ async fn the_sensor_record_stays_while_the_servers_do() {
     let api = FakeApi::lenient();
     let journal = Journal::in_memory().unwrap();
     record_built(&journal);
-    let (removed, left) = identity::after_dehydrate(&api, &journal, "abc123").await.unwrap();
+    let (removed, left) = identity::after_dehydrate(&api, &journal, "abc123", "Choose Dehydrate lab again.").await.unwrap();
     assert!(removed.is_empty() && left.is_empty());
     assert!(api.calls.lock().unwrap().is_empty());
 }
@@ -1257,7 +1253,7 @@ async fn remove_active_directory_finds_the_group_built_elsewhere() {
     let report = crate::engine::remove_identity(&ad_lab(), &api, &journal, |_| {}).await.unwrap();
     assert!(api.calls_matching(Method::Delete, "").is_empty());
     let left = report.residuals.iter().find(|r| r.label == "Active Directory resource group rg-e7lab-abc123-identity").expect("named");
-    assert_eq!(left.kind(), teardown::ResidualKind::Note);
+    assert_eq!(left.kind(), super::ResidualKind::Note);
 
     // Nothing there at all: nothing to do, and nothing failed.
     let api = FakeApi::lenient();
@@ -1298,7 +1294,7 @@ async fn a_domain_built_elsewhere_has_its_sensor_record_removed_too() {
     let report = crate::engine::remove_identity(&ad_lab(), &api, &journal, |_| {}).await.unwrap();
     let left = report.residuals.iter().find(|r| r.label == "Defender for Identity sensor record of e7dc-abc123").expect("named");
     assert!(left.reason.contains("cannot tell whether e7dc-abc123 has a sensor record"), "{}", left.reason);
-    assert_eq!(left.kind(), teardown::ResidualKind::Portal);
+    assert_eq!(left.kind(), super::ResidualKind::Portal);
     assert!(journal.output("abc123", identity::SENSOR_ID_KEY).unwrap().is_none());
 }
 
@@ -1379,7 +1375,7 @@ async fn removing_the_juice_home_deletes_its_empty_group() {
     let report = dehydrate(&lab(), &api, &journal, &[], |_| {}).await.unwrap();
     assert!(api.calls_matching(Method::Delete, SHARED).is_empty());
     let left = report.residuals.iter().find(|r| r.label == "Resource group rg-e7lab-shared").expect("named");
-    assert_eq!(left.kind(), teardown::ResidualKind::Note);
+    assert_eq!(left.kind(), super::ResidualKind::Note);
 
     // A group the app did not make: never deleted.
     let api = FakeApi::lenient();
@@ -1477,4 +1473,21 @@ async fn a_domain_built_elsewhere_is_said_to_cost_money_when_the_option_is_off()
         let Inspection::Done { evidence } = IdentityServers.inspect(&ctx).await.unwrap() else { panic!("expected Done") };
         assert_eq!(evidence.contains("costs money"), costs, "{evidence}");
     }
+}
+
+/// Microsoft did not answer: the sensor's id stays noted, so the next
+/// Dehydrate deletes the record, and the line says to choose it again.
+#[tokio::test]
+async fn a_sensor_record_microsoft_did_not_delete_yet_is_deleted_the_next_time() {
+    let journal = Journal::in_memory().unwrap();
+    journal.set_output("abc123", identity::SENSOR_ID_KEY, "s-1").unwrap();
+    let api = FakeApi::lenient();
+    api.expect(Method::Delete, "identities/sensors/s-1", 503, json!({ "error": { "code": "ServiceUnavailable", "message": "Try again later." } }));
+    let (removed, left) = identity::after_dehydrate(&api, &journal, "abc123", "Choose Dehydrate lab again.").await.unwrap();
+    assert!(removed.is_empty());
+    assert!(left[0].1.starts_with("Not deleted yet (") && left[0].1.ends_with("Choose Dehydrate lab again."), "{left:?}");
+    assert_eq!(journal.output("abc123", identity::SENSOR_ID_KEY).unwrap().as_deref(), Some("s-1"));
+    let (removed, _) = identity::after_dehydrate(&FakeApi::lenient(), &journal, "abc123", "Choose Dehydrate lab again.").await.unwrap();
+    assert_eq!(removed, ["Defender for Identity sensor record of e7dc-abc123"]);
+    assert!(journal.output("abc123", identity::SENSOR_ID_KEY).unwrap().is_none());
 }

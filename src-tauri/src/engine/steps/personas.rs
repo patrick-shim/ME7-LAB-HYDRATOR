@@ -2,7 +2,7 @@
 //! Temporary Access Pass policy they sign in with.
 
 use super::roles::azure_role;
-use super::{enc, s};
+use super::{enc, field};
 use crate::api::{ApiError, Method, GRAPH};
 use crate::engine::journal::Change;
 use crate::engine::{find_one, Inspection, Reversibility, Step, StepCtx, StepInfo, StepMode};
@@ -68,7 +68,7 @@ async fn keep_persona_domain(ctx: &StepCtx<'_>) -> Result<(), String> {
     }
     for id in ids {
         if let Some(user) = ctx.api.get_opt(&format!("{GRAPH}/v1.0/users/{id}?$select=userPrincipalName")).await? {
-            if let Some((_, domain)) = s(&user, "userPrincipalName").split_once('@') {
+            if let Some((_, domain)) = field(&user, "userPrincipalName").split_once('@') {
                 return ctx.set_output(PERSONA_DOMAIN, domain);
             }
         }
@@ -97,7 +97,7 @@ impl LabGroup {
 
     /// Made by this app for this very lab (on this computer or another).
     fn marked(ctx: &StepCtx<'_>, group: &Value) -> bool {
-        s(group, "description") == crate::engine::sweep::group_marker(&ctx.lab.lab_id)
+        field(group, "description") == crate::engine::sweep::group_marker(&ctx.lab.lab_id)
     }
 }
 
@@ -118,8 +118,8 @@ impl Step for LabGroup {
         let name = ctx.lab.group_name();
         Ok(match LabGroup::find(ctx).await? {
             Some(group) => {
-                if ctx.output("groupId")?.as_deref() == Some(&s(&group, "id")) {
-                    Inspection::Done { evidence: format!("Group {name} exists ({}).", s(&group, "id")) }
+                if ctx.output("groupId")?.as_deref() == Some(&field(&group, "id")) {
+                    Inspection::Done { evidence: format!("Group {name} exists ({}).", field(&group, "id")) }
                 } else if LabGroup::marked(ctx, &group) {
                     Inspection::Needed { changes: vec![format!("Continue with group {name}, already made for this lab (by an earlier run that was cut off, or on another computer)")] }
                 } else {
@@ -137,7 +137,7 @@ impl Step for LabGroup {
             if !LabGroup::marked(ctx, &group) {
                 return Err(format!("A group named {name} exists but was not created by this lab."));
             }
-            let id = s(&group, "id");
+            let id = field(&group, "id");
             ctx.adopt(&label, &format!("{GRAPH}/v1.0/groups/{id}"), Some(&format!("{GRAPH}/v1.0/directory/deletedItems/{id}")))?;
             ctx.set_output("groupId", &id)?;
             return Ok(format!("Continuing with group {name}, already made for this lab."));
@@ -166,7 +166,7 @@ impl Step for LabGroup {
                 return Err(e.to_string());
             }
         };
-        let id = s(&group, "id");
+        let id = field(&group, "id");
         ctx.created(entry, &label, &id, &format!("{GRAPH}/v1.0/groups/{{id}}"), Some(&format!("{GRAPH}/v1.0/directory/deletedItems/{{id}}")))?;
         ctx.set_output("groupId", &id)?;
         Ok(format!("Created group {name}."))
@@ -189,7 +189,7 @@ enum PersonaOwner {
 /// Whose a persona account with the lab's name is, by the marker the app
 /// sets on the users it creates.
 fn persona_owner(ctx: &StepCtx<'_>, user: &Value) -> PersonaOwner {
-    let marker = s(user, "employeeType");
+    let marker = field(user, "employeeType");
     if marker == crate::engine::sweep::user_marker(&ctx.lab.lab_id) {
         return PersonaOwner::ThisLab;
     }
@@ -219,7 +219,7 @@ impl Step for Personas {
     async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
         let mut missing = Vec::new();
         let members: Option<Vec<String>> = match ctx.output("groupId")? {
-            Some(group) => Some(ctx.api.list(&format!("{GRAPH}/v1.0/groups/{group}/members?$select=id")).await?.iter().map(|m| s(m, "id")).collect()),
+            Some(group) => Some(ctx.api.list(&format!("{GRAPH}/v1.0/groups/{group}/members?$select=id")).await?.iter().map(|m| field(m, "id")).collect()),
             None => None,
         };
         // Lab users whose sign-in is turned off: said, never changed (an admin
@@ -232,7 +232,7 @@ impl Step for Personas {
                     if user.get("accountEnabled").and_then(Value::as_bool) == Some(false) {
                         blocked.push(upn.clone());
                     }
-                    if ctx.output(&format!("user:{}", persona.alias))?.as_deref() != Some(&s(&user, "id")) {
+                    if ctx.output(&format!("user:{}", persona.alias))?.as_deref() != Some(&field(&user, "id")) {
                         match persona_owner(ctx, &user) {
                             PersonaOwner::ThisLab => {
                                 missing.push(format!("Continue with {upn}, already made for this lab (by an earlier run that was cut off, or on another computer)"));
@@ -257,7 +257,7 @@ impl Step for Personas {
                             }
                         }
                     }
-                    if members.as_ref().is_some_and(|m| !m.contains(&s(&user, "id"))) {
+                    if members.as_ref().is_some_and(|m| !m.contains(&field(&user, "id"))) {
                         missing.push(format!("Add {upn} to {}", ctx.lab.group_name()));
                     }
                 }
@@ -282,12 +282,12 @@ impl Step for Personas {
         let group_id = ctx.require_output("groupId")?;
         keep_persona_domain(ctx).await?;
         let org = find_one(ctx.api, &format!("{GRAPH}/v1.0/organization?$select=countryLetterCode")).await?;
-        let usage_location = org.map(|o| s(&o, "countryLetterCode")).filter(|c| c.len() == 2).unwrap_or_else(|| "US".into());
+        let usage_location = org.map(|o| field(&o, "countryLetterCode")).filter(|c| c.len() == 2).unwrap_or_else(|| "US".into());
         let mut created = 0;
         for persona in selected_personas(ctx) {
             let upn = upn(ctx, persona);
             if let Some(user) = ctx.api.get_opt(&format!("{GRAPH}/v1.0/users/{}?$select=id,employeeType", enc(&upn))).await? {
-                let id = s(&user, "id");
+                let id = field(&user, "id");
                 let key = format!("user:{}", persona.alias);
                 if ctx.output(&key)?.as_deref() != Some(id.as_str()) {
                     // Never take over anyone else's account with the same name.
@@ -325,7 +325,7 @@ impl Step for Personas {
                     return Err(e.to_string());
                 }
             };
-            let id = s(&user, "id");
+            let id = field(&user, "id");
             ctx.created(entry, &label, &id, &delete_tpl, Some(&purge_tpl))?;
             ctx.set_output(&format!("user:{}", persona.alias), &id)?;
             add_member(ctx, &group_id, &id).await?;
@@ -491,11 +491,11 @@ impl Step for TapPolicy {
     async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
         let group_id = ctx.require_output("groupId")?;
         let policy = ctx.api.get(&format!("{GRAPH}{TAP_URL}")).await?;
-        let enabled = s(&policy, "state") == "enabled";
+        let enabled = field(&policy, "state") == "enabled";
         let targeted = policy
             .get("includeTargets")
             .and_then(Value::as_array)
-            .is_some_and(|t| t.iter().any(|x| s(x, "id") == "all_users" || s(x, "id") == group_id));
+            .is_some_and(|t| t.iter().any(|x| field(x, "id") == "all_users" || field(x, "id") == group_id));
         Ok(if enabled && targeted {
             Inspection::Done { evidence: "Temporary Access Pass is enabled for the lab group.".into() }
         } else {
@@ -521,11 +521,11 @@ impl Step for TapPolicy {
             .collect();
         // A disabled policy carries Microsoft's default all_users target. Turning
         // it on as is would allow passes for everyone: target the lab group only.
-        let disabled = s(&policy, "state") != "enabled";
+        let disabled = field(&policy, "state") != "enabled";
         if disabled {
-            targets.retain(|t| s(t, "id") != "all_users");
+            targets.retain(|t| field(t, "id") != "all_users");
         }
-        if !targets.iter().any(|t| s(t, "id") == group_id) {
+        if !targets.iter().any(|t| field(t, "id") == group_id) {
             targets.push(json!({ "targetType": "group", "id": group_id, "isRegistrationRequired": false }));
         }
         let prior = json!({
@@ -574,7 +574,7 @@ async fn call_new(ctx: &StepCtx<'_>, method: Method, url: &str, body: Option<Val
                 ctx.note(format!("Waiting for {what} to reach Microsoft Graph (attempt {attempt} of {})…", NEW_OBJECT_WAITS.len()));
                 crate::engine::stop::pause(&ctx.lab.lab_id, Duration::from_secs(NEW_OBJECT_WAITS[attempt - 1]))
                     .await
-                    .map_err(ApiError::Failed)?;
+                    .map_err(ApiError::failed)?;
             }
             other => return other,
         }

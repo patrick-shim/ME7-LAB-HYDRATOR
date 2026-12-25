@@ -9,6 +9,7 @@
 //! the lab changes tenant-wide settings, so the run says what it saw and goes
 //! on once you chose to. The answer is kept with the lab's options.
 
+use super::answers::field;
 use super::{Inspection, Reversibility, Step, StepCtx, StepInfo, StepMode};
 use crate::api::{ApiError, ARM, GRAPH};
 use async_trait::async_trait;
@@ -40,10 +41,6 @@ const ROLE_MINUTES_NEEDED: i64 = 120;
 /// lab: Microsoft's demo tenants come with a few dozen of each at most.
 const LAB_PEOPLE: i64 = 300;
 const LAB_DEVICES: i64 = 50;
-
-fn s(value: &Value, key: &str) -> String {
-    value.get(key).and_then(Value::as_str).unwrap_or_default().to_owned()
-}
 
 /// `*` in an Azure action matches any run of characters, case ignored.
 pub fn action_matches(pattern: &str, action: &str) -> bool {
@@ -86,7 +83,7 @@ async fn global_admin(ctx: &StepCtx<'_>, found: &mut Findings) -> bool {
             return true;
         }
     };
-    if roles.iter().any(|r| s(r, "roleTemplateId").eq_ignore_ascii_case(GLOBAL_ADMIN)) {
+    if roles.iter().any(|r| field(r, "roleTemplateId").eq_ignore_ascii_case(GLOBAL_ADMIN)) {
         found.ready.push(format!("{who} is an active Global Administrator"));
         // An activation through PIM ends: say so when it ends before a full run would.
         let me = &ctx.lab.operator_id;
@@ -96,8 +93,8 @@ async fn global_admin(ctx: &StepCtx<'_>, found: &mut Findings) -> bool {
         if let Ok(active) = api.list(&format!("{GRAPH}/v1.0/roleManagement/directory/roleAssignmentScheduleInstances?$filter=principalId%20eq%20'{me}'")).await {
             let ends = active
                 .iter()
-                .filter(|a| s(a, "roleDefinitionId").eq_ignore_ascii_case(GLOBAL_ADMIN))
-                .map(|a| s(a, "endDateTime"))
+                .filter(|a| field(a, "roleDefinitionId").eq_ignore_ascii_case(GLOBAL_ADMIN))
+                .map(|a| field(a, "endDateTime"))
                 .collect::<Vec<_>>();
             // A permanent assignment (no end) among them: nothing ends.
             if !ends.is_empty() && ends.iter().all(|e| !e.is_empty()) {
@@ -117,7 +114,7 @@ async fn global_admin(ctx: &StepCtx<'_>, found: &mut Findings) -> bool {
         && api
             .list(&format!("{GRAPH}/v1.0/roleManagement/directory/roleEligibilityScheduleInstances?$filter=principalId%20eq%20'{me}'"))
             .await
-            .is_ok_and(|list| list.iter().any(|r| s(r, "roleDefinitionId").eq_ignore_ascii_case(GLOBAL_ADMIN)));
+            .is_ok_and(|list| list.iter().any(|r| field(r, "roleDefinitionId").eq_ignore_ascii_case(GLOBAL_ADMIN)));
     found.stops.push(if eligible {
         format!("{who} is not an active Global Administrator right now. Privileged Identity Management lists the role for you: activate it (Entra admin center > Identity governance > Privileged Identity Management > My roles > Global Administrator > Activate, for at least 4 hours), then choose Sign in again on Connect and Re-check here.")
     } else {
@@ -148,11 +145,11 @@ async fn subscription(ctx: &StepCtx<'_>, found: &mut Findings, global_admin: boo
             return;
         }
     };
-    let name = match s(&sub, "displayName") {
+    let name = match field(&sub, "displayName") {
         n if n.is_empty() => id.clone(),
         n => n,
     };
-    match s(&sub, "state").as_str() {
+    match field(&sub, "state").as_str() {
         "Enabled" => found.ready.push(format!("subscription \"{name}\" is switched on")),
         "PastDue" => found.notes.push(format!("Payment for the Azure subscription \"{name}\" is overdue. It works for now, but Azure may switch it off: Azure portal > Subscriptions > {name} says why.")),
         "Warned" => found.notes.push(format!("Azure is about to switch off the subscription \"{name}\" (its credit or payment ran out). Azure portal > Subscriptions > {name} says why; fix it there before the lab grows.")),
@@ -210,7 +207,7 @@ fn owner_help(ctx: &StepCtx<'_>, global_admin: bool, name: &str) -> String {
 async fn conditional_access(ctx: &StepCtx<'_>, found: &mut Findings) {
     let Ok(policies) = ctx.api.list(&format!("{GRAPH}/v1.0/identity/conditionalAccess/policies")).await else { return };
     let group = ctx.output("groupId").ok().flatten().unwrap_or_default();
-    for policy in policies.iter().filter(|p| s(p, "state") == "enabled") {
+    for policy in policies.iter().filter(|p| field(p, "state") == "enabled") {
         let users = policy.pointer("/conditions/users").cloned().unwrap_or_default();
         let list = |key: &str| -> Vec<String> { users.get(key).and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect()).unwrap_or_default() };
         if !list("includeUsers").iter().any(|u| u.eq_ignore_ascii_case("All")) {
@@ -232,9 +229,9 @@ async fn conditional_access(ctx: &StepCtx<'_>, found: &mut Findings) {
         };
         found.notes.push(format!(
             "Conditional Access policy \"{}\" applies to every user and {what}, so the lab users may sign in only on the lab desktop, not on this computer. To use them here, add the lab group {} to that policy's exclusions (Entra admin center > Protection > Conditional Access > {} > Users > Exclude). The app does not change your policies.",
-            s(policy, "displayName"),
+            field(policy, "displayName"),
             ctx.lab.group_name(),
-            s(policy, "displayName")
+            field(policy, "displayName")
         ));
     }
 }
@@ -263,7 +260,7 @@ async fn production(ctx: &StepCtx<'_>, found: &mut Findings) -> Result<(), Strin
             Value::Null
         }
     };
-    let named = org.get("verifiedDomains").and_then(Value::as_array).and_then(|d| d.iter().find(|d| d.get("isDefault").and_then(Value::as_bool) == Some(true))).map(|d| s(d, "name").to_ascii_lowercase()).filter(|d| !d.is_empty());
+    let named = org.get("verifiedDomains").and_then(Value::as_array).and_then(|d| d.iter().find(|d| d.get("isDefault").and_then(Value::as_bool) == Some(true))).map(|d| field(d, "name").to_ascii_lowercase()).filter(|d| !d.is_empty());
     let domain = match named {
         Some(domain) => {
             if !domain.ends_with(".onmicrosoft.com") {

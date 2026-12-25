@@ -168,7 +168,7 @@ async fn a_check_that_sees_nothing_yet_says_so_on_a_step_with_no_words_of_its_ow
     assert!(!confirm_guided(&lab(), &api, &journal, &NeverVisible, false).await.unwrap());
     let row = journal.steps("abc123").unwrap().into_iter().find(|r| r.step_id == "defender-urbac").unwrap();
     assert_eq!(row.state, StepState::WaitingForUser);
-    assert_eq!(row.message, "Not visible yet. Finish the steps below; the app checks again by itself, or choose Check now in a few minutes.");
+    assert_eq!(row.message, "Not done yet. Finish the steps below; the app checks again by itself, or choose Check now in a few minutes.");
 }
 
 #[tokio::test]
@@ -481,7 +481,7 @@ fn what_a_checked_step_says_about_its_check_is_true_during_a_run_and_after() {
     let waiting = [juice::DNS_WAITING, juice_waf::DNS_WAITING];
     let reasons = [juice::JuiceDns.info().why, juice_waf::JuiceWafDns.info().why];
     // The portal steps that are done once the tenant shows your change: the app sees that by itself.
-    let seen_done = ["defender-portal", "perception-readiness", "perception-ready", "operator-roles", "gsa-tenant"];
+    let seen_done = ["defender-portal", "operator-roles", "gsa-tenant"];
     let back: Vec<&str> = seen_done.iter().chain(&["juice-dns", "juice-waf-dns"]).map(|step| guides::for_step(step).last().unwrap().action).collect();
     for text in waiting.iter().chain(&reasons).chain(&back) {
         assert!(text.contains("by itself"), "{text}");
@@ -927,6 +927,7 @@ fn the_command_line_summary_counts_each_place_and_never_deletes() {
         info: StepInfo { id, est_monthly_usd: usd, ..secops::DefenderUrbac.info() },
         state: StepState::Pending,
         self_attested: false,
+        only_checks: false,
         guide: vec![],
         queries: vec![],
         message: String::new(),
@@ -1086,6 +1087,14 @@ fn only_a_lost_graph_sign_in_stops_everything() {
     assert!(!super::access_lost("GET /api/projects/p/assistants returned 401: Microsoft refused the sign-in token for https://lab.services.ai.azure.com, also a fresh one."));
     assert!(super::access_lost("Microsoft could not be reached (could not connect) at https://graph.microsoft.com. Check the network."));
     assert!(!super::access_lost("Microsoft could not be reached (could not connect) at https://management.azure.com. Check the network."));
+    // Blocked for Graph, or its app gone: no later step gets further.
+    use crate::auth::{AuthConfig, RefreshError, Resource};
+    let blocked = |resource| RefreshError::Refused(" Microsoft said: AADSTS53003: Access has been blocked by Conditional Access policies.".into()).message(resource);
+    assert!(super::access_lost(&blocked(Resource::Graph)) && super::access_lost(&blocked(Resource::GraphWrite)));
+    assert!(!super::access_lost(&blocked(Resource::Foundry)));
+    assert!(super::access_lost(&RefreshError::AppMissing(AuthConfig { tenant: "t".into(), client_id: "c".into() }).message(Resource::Azure)));
+    let consent = RefreshError::Refused(" Microsoft said: AADSTS65001: no consent.".into());
+    assert!(!super::access_lost(&consent.message(Resource::GraphWrite)), "a missing consent is for the steps that need it");
 }
 
 #[tokio::test]
@@ -1133,7 +1142,103 @@ async fn a_built_step_stays_built_when_the_run_stops_during_its_check() {
     assert!(super::stop::is_stopped(&err), "{err}");
     assert_eq!(journal.step_state(&lab.lab_id, "built").unwrap(), StepState::Done);
     let message = journal.steps(&lab.lab_id).unwrap().into_iter().find(|r| r.step_id == "built").unwrap().message;
-    assert_eq!(message, "Built. Not checked again, because the run stopped first.");
+    // It was read beside the other built steps: what it said stands.
+    assert_eq!(message, "ok");
+}
+
+/// A step whose place in the tenant a test sets: `there` says whether it is,
+/// building it puts it there, and may knock another one over.
+struct Piece {
+    id: &'static str,
+    needs: &'static [&'static str],
+    there: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    knocks_over: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    reads: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Piece {
+    fn new(id: &'static str, needs: &'static [&'static str], there: bool) -> Self {
+        Self { id, needs, there: std::sync::Arc::new(there.into()), knocks_over: None, reads: Default::default() }
+    }
+}
+
+#[async_trait::async_trait]
+impl Step for Piece {
+    fn info(&self) -> StepInfo {
+        StepInfo { id: self.id, title: self.id, depends_on: self.needs, mode: StepMode::Auto, ..secops::DefenderUrbac.info() }
+    }
+    async fn inspect(&self, _: &StepCtx<'_>) -> Result<Inspection, String> {
+        self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(if self.there.load(std::sync::atomic::Ordering::SeqCst) { Inspection::Done { evidence: "In place.".into() } } else { Inspection::Needed { changes: vec![] } })
+    }
+    async fn apply(&self, _: &StepCtx<'_>) -> Result<String, String> {
+        self.there.store(true, std::sync::atomic::Ordering::SeqCst);
+        if let Some(other) = &self.knocks_over {
+            other.store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+        Ok("Built.".into())
+    }
+}
+
+/// Runs the pieces and returns the steps the run worked on, in order: a
+/// built step that is passed over never shows as being worked on.
+async fn worked_on(journal: &Journal, pieces: Vec<Piece>) -> Vec<String> {
+    let steps: Vec<Box<dyn Step>> = pieces.into_iter().map(|piece| Box::new(piece) as Box<dyn Step>).collect();
+    let mut seen: Vec<String> = Vec::new();
+    hydrate(&lab(), &FakeApi::new(), journal, &steps, &[], |update| {
+        if update.state == StepState::Running && seen.last() != Some(&update.step_id) {
+            seen.push(update.step_id);
+        }
+    })
+    .await
+    .unwrap();
+    for step in &steps {
+        assert_eq!(journal.step_state("abc123", step.info().id).unwrap(), StepState::Done, "{}", step.info().id);
+    }
+    seen
+}
+
+/// Continue hydrating does not start over: what is built is looked at once,
+/// together, and the run goes straight to the step that is left.
+#[tokio::test]
+async fn continue_hydrating_goes_straight_to_what_is_left() {
+    let journal = Journal::in_memory().unwrap();
+    for id in ["one", "two"] {
+        journal.set_step("abc123", id, StepState::Done, "ok").unwrap();
+    }
+    let two = Piece::new("two", &["one"], true);
+    let reads = two.reads.clone();
+    assert_eq!(worked_on(&journal, vec![Piece::new("one", &[], true), two, Piece::new("three", &["two"], false)]).await, ["three"]);
+    assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 2, "once before the run built something, once after");
+    // Nothing is left: everything is looked at once, and nothing is worked on.
+    let again = Piece::new("two", &["one"], true);
+    let reads = again.reads.clone();
+    assert!(worked_on(&journal, vec![Piece::new("one", &[], true), again, Piece::new("three", &["two"], true)]).await.is_empty());
+    assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+/// What someone removed since is built again, and what needs it is looked at
+/// in its turn, after that.
+#[tokio::test]
+async fn a_step_removed_since_is_built_again_before_what_needs_it() {
+    let journal = Journal::in_memory().unwrap();
+    for id in ["one", "two", "three"] {
+        journal.set_step("abc123", id, StepState::Done, "ok").unwrap();
+    }
+    let pieces = vec![Piece::new("one", &[], false), Piece::new("two", &["one"], true), Piece::new("three", &[], true)];
+    assert_eq!(worked_on(&journal, pieces).await, ["one", "two"]);
+}
+
+/// A step the run passed over and then upset, without naming it as one it
+/// needs, is found at the end and put right in the same run.
+#[tokio::test]
+async fn a_built_step_the_run_itself_upset_is_put_right_before_the_run_ends() {
+    let journal = Journal::in_memory().unwrap();
+    journal.set_step("abc123", "one", StepState::Done, "ok").unwrap();
+    let one = Piece::new("one", &[], true);
+    let mut two = Piece::new("two", &[], false);
+    two.knocks_over = Some(one.there.clone());
+    assert_eq!(worked_on(&journal, vec![one, two]).await, ["two", "one"]);
 }
 
 /// A step the tenant shows as done, which notes something when it is seen so.
@@ -1239,4 +1344,70 @@ async fn a_stop_during_the_last_step_leaves_the_same_words() {
     hydrate(&lab, &api, &journal, &steps, &[], |_| {}).await.unwrap_err();
     let row = journal.steps("early2").unwrap().into_iter().find(|r| r.step_id == "settles").unwrap();
     assert_eq!(row.message, "The new deployment does not answer yet. Choose Continue hydrating to ask again.");
+}
+
+/// What needs a step built again at the end is looked at again after it: it
+/// may hold the id of the resource that is not there any more.
+#[tokio::test]
+async fn what_needs_a_step_built_again_at_the_end_is_looked_at_after_it() {
+    let journal = Journal::in_memory().unwrap();
+    for id in ["one", "three"] {
+        journal.set_step("abc123", id, StepState::Done, "ok").unwrap();
+    }
+    let one = Piece::new("one", &[], true);
+    let mut two = Piece::new("two", &[], false);
+    two.knocks_over = Some(one.there.clone());
+    let three = Piece::new("three", &["one"], true);
+    assert_eq!(worked_on(&journal, vec![one, two, three]).await, ["two", "one", "three"]);
+}
+
+/// A step in place that notes a value another step reads (the id of
+/// something a colleague made again).
+struct NotesAnId;
+
+#[async_trait::async_trait]
+impl Step for NotesAnId {
+    fn info(&self) -> StepInfo {
+        StepInfo { id: "one", depends_on: &[], mode: StepMode::Auto, ..secops::DefenderUrbac.info() }
+    }
+    async fn inspect(&self, _: &StepCtx<'_>) -> Result<Inspection, String> {
+        Ok(Inspection::Done { evidence: "In place.".into() })
+    }
+    async fn found_done(&self, ctx: &StepCtx<'_>, _: &str) -> Result<(), String> {
+        ctx.set_output("theId", "new-1")
+    }
+    async fn apply(&self, _: &StepCtx<'_>) -> Result<String, String> {
+        Ok("Applied.".into())
+    }
+}
+
+/// The built steps are read side by side, so one that needs a value noted
+/// only then was read too early: it gets its own turn. With nothing new to
+/// note, both are passed over.
+#[tokio::test]
+async fn a_step_read_before_the_value_it_needs_was_noted_gets_its_own_turn() {
+    let journal = Journal::in_memory().unwrap();
+    for id in ["one", "two"] {
+        journal.set_step("abc123", id, StepState::Done, "ok").unwrap();
+    }
+    for reads_by_then in [2, 1] {
+        let two = Piece::new("two", &["one"], true);
+        let reads = two.reads.clone();
+        let steps: Vec<Box<dyn Step>> = vec![Box::new(NotesAnId), Box::new(two)];
+        hydrate(&lab(), &FakeApi::new(), &journal, &steps, &[], |_| {}).await.unwrap();
+        assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), reads_by_then);
+    }
+}
+
+/// Not in place, and what it needs was still settling in its turn: it is
+/// built once that is done, in the same run.
+#[tokio::test(start_paused = true)]
+async fn a_step_gone_whose_need_settles_at_the_end_is_built_in_the_same_run() {
+    let journal = Journal::in_memory().unwrap();
+    journal.set_step("abc123", "two", StepState::Done, "ok").unwrap();
+    let steps: Vec<Box<dyn Step>> = vec![Box::new(Settles { asked: 0.into(), ready_after: 2 }), Box::new(Piece::new("two", &["settles"], false))];
+    let mut worked = false;
+    hydrate(&lab(), &FakeApi::new(), &journal, &steps, &[], |update| worked |= update.step_id == "two" && update.state == StepState::Running).await.unwrap();
+    assert_eq!(journal.step_state("abc123", "settles").unwrap(), StepState::Done);
+    assert!(worked, "built again, not left as done");
 }

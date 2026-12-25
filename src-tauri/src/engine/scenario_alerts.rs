@@ -113,9 +113,9 @@ pub fn lines(alerts: &SignalAlerts) -> Vec<String> {
     let mut out = vec![format!("SIGNAL_ALERTS set of {}", alerts.signals_at)];
     for kind in &alerts.kinds {
         let what = match kind.kind.as_str() {
-            "endpoint" => "the endpoint detection test",
-            "cloud" => "Defender for Cloud's sample alerts",
-            _ => "the test phish, once you report it in Outlook",
+            "endpoint" => r"the endpoint detection test (Defender for Endpoint, MDE)",
+            "cloud" => r"Defender for Cloud's sample alerts (MDC)",
+            _ => r"the test phish, once you report it in Outlook (Defender for Office 365, MDO)",
         };
         out.push(match (&kind.last, kind.count) {
             (Some(last), count) if count > 0 => format!("ALERTS {} {count} | {what}, newest {last}", kind.kind),
@@ -218,8 +218,8 @@ mod tests {
         let alerts = SignalAlerts { signals_at: "2026-12-19 01:16".into(), kinds };
         let lines = lines(&alerts);
         assert_eq!(lines[0], "SIGNAL_ALERTS set of 2026-12-19 01:16");
-        assert_eq!(lines[1], "ALERTS endpoint 0 | the endpoint detection test: none yet");
-        assert_eq!(lines[2], "ALERTS cloud 104 | Defender for Cloud's sample alerts, newest 2026-12-18T16:15:59Z");
+        assert_eq!(lines[1], "ALERTS endpoint 0 | the endpoint detection test (Defender for Endpoint, MDE): none yet");
+        assert_eq!(lines[2], "ALERTS cloud 104 | Defender for Cloud's sample alerts (MDC), newest 2026-12-18T16:15:59Z");
         assert!(lines[4].starts_with("NOTE "));
         // The test was repeated: the first one's alert is the one to use, not something to wait for.
         let repeated = by_kind(&json!({ "results": [{ "Kind": "endpoint", "Alerts": 0, "Earlier": 1, "Last": "2026-12-25T07:44:59Z" }] }), &["endpoint".into()]);

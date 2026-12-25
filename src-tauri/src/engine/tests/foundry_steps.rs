@@ -93,7 +93,7 @@ async fn the_agent_step_waits_for_its_foundry_resource_and_its_new_address() {
     impl crate::api::Api for NoDns<'_> {
         async fn send(&self, method: Method, url: &str, body: Option<serde_json::Value>) -> Result<crate::api::ApiResponse, crate::api::ApiError> {
             if url.contains("services.ai.azure.com") {
-                return Err(crate::api::ApiError::Failed(format!("Microsoft could not be reached (could not connect) at {}.", "https://aif-e7lab-abc123.services.ai.azure.com")));
+                return Err(crate::api::ApiError::failed(format!("Microsoft could not be reached (could not connect) at {}.", "https://aif-e7lab-abc123.services.ai.azure.com")));
             }
             self.0.send(method, url, body).await
         }

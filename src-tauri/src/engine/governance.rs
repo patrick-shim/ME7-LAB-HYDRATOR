@@ -203,7 +203,7 @@ impl Step for PurviewDspm {
                     }
                     // A PowerShell policy on this PC: say so, or the step
                     // looks like an ordinary portal step with no reason.
-                    Err(crate::api::ApiError::Failed(why)) if why.starts_with(crate::bootstrap::SCRIPT_POLICY) => ctx.note(why.clone()),
+                    Err(crate::api::ApiError::Failed(why)) if why.starts_with(crate::bootstrap::SCRIPT_POLICY) => ctx.note(why.to_string()),
                     Err(_) => {}
                 }
             }

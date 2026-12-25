@@ -3,9 +3,13 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { HydratePage, Timeline } from "./HydratePage";
 import { areaProgress } from "./journey";
 import { runStatus } from "./lab-view";
+import type { TurnActions } from "./components/YourTurn";
 import type { DnsRecord, LabProfile, Operation, PlannedStep } from "./types";
 
 const lab = { labId: "abc123", tenant: "contoso.onmicrosoft.com", defaultDomain: "contoso.onmicrosoft.com", options: null } as LabProfile;
+
+/** What the boxes of the steps that wait for you do: nothing, here. */
+const actions = (set: Partial<TurnActions> = {}): TurnActions => ({ busy: null, checking: null, locked: false, hydrating: false, held: false, onPortal: () => undefined, onVerify: () => undefined, onHydrate: () => undefined, onError: () => undefined, ...set });
 
 /** A step Lab options turned off whose earlier build is still in the lab. */
 const left: PlannedStep = {
@@ -18,8 +22,8 @@ function timeline(locked: boolean, operation: Operation | null) {
   const plan = [left];
   const run = runStatus(plan, {}, operation);
   return renderToStaticMarkup(<Timeline plan={plan} states={{}} live={{}} lab={lab} run={run} rows={{ current: {} }} areas={{ current: {} }} stepStarted={{}} now={0} checks={{}}
-    busy={null} locked={locked} checkLocked={locked} checking={null} reading={false} journey={areaProgress(plan, {}, run)}
-    onHydrate={() => undefined} onRecheck={() => undefined} onPortal={() => undefined} onVerify={() => undefined} onError={() => undefined} onDiagnostics={() => undefined}
+    busy={null} locked={locked} checkLocked={locked} actions={actions({ locked })} reading={false} journey={areaProgress(plan, {}, run)}
+    onHydrate={() => undefined} onRecheck={() => undefined} onError={() => undefined} onDiagnostics={() => undefined}
     onDehydrate={() => undefined} onSaveToken={async () => undefined} onSaveLenders={async () => undefined} />);
 }
 
@@ -59,8 +63,8 @@ describe("a step that waits for you", () => {
     const plan = [yours, working];
     const run = runStatus(plan, {}, operation);
     const html = renderToStaticMarkup(<Timeline plan={plan} states={{}} live={{}} lab={lab} run={run} rows={{ current: {} }} areas={{ current: {} }} stepStarted={{}} now={0} checks={{}}
-      busy={null} locked={hydrating} hydrating={hydrating} checkLocked={false} checking={null} reading={false} journey={areaProgress(plan, {}, run)}
-      onHydrate={() => undefined} onRecheck={() => undefined} onPortal={() => undefined} onVerify={() => undefined} onError={() => undefined} onDiagnostics={() => undefined}
+      busy={null} locked={hydrating} checkLocked={false} actions={actions({ locked: hydrating, hydrating })} reading={false} journey={areaProgress(plan, {}, run)}
+      onHydrate={() => undefined} onRecheck={() => undefined} onError={() => undefined} onDiagnostics={() => undefined}
       onDehydrate={() => undefined} onSaveToken={async () => undefined} onSaveLenders={async () => undefined} />);
     return html.match(/<p class="guide-note">(.*?)<\/p>/)?.[1] ?? "";
   }
@@ -86,7 +90,7 @@ describe("a step that waits for you", () => {
     const working: PlannedStep = { ...left, info: { ...left.info, id: "perception-signals", title: "Send signals for Perception" }, inspection: { status: "needed", changes: ["x"] }, state: operation ? "running" : "pending", leftBehind: false };
     const html = renderToStaticMarkup(<HydratePage lab={lab} operation={operation} log={[]} stepStarted={cameTo} cached={{ plan: [yours, working], at: 0 }}
       onPlan={() => undefined} onDone={() => undefined} onDehydrate={() => undefined} onError={() => undefined} runOperation={async () => ({ ok: true, value: null })} onLabSaved={() => undefined} />);
-    const button = html.match(/<button class="button small"([^>]*)>(?:<[^>]*>)*Check now<\/button>/);
+    const button = html.match(/<button class="button small(?: primary)?"([^>]*)>(?:<[^>]*>)*Check now<\/button>/);
     expect(button, operation?.label ?? "nothing runs").not.toBeNull();
     return { note: html.match(/<p class="guide-note">(.*?)<\/p>/)?.[1] ?? "", checkOff: button![1].includes("disabled") };
   }
@@ -169,8 +173,8 @@ describe("a DNS step's records", () => {
     const plan = [step];
     const run = runStatus(plan, {}, null);
     return renderToStaticMarkup(<Timeline plan={plan} states={{}} live={{}} lab={lab} run={run} rows={{ current: {} }} areas={{ current: {} }} stepStarted={{}} now={0} checks={{}}
-      busy={null} locked={false} checkLocked={false} checking={null} reading={false} journey={areaProgress(plan, {}, run)}
-      onHydrate={() => undefined} onRecheck={() => undefined} onPortal={() => undefined} onVerify={() => undefined} onError={() => undefined} onDiagnostics={() => undefined}
+      busy={null} locked={false} checkLocked={false} actions={actions()} reading={false} journey={areaProgress(plan, {}, run)}
+      onHydrate={() => undefined} onRecheck={() => undefined} onError={() => undefined} onDiagnostics={() => undefined}
       onDehydrate={() => undefined} onSaveToken={async () => undefined} onSaveLenders={async () => undefined} />);
   }
   const CHECKED = "the app then marks this step done by itself. To see each row&#x27;s status sooner, choose Check now while no run is going.";
@@ -179,7 +183,7 @@ describe("a DNS step's records", () => {
     for (const id of ["juice-dns", "juice-waf-dns"]) {
       const html = shown(dns(id, { state: "waiting_for_user" }));
       expect(html, id).toContain(CHECKED);
-      expect(html, id).toMatch(/<button class="button small"[^>]*>(?:<[^>]*>)*Check now<\/button>/);
+      expect(html, id).toMatch(/<button class="button small primary"[^>]*>(?:<[^>]*>)*Check now<\/button>/);
     }
   });
 

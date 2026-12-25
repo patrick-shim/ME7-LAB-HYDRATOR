@@ -3,7 +3,8 @@
 //! the report, and waiting for the Azure deletes that take long, together.
 
 use super::journal::{Entry, Journal};
-use super::teardown::{halt_reason, not_tried, DehydrateReport, Residual};
+use super::report::{DehydrateReport, Residual};
+use super::teardown::{halt_reason, not_tried};
 use super::undo::{device_delete_refused, is_deleting, undo, UndoOutcome, DEVICE_DELETE_REFUSED, ENTRA_DEVICES, POLL, STILL_DELETING};
 use super::{cleanup_reason, licenses, sweep};
 use crate::api::Api;

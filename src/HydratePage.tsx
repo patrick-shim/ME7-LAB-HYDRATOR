@@ -1,33 +1,36 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MutableRefObject, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useEvent } from "./events";
-import { checkNote, clock, fillGuide, fillValue, isLeftBehind, leftBehind, juiceHostName, juiceWafHostName, minutesText, monthlyUsdText, remainingCost, runHeadline, runLooksBack, runStatus, settleInterrupted, shownMessage, stepStatus, tenantQuestion, typicalMinutes, keepNewer, type CommandResult, type RunStatus, type StepStatus } from "./lab-view";
+import { clock, isLeftBehind, leftBehind, minutesText, monthlyUsdText, remainingCost, runHeadline, runLooksBack, runStatus, settleInterrupted, shownMessage, stepStatus, tenantQuestion, typicalMinutes, keepNewer, type CommandResult, type RunStatus, type StepStatus } from "./lab-view";
 import { areaOf, areaProgress, groupByJourney, journeyOrder, journeyArea } from "./journey";
 import { AREA_BRAND, BrandIcon } from "./brand/icons";
 import { BorrowLicenses } from "./components/BorrowLicenses";
 import { TenantDialog } from "./components/TenantDialog";
 import { ChangeSummary } from "./components/ChangeSummary";
-import { DelegationRecords, DnsRecords } from "./components/DnsRecords";
+import { HuntingQueries } from "./components/HuntingQueries";
 import { JourneyRail } from "./components/JourneyRail";
 import { ScenarioTreeLoader } from "./components/ScenarioTree";
 import { StepIcon } from "./components/StepIcon";
+import { StepRecords, TurnBox, YourTurn, type TurnActions } from "./components/YourTurn";
 import { Icon, engineError, openLink, useCopy, type IconName } from "./ui";
-import { dateLocale, mark, sentences, t, tx } from "./i18n";
+import { mark, sentences, t, tx } from "./i18n";
 import { useConfirmFocus } from "./confirm-focus";
-import type { HuntingQuery, LabProfile, LogLine, Operation, PlanProgress, PlannedStep, StepState, StepUpdate } from "./types";
+import type { LabOptions, LabProfile, LogLine, Operation, PlanProgress, PlannedStep, StepState, StepUpdate } from "./types";
 
-const IN_APP_PORTAL_STEPS = ["defender-intune", "defender-portal", "defender-urbac"];
-/** Where the ready-made queries are pasted. */
-const ADVANCED_HUNTING = "https://security.microsoft.com/v2/advanced-hunting";
 /** A plan read this recently is shown again without asking the tenant. */
 const PLAN_FRESH_MS = 5 * 60_000;
+/** What the log says while a run looks at the steps built before (BUILT_FIRST and BUILT_LAST in runner.rs). */
+const LOOKING_AT_BUILT = [
+  "Checking what is already built, all at once. The run then goes on with what is left.",
+  "Checking once more that everything built before is still in place.",
+];
 /** This many automatic portal-step checks in a row that could not look: the countdown stops and says why. */
 const AUTO_CHECK_FAILURES = 3;
 
 export interface CachedPlan { plan: PlannedStep[]; at: number }
 
 /** Said under a failure: what Save diagnostics does and when to use it. */
-const DIAGNOSTICS_HINT = mark("Still failing with the same message? Choose Save diagnostics: it writes one zip to your Desktop, with no passwords or tokens, to send to whoever helps you.");
+const DIAGNOSTICS_HINT = mark("Still failing with the same message? Choose Save diagnostics: it writes one zip to your Desktop (on a Mac, to a folder the app opens in Finder), with no passwords or tokens, to send to whoever helps you.");
 
 interface Props {
   lab: LabProfile;
@@ -154,34 +157,39 @@ export function HydratePage({ lab, operation, log, stepStarted, cached, onPlan, 
     await loadPlan();
   }
 
-  /** Borrow licenses on the Licenses step: the lenders are saved with the lab's options, then the plan is read again. */
-  async function saveLenders(ids: string[]) {
+  /** Saves an answer given on this page with the lab's options. */
+  async function saveOption(change: Partial<LabOptions>) {
     if (!lab.options) return;
-    onLabSaved(await invoke<LabProfile>("save_options", { labId: lab.labId, options: { ...lab.options, licenseLenders: ids } }));
+    onLabSaved(await invoke<LabProfile>("save_options", { labId: lab.labId, options: { ...lab.options, ...change } }));
+  }
+
+  /** Borrow licenses on the Licenses step: the lenders are saved, then the plan is read again. */
+  async function saveLenders(ids: string[]) {
+    await saveOption({ licenseLenders: ids });
     await loadPlan();
   }
 
-  /** The Perception token box: saved with the lab's options, then the records are read again. */
   /** Saves Perception's token for Juice Shop's host name, or for the one behind WAF. */
   async function saveToken(token: string, field: "juiceToken" | "juiceWafToken") {
-    if (!lab.options) return;
-    onLabSaved(await invoke<LabProfile>("save_options", { labId: lab.labId, options: { ...lab.options, [field]: token } }));
+    await saveOption({ [field]: token });
     await loadPlan();
   }
 
   async function verify(stepId: string) {
     setCheckingStep(stepId);
+    // What a step that only checks still misses, and the state of each DNS record, come with the plan.
+    let changed = true;
     try {
       // The button reads "I've done it" only on steps Microsoft offers no way to check.
       const done = plan?.find(step => step.info.id === stepId)?.selfAttested ?? false;
       const ok = await invoke<boolean>("verify_guided", { labId: lab.labId, stepId, done });
       // Not there yet is an answer, not an error: say it next to the button.
-      if (!ok) setChecks(previous => ({ ...previous, [stepId]: Date.now() }));
+      if (!ok) { const step = plan?.find(item => item.info.id === stepId); changed = !!step?.onlyChecks || !!step?.records?.length; setChecks(previous => ({ ...previous, [stepId]: Date.now() })); }
       else setChecks(previous => { const next = { ...previous }; delete next[stepId]; return next; });
     } catch (value) { onError(value); }
     setCheckingStep(null);
     // During a run the step's new state arrives with the run's progress; the tenant is read when the run ends.
-    if (!runningNow.current) await loadPlan();
+    if (changed && !runningNow.current) await loadPlan();
   }
 
   // With nothing running, a step the journal left "running" was interrupted: show it as failed.
@@ -211,8 +219,7 @@ export function HydratePage({ lab, operation, log, stepStarted, cached, onPlan, 
     passCost();
   };
   const goOnInTenant = async (domain: string) => {
-    if (!lab.options) return;
-    onLabSaved(await invoke<LabProfile>("save_options", { labId: lab.labId, options: { ...lab.options, labTenant: domain } }));
+    await saveOption({ labTenant: domain });
     setAskTenant(false);
     passCost();
   };
@@ -259,6 +266,11 @@ export function HydratePage({ lab, operation, log, stepStarted, cached, onPlan, 
     return () => { current = false; window.clearInterval(timer); };
   }, [watched, locked, lab.labId, loadPlan]);
 
+  // The step that waits for you is shown in full under the deck, one at a
+  // time. During a run: once the run has left it to you.
+  const yours = plan ? journeyOrder(plan).filter(step => stepStatus(step, states) === "waiting" && (!looksBack || !!stepStarted[step.info.id])) : [];
+  const turn = (run.kind === "turn" && yours.find(step => step.info.id === run.step?.info.id)) || yours[0] || null;
+
   // Keep the step that matters in view as the run moves on.
   // The page opens at the top (journey and deck); after that, follow the run as it moves on.
   const focusId = run.step?.info.id ?? null;
@@ -269,10 +281,17 @@ export function HydratePage({ lab, operation, log, stepStarted, cached, onPlan, 
     const moved = focusId !== lastFocus.current;
     if (focusId) lastFocus.current = focusId;
     if (first || !moved || !focusId || run.kind === "ready") return;
-    rows.current[focusId]?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    // Your turn: what to do is under the deck.
+    if (run.kind === "turn") { deck.current?.scrollIntoView({ behavior: "smooth", block: "start" }); return; }
+    // While a step waits for you at the top, the page stays where you work.
+    if (!turn) rows.current[focusId]?.scrollIntoView({ behavior: "smooth", block: "nearest" });
   }, [focusId, run.kind]);
 
-  const jump = (id: string) => rows.current[id]?.scrollIntoView({ behavior: "smooth", block: "center" });
+  const turnBox = useRef<HTMLDivElement | null>(null);
+  const showTurn = () => turnBox.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+  const actions: TurnActions = { busy, checking: checkingStep, locked, hydrating: looksBack, held, onPortal: runInPortal, onVerify: verify, onHydrate: startHydrate, onError };
+
+  const jump = (id: string) => id === turn?.info.id ? showTurn() : rows.current[id]?.scrollIntoView({ behavior: "smooth", block: "center" });
   const jumpArea = (id: string) => areas.current[id]?.scrollIntoView({ behavior: "smooth", block: "start" });
 
   async function saveDiagnostics() {
@@ -284,14 +303,16 @@ export function HydratePage({ lab, operation, log, stepStarted, cached, onPlan, 
     <JourneyRail areas={journey} onSelect={item => item.area.id === "isoc" ? jumpArea("isoc") : item.focus ? jump(item.focus) : jumpArea(item.area.id)} />
     <RunDeck deckRef={deck} cost={cost} run={run} plan={plan} states={states} live={live} operation={running} otherLab={otherLab} progress={progress} reading={reading} log={log} planError={planError} onRecheck={loadPlan}
       stepStarted={stepStarted} now={now} busy={busy} locked={locked} nextCheck={watched && !locked ? nextCheck : 0} checkError={watched && !locked ? checkError : null} readAt={readAt}
-      onHydrate={startHydrate} onPortal={runInPortal} onJump={jump} onDone={onDone} onDiagnostics={saveDiagnostics} />
-    {plan && !running && !busy && !reading && <ChangeSummary plan={plan} states={states} lab={lab} cost={cost} minutes={run.remaining} readAt={readAt} now={now} onJump={jump} />}
+      onHydrate={startHydrate} yours={yours.length} onJump={jump} onDone={onDone} onDiagnostics={saveDiagnostics} />
+    {turn && run.kind !== "cleanup" && <div ref={turnBox}><YourTurn key={turn.info.id} step={turn} count={yours.length} lab={lab} message={tx(shownMessage(live[turn.info.id]?.message || turn.message))}
+      checkedAt={checks[turn.info.id] ?? 0} checkLocked={checkLocked} actions={actions} onSaveToken={saveToken} /></div>}
+    {plan && !running && !busy && <ChangeSummary plan={plan} states={states} lab={lab} cost={cost} minutes={run.remaining} readAt={readAt} now={now} onJump={jump} />}
     {askTenant && question && <TenantDialog question={question} plan={plan ?? []} states={states} locked={locked} onCancel={() => setAskTenant(false)} onConfirm={goOnInTenant} onError={value => { setAskTenant(false); onError(value); }} />}
     {confirmCost && <CostDialog cost={cost} locked={locked} onCancel={() => setConfirmCost(false)} onConfirm={confirmHydrate} />}
     {note && <div className="notice success" role="status"><Icon name="check" size={17} /><div>{note.file ? t("Diagnostics saved: {file}", { file: note.file }) : tx(note.text)}</div></div>}
     <ActivityLog lines={log} live={!!running} />
     {plan && <Timeline plan={plan} states={states} live={live} lab={lab} run={run} rows={rows} areas={areas} stepStarted={stepStarted} now={now} checks={checks}
-      busy={busy} locked={locked} hydrating={looksBack} held={held} checkLocked={checkLocked} checking={checkingStep} reading={reading} journey={journey} onHydrate={startHydrate} onRecheck={loadPlan} onPortal={runInPortal} onVerify={verify} onError={onError} onDiagnostics={saveDiagnostics} onDehydrate={onDehydrate} onSaveToken={saveToken} onSaveLenders={saveLenders} onPlaybook={onPlaybook} />}
+      busy={busy} locked={locked} checkLocked={checkLocked} actions={actions} atTop={run.kind !== "cleanup" ? turn?.info.id : null} onShowTurn={showTurn} reading={reading} journey={journey} onHydrate={startHydrate} onRecheck={loadPlan} onError={onError} onDiagnostics={saveDiagnostics} onDehydrate={onDehydrate} onSaveToken={saveToken} onSaveLenders={saveLenders} onPlaybook={onPlaybook} />}
   </>;
 }
 
@@ -339,8 +360,10 @@ export function RunDeck(props: {
   /** Why the last automatic check of a portal step could not look, if it could not. */
   checkError?: string | null;
   deckRef: MutableRefObject<HTMLElement | null>; cost: { steps: { title: string; usd: number }[]; total: number };
+  /** How many steps wait for you: the first one is shown in full under the deck. */
+  yours: number;
   /** Starts a hydrate through the cost gate. */
-  onHydrate: () => void; onPortal: (stepId: string) => void; onJump: (stepId: string) => void; onDone: () => void;
+  onHydrate: () => void; onJump: (stepId: string) => void; onDone: () => void;
   /** Writes the diagnostics zip and says where. */
   onDiagnostics: () => void;
 }) {
@@ -353,7 +376,9 @@ export function RunDeck(props: {
   const usual = step ? typicalMinutes(step.info.id) : [0, 0] as [number, number];
   const stepMessage = live[step?.info.id ?? ""]?.message ?? "";
 
-  let headline = runHeadline(run, operation?.label ?? null, stepMessage);
+  // A run first looks at all that is built, at once, and once more before it ends: no single step is worked on then.
+  const looking = run.kind === "running" && !!lastLine && LOOKING_AT_BUILT.includes(lastLine) && !(plan ?? []).some(item => stepStatus(item, states) === "running");
+  let headline = looking ? t("Checking what is already built") : runHeadline(run, operation?.label ?? null, stepMessage);
   let detail = "";
   let countdown = "";
   let checkFailed = "";
@@ -390,7 +415,7 @@ export function RunDeck(props: {
       detail = lastLine ? tx(lastLine) : t("Removing what the lab created.");
       break;
     case "running":
-      detail = sentences((stepMessage || lastLine) ? tx(stepMessage || lastLine) : t("Working…"),
+      detail = sentences((looking || stepMessage || lastLine) ? tx(looking ? lastLine : stepMessage || lastLine) : t("Working…"),
         t("{done} of {total} steps done, usually {time} left. You can switch pages; keep the app open and the computer awake until it ends.", { done: run.done, total: run.total, time: minutesText(run.remaining) }));
       break;
     case "microsoft":
@@ -398,32 +423,21 @@ export function RunDeck(props: {
         t("{done} of {total} steps done, usually {time} left. You can switch pages; keep the app open and the computer awake until it ends.", { done: run.done, total: run.total, time: minutesText(run.remaining) }));
       break;
     case "turn": {
-      const inApp = !!step && IN_APP_PORTAL_STEPS.includes(step.info.id);
-      const why = tx(step?.message || live[step?.info.id ?? ""]?.message || "");
-      detail = inApp ? sentences(why, t("The app can do this in its own Defender window. Sign in there once."))
-        : why || t("One change in the Microsoft portal; the steps are below.");
+      headline = props.yours > 1 ? t("{count} steps are yours to do", { count: props.yours }) : t("One step is yours to do");
+      detail = props.yours > 1 ? t("The first one is right below; the next one follows when it is done.") : t("What to do is right below.");
+      if (run.total - run.done === props.yours) detail = sentences(detail, t("Everything else is in place."));
+      // Other steps can be built while this one waits for you.
+      else if (run.canContinue) {
+        detail = sentences(detail, t("Continue hydrating builds the steps that do not wait for you."));
+        action = <button className="button" onClick={props.onHydrate} disabled={locked}><Icon name="play" size={15} />{t("Continue hydrating")}</button>;
+      }
       // Ticks every second, so it stays out of the spoken status.
-      if (!inApp && nextCheck && !step?.selfAttested) countdown = t("The app checks again in {seconds} s.", { seconds: Math.max(0, Math.ceil((nextCheck - now) / 1000)) });
+      if (nextCheck && !step?.selfAttested) countdown = t("The app checks again in {seconds} s.", { seconds: Math.max(0, Math.ceil((nextCheck - now) / 1000)) });
       // A check that could not look is said: the step is not simply "not done yet".
-      if (!inApp && props.checkError && !step?.selfAttested) {
+      if (props.checkError && !step?.selfAttested) {
         checkFailed = nextCheck ? t("The last automatic check could not look: {error}", { error: tx(props.checkError) })
           : t("The automatic checks stopped after {count} in a row could not look: {error} Choose Check now on the step below once that is fixed.", { count: AUTO_CHECK_FAILURES, error: tx(props.checkError) });
       }
-      // A step the app builds that handed you a task: once it is done, Continue hydrating carries on.
-      const appBuilt = !!step && step.info.mode !== "guided";
-      // Other steps can be built while this one waits for you.
-      const others = !appBuilt && !!run.canContinue;
-      if (others) detail = sentences(detail, t("Other steps can be built meanwhile: choose Continue hydrating. This one stays your turn."));
-      const continueButton = (appBuilt || others) && <button className={inApp || others ? "button" : "button primary"} onClick={props.onHydrate} disabled={locked} title={others ? t("Builds the steps that do not wait for this one") : t("Checks this step and carries on with the rest")}><Icon name="play" size={15} />{t("Continue hydrating")}</button>;
-      action = inApp && step
-        ? <>
-          <button className="button primary" onClick={() => props.onPortal(step.info.id)} disabled={locked}><Icon name={busy === step.info.id ? "refresh" : "play"} size={15} spin={busy === step.info.id} />{busy === step.info.id ? t("Working in Defender…") : t("Do it for me")}</button>
-          {continueButton}
-        </>
-        : <>
-          <button className={appBuilt ? "button" : "button primary"} onClick={() => step && props.onJump(step.info.id)}><Icon name="hand" size={15} />{t("Show me what to do")}</button>
-          {continueButton}
-        </>;
       break;
     }
     case "failed":
@@ -457,7 +471,7 @@ export function RunDeck(props: {
   const counts = plan ? countByStatus(plan, states) : null;
   // Off in Lab options, but an earlier run's build is still in the lab: done for a run, not for the user.
   const left = ordered.filter(item => isLeftBehind(item) && stepStatus(item, states) === "done");
-  const area = step ? areaOf(step.info.id) : null;
+  const area = step && !looking ? areaOf(step.info.id) : null;
   const tone = { "--c": area ? `var(--j-${area})` : "var(--accent)" } as CSSProperties;
   const ago = props.readAt ? Math.max(0, Math.round((now - props.readAt) / 60000)) : 0;
   return <section ref={props.deckRef} className={`deck deck-${kind}`} style={tone}>
@@ -480,7 +494,7 @@ export function RunDeck(props: {
     {plan && <ol className="deck-track" aria-label={t("{done} of {total} steps done", { done: run.done, total: run.total })}>
       {ordered.map(item => {
         const status = stepStatus(item, states);
-        const isActive = (run.kind === "running" || run.kind === "microsoft") && item.info.id === step?.info.id;
+        const isActive = !looking && (run.kind === "running" || run.kind === "microsoft") && item.info.id === step?.info.id;
         const shown = isActive ? "active" : status;
         const stays = !isActive && left.includes(item);
         return <li key={item.info.id} style={{ "--c": `var(--j-${areaOf(item.info.id)})` } as CSSProperties}>
@@ -569,14 +583,12 @@ export function Timeline(props: {
   rows: MutableRefObject<Record<string, HTMLDivElement | null>>; areas: MutableRefObject<Record<string, HTMLElement | null>>;
   stepStarted: Record<string, number>; now: number; checks: Record<string, number>;
   busy: string | null; locked: boolean; checkLocked: boolean; reading: boolean; journey: ReturnType<typeof areaProgress>;
-  /** A Hydrate of this lab is going: it checks the steps left to you itself. */
-  hydrating?: boolean;
-  /** Another operation holds the lab: no Hydrate looks at the steps left to you, and the page's own check waits until it ends. */
-  held?: boolean;
-  /** The step whose Check now or I've done it is in flight. */
-  checking: string | null;
+  /** What the boxes of the steps that wait for you do. */
+  actions: TurnActions;
+  /** The step whose instructions are shown at the top of the page, and the way there. */
+  atTop?: string | null; onShowTurn?: () => void;
   /** Starts a hydrate through the same cost gate as the deck. */
-  onHydrate: () => void; onRecheck: () => void; onPortal: (stepId: string) => void; onVerify: (stepId: string) => void; onError: (value: unknown) => void;
+  onHydrate: () => void; onRecheck: () => void; onError: (value: unknown) => void;
   onDiagnostics: () => void;
   /** Opens the Dehydrate page. */
   onDehydrate: () => void;
@@ -621,20 +633,22 @@ export function Timeline(props: {
           const tree = step.info.id === SCENARIO_STEP && shown === "done" && step.inspection.status === "done";
           // Off in Lab options, but still in the lab: a run does nothing here, the user may want to.
           const left = shown === "done" && isLeftBehind(step);
+          // What to do for this step is at the top of the page: the row only leads there.
+          const atTop = shown === "waiting" && step.info.id === props.atTop;
           // The built scenario opens on its tree: what Perception gets from the lab.
-          const expanded = openSteps[step.info.id] ?? (shown === "running" || shown === "waiting" || shown === "failed" || shown === "blocked" || tree || left || (shown === "todo" && !!tenantQuestion([step])));
+          const expanded = openSteps[step.info.id] ?? (shown === "running" || (shown === "waiting" && !atTop) || shown === "failed" || shown === "blocked" || tree || left || (shown === "todo" && !!tenantQuestion([step])));
           const inspection = step.inspection;
           const message = tx(shownMessage(live[step.info.id]?.message || step.message
             || (inspection.status === "done" ? inspection.evidence : inspection.status === "blocked" ? inspection.reason : inspection.changes[0] ?? "")));
           const seconds = stepStarted[step.info.id] ? (now - stepStarted[step.info.id]) / 1000 : 0;
           // A Hydrate takes a check, or your word, only on a step it has come to in this run and left to you: one that still waits from an earlier run is refused until then.
           // The run's own updates say which steps it has come to. They are kept from the start of the operation and lost by a window reload: the button then stays off until the run ends.
-          const checkLocked = props.checkLocked || (!!props.hydrating && !stepStarted[step.info.id]);
+          const checkLocked = props.checkLocked || (props.actions.hydrating && !stepStarted[step.info.id]);
           return <div key={step.info.id} ref={element => { rows.current[step.info.id] = element; }} className={`tl-step ${shown}${left ? " left" : ""}${isActive && run.kind === "microsoft" ? " ms" : ""}`}>
             <button className="tl-row" onClick={() => setOpenSteps({ ...openSteps, [step.info.id]: !expanded })} aria-expanded={expanded}>
               <span className={`tl-dot ${left ? "left" : shown}`}>{shown === "running" ? <Icon name="refresh" size={13} spin /> : left ? <Icon name="warning" size={13} /> : shown === "done" ? <Icon name="check" size={13} /> : shown === "waiting" ? <Icon name="hand" size={13} /> : shown === "failed" || shown === "blocked" ? <Icon name="warning" size={13} /> : null}</span>
               <StepIcon stepId={step.info.id} />
-              <span className="tl-title">{tx(step.info.title)}{(shown !== "done" || left) && !(expanded && (shown === "failed" || shown === "waiting" || left)) && message && <small>{message}</small>}</span>
+              <span className="tl-title">{tx(step.info.title)}{(shown !== "done" || left) && !atTop && !(expanded && (shown === "failed" || shown === "waiting" || left)) && message && <small>{message}</small>}</span>
               {step.info.estMonthlyUsd > 0 && <span className="tl-cost">{t("US${amount} a month", { amount: step.info.estMonthlyUsd })}</span>}
               <span className={`tl-state ${left ? "left" : shown}`}>{shown === "running" && seconds > 0 ? t("Working {time}", { time: clock(seconds) }) : left ? t(LEFT_TEXT) : t(STATUS_TEXT[shown])}</span>
             </button>
@@ -651,15 +665,12 @@ export function Timeline(props: {
                 <button className="button small" onClick={props.onDehydrate}><Icon name="arrow" size={13} />{t("Open Dehydrate")}</button></div></div>}
               {tenantQuestion([step]) && <div className="callout turn"><Icon name="info" size={16} /><div><strong>{t("The app asks first")}</strong><p>{message}</p></div></div>}
               {shown === "blocked" && step.info.id === "licenses" && lab.options && <BorrowLicenses labId={lab.labId} options={lab.options} mode="step" locked={locked} onLenders={props.onSaveLenders} onError={props.onError} />}
-              {shown === "waiting" && <TurnBox step={step} lab={lab} message={message} checkedAt={props.checks[step.info.id] ?? 0} busy={busy} checking={props.checking} locked={locked} hydrating={!!props.hydrating} held={!!props.held} checkLocked={checkLocked} others={!!props.run.canContinue} onPortal={props.onPortal} onVerify={props.onVerify} onHydrate={props.onHydrate} onError={props.onError} />}
-              {(step.records ?? []).length > 0 && shown !== "done" && (step.info.id === "targets-dns"
-                ? <DelegationRecords waiting={shown === "waiting"} records={step.records!} domain={(lab.options?.juiceDomain ?? "").replace(/\.$/, "")} />
-                : step.info.id === "juice-waf-dns"
-                ? <DnsRecords frontDoor waiting={shown === "waiting"} records={step.records!} host={juiceWafHostName(lab.options)} domain={(lab.options?.juiceDomain ?? "").replace(/\.$/, "")} token={lab.options?.juiceWafToken ?? ""} locked={locked} onSaveToken={token => props.onSaveToken(token, "juiceWafToken")} onError={props.onError} />
-                : <DnsRecords waiting={shown === "waiting"} records={step.records!} host={juiceHostName(lab.options)} domain={(lab.options?.juiceDomain ?? "").replace(/\.$/, "")} token={lab.options?.juiceToken ?? ""} locked={locked} onSaveToken={token => props.onSaveToken(token, "juiceToken")} onError={props.onError} />)}
-              {(step.queries ?? []).length > 0 && <HuntingQueries queries={step.queries!} open={shown === "waiting"} onError={props.onError} />}
+              {atTop && <button className="button small" onClick={props.onShowTurn}><Icon name="hand" size={13} />{t("Show me what to do")}</button>}
+              {shown === "waiting" && !atTop && <TurnBox step={step} lab={lab} message={message} checkedAt={props.checks[step.info.id] ?? 0} checkLocked={checkLocked} actions={props.actions} />}
+              {shown !== "done" && !atTop && <StepRecords step={step} lab={lab} waiting={shown === "waiting"} locked={locked} onSaveToken={props.onSaveToken} onError={props.onError} />}
+              {(step.queries ?? []).length > 0 && !atTop && <HuntingQueries queries={step.queries!} open={shown === "waiting"} onError={props.onError} />}
               <p className="tl-why">{tx(step.info.why)}</p>
-              {inspection.status === "needed" && inspection.changes.length > 0 && shown !== "done" && <ul className="change-list">{inspection.changes.map(change => <li key={change}>{tx(change)}</li>)}</ul>}
+              {inspection.status === "needed" && inspection.changes.length > 0 && shown !== "done" && shown !== "waiting" && <ul className="change-list">{inspection.changes.map(change => <li key={change}>{tx(change)}</li>)}</ul>}
               {tree && <ScenarioTreeLoader labId={lab.labId} stamp={stamp} onPlaybook={props.onPlaybook} />}
               {shown === "done" && !left && inspection.status === "done" && (tree
                 ? <details className="tl-evidence-more"><summary>{t("What the last check saw")}</summary><p className="tl-evidence"><Icon name="check" size={14} />{tx(inspection.evidence)}</p></details>
@@ -681,72 +692,6 @@ export function Timeline(props: {
       {isoc.state === "done" && <button className="button" onClick={() => openLink("https://security.microsoft.com/").catch(props.onError)}><Icon name="external" size={14} />{t("Open the Defender portal")}</button>}
     </section>}
   </div>;
-}
-
-function TurnBox({ step, lab, message, checkedAt, busy, checking, locked, hydrating, held, checkLocked, others, onPortal, onVerify, onHydrate, onError }: {
-  step: PlannedStep; lab: LabProfile; message: string; checkedAt: number; busy: string | null; checking: string | null; locked: boolean;
-  /** A Hydrate of this lab is going: the run checks this step, not the page. */
-  hydrating: boolean;
-  /** Another operation holds the lab: no Hydrate looks at this step, and the page's own check waits until it ends. */
-  held: boolean;
-  /** Check now and I've done it: open beside a Hydrate this window runs once that run has left this step to you, off while anything else holds the lab. */
-  checkLocked: boolean;
-  /** Other steps can be built while this one waits for you. */
-  others: boolean;
-  onPortal: (stepId: string) => void; onVerify: (stepId: string) => void; onHydrate: () => void; onError: (value: unknown) => void;
-}) {
-  const appBuilt = step.info.mode !== "guided";
-  const inApp = IN_APP_PORTAL_STEPS.includes(step.info.id);
-  const { copied, refused, copy } = useCopy();
-  return <div className="turn-box">
-    {message && <p className="turn-why"><Icon name="info" size={15} />{message}</p>}
-    {inApp && <div className="turn-primary">
-      <div><strong>{t("The app can do this for you.")}</strong> {t("It opens Microsoft Defender in its own window; sign in there once and it makes this change and checks it. Then choose Continue hydrating for the steps that wait for it.")}</div>
-      <button className="button primary small" onClick={() => onPortal(step.info.id)} disabled={locked}><Icon name={busy === step.info.id ? "refresh" : "play"} size={13} spin={busy === step.info.id} />{busy === step.info.id ? t("Working in Defender…") : t("Do it for me")}</button>
-    </div>}
-    {step.guide.length > 0 && <details className="turn-manual" open={!inApp}>
-      <summary>{inApp ? t("Or do it yourself in the portal") : step.guide.length === 1 ? t("1 click in the Microsoft portal") : t("{count} clicks in the Microsoft portal", { count: step.guide.length })}</summary>
-      <ol className="guide-steps">{step.guide.map((item, index) => <li key={index}>
-        <div className="guide-action">{fillGuide(item.action, lab)}{item.control && <> <span className="ui-chip">{fillGuide(item.control, lab)}</span></>}</div>
-        {item.value && <div className="guide-value"><code>{fillValue(item.value, lab)}</code><button className="button ghost small" onClick={() => copy(`${index}`, fillValue(item.value!, lab))}><Icon name="copy" size={13} />{copied === `${index}` ? t("Copied") : t("Copy")}</button></div>}
-        {refused === `${index}` && <p className="guide-note" role="status">{t("This computer did not allow copying. Select the value and copy it with Ctrl+C (Cmd+C on a Mac).")}</p>}
-        {item.expect && <div className="guide-expect"><Icon name="check" size={13} />{fillGuide(item.expect, lab)}</div>}
-        {item.url && <button className="button small" onClick={() => openLink(item.url!).catch(onError)}>{t("Open this page")}<Icon name="external" size={13} /></button>}
-      </li>)}</ol>
-      <p className="guide-note">{sentences(t(checkNote({ selfAttested: step.selfAttested, appBuilt }, hydrating, held)), t("Labels are shown in English; the portal follows your display language."))}</p>
-      <div className="turn-actions">
-        <button className={`button small${step.selfAttested ? " primary" : ""}`} onClick={() => onVerify(step.info.id)} disabled={checkLocked}><Icon name={checking === step.info.id ? "refresh" : "check"} size={13} spin={checking === step.info.id} />{step.selfAttested ? t("I've done it") : t("Check now")}</button>
-        {(appBuilt || others) && <button className={`button small${appBuilt ? " primary" : ""}`} onClick={onHydrate} disabled={locked} title={appBuilt ? t("Checks this step and carries on with the rest") : t("Builds the steps that do not wait for this one")}><Icon name="play" size={13} />{t("Continue hydrating")}</button>}
-        {checkedAt > 0 && <span className="check-result" role="status">{t("Not visible yet (checked {time}). Microsoft can take a minute or two to show the change.", { time: new Date(checkedAt).toLocaleTimeString(dateLocale(), { hour: "2-digit", minute: "2-digit" }) })}</span>}
-      </div>
-    </details>}
-    {appBuilt && step.guide.length === 0 && <div className="turn-actions">
-      <button className="button small" onClick={() => onVerify(step.info.id)} disabled={checkLocked}><Icon name={checking === step.info.id ? "refresh" : "check"} size={13} spin={checking === step.info.id} />{t("Check now")}</button>
-      <button className="button primary small" onClick={onHydrate} disabled={locked} title={t("Checks this step and carries on with the rest")}><Icon name="play" size={13} />{t("Continue hydrating")}</button>
-      {checkedAt > 0 && <span className="check-result" role="status">{t("Not done yet (checked {time}).", { time: new Date(checkedAt).toLocaleTimeString(dateLocale(), { hour: "2-digit", minute: "2-digit" }) })}</span>}
-    </div>}
-  </div>;
-}
-
-/** Ready-made queries for Defender advanced hunting, each with a Copy button. */
-export function HuntingQueries({ queries, open, onError }: { queries: HuntingQuery[]; open: boolean; onError: (value: unknown) => void }) {
-  const { copied, refused, copy } = useCopy();
-  return <details className="hunt" open={open}>
-    <summary>{queries.length === 1 ? t("Watch it in Defender advanced hunting (1 query)") : t("Watch it in Defender advanced hunting ({count} queries)", { count: queries.length })}</summary>
-    <div className="hunt-how">
-      <p>{t("Copy a query, paste it into the advanced hunting query editor and choose Run query. Each query sets its own time range, at most the last 30 days.")}</p>
-      <button className="button small" onClick={() => openLink(ADVANCED_HUNTING).catch(onError)}>{t("Open advanced hunting")}<Icon name="external" size={13} /></button>
-    </div>
-    {queries.map((query, index) => <div className="hunt-query" key={query.title}>
-      <div className="hunt-title">
-        <strong>{tx(query.title)}</strong>
-        <button className="button ghost small" onClick={() => copy(query.title, query.text)}><Icon name="copy" size={13} />{copied === query.title ? t("Copied") : t("Copy query")}</button>
-      </div>
-      <p className="hunt-purpose">{tx(query.purpose)}</p>
-      {refused === query.title && <p className="hunt-purpose" role="status">{t("This computer did not allow copying. Select the query below and copy it with Ctrl+C (Cmd+C on a Mac).")}</p>}
-      <pre className="hunt-text" tabIndex={0} aria-label={t("Query: {title}", { title: tx(query.title) })}><code>{query.text}</code></pre>
-    </div>)}
-  </details>;
 }
 
 /** Stop: the run ends after the change under way, never in the middle of one. */

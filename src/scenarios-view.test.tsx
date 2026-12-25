@@ -6,6 +6,7 @@ import type { Starting } from "./practice/PlaybookStart";
 import { Results } from "./practice/WebAppPage";
 import { playbookId, sortedFindings, sortedPlaybooks } from "./components/scenario-states";
 import { ByPlaybook, ScenarioTree } from "./components/ScenarioTree";
+import { SignalItems } from "./components/SignalItems";
 import { IdentityPractice } from "./practice/IdentityPage";
 import { AGENT_GLYPHS, AgentChips } from "./components/AgentChip";
 import type { IdentityView, LabProfile, Playbook, ScenarioFinding, ScenarioView } from "./types";
@@ -36,6 +37,10 @@ const view: ScenarioView = {
   signalKinds: ["endpoint", "phish"],
   signalsAt: "2026-12-18 18:00",
   signals: "Ran Defender for Endpoint's detection test on e7lab-abc123-0.",
+  signalItems: [
+    { id: "endpoint", product: "Microsoft Defender for Endpoint", short: "MDE", sends: "Runs a test.", raises: "An alert.", last: "Ran Defender for Endpoint's detection test on e7lab-abc123-0." },
+    { id: "cloud", product: "Microsoft Defender for Cloud", short: "MDC", sends: "Asks for sample alerts.", raises: "", last: null },
+  ],
   signalProblems: null,
   playbooks: [
     playbook("Close identity attack paths used in your environment", "unavailable", ["Identity Risk Reduction Agent"], "none"),
@@ -194,6 +199,22 @@ describe("Perception scenario tree", () => {
   });
 });
 
+describe("What a set of signals sends", () => {
+  it("names each signal's product, and says which went out in the last set", () => {
+    const html = renderToStaticMarkup(<SignalItems items={view.signalItems} sentAt={view.signalsAt} />);
+    expect(html).toContain('title="Microsoft Defender for Endpoint">MDE<');
+    expect(html).toContain("Endpoint detection test");
+    expect(html).toContain("on e7lab-abc123-0.");
+    expect(html.match(/Not in the last set/g)?.length).toBe(1);
+    expect(html.match(/Alert to look for/g)?.length, "no empty line for a signal without a named alert").toBe(1);
+  });
+
+  it("claims nothing about a set before the first one", () => {
+    const html = renderToStaticMarkup(<SignalItems items={view.signalItems.map(item => ({ ...item, last: null }))} sentAt={null} />);
+    expect(html).not.toContain("Not in the last set");
+  });
+});
+
 describe("Active Directory page", () => {
   const lab = { labId: "abc123", tenantId: "t-1", tenant: "contoso.onmicrosoft.com", subscriptionId: "sub-1" } as LabProfile;
   const identity: IdentityView = {
@@ -201,7 +222,7 @@ describe("Active Directory page", () => {
     domainController: "e7dc-abc123", memberServer: "e7ws-abc123",
     built: true, domainReady: true, watched: false, sensor: "Waiting for Defender for Identity's sensor on e7dc-abc123 to run (5 min so far)…",
     weaknesses: ["admin-password-never-expires", "unconstrained-delegation"],
-    signalsAt: null, signals: null, signalProblems: null, monthlyUsd: 288,
+    signalsAt: null, signals: null, signalItems: [], signalProblems: null, monthlyUsd: 288,
     thresholdsUrl: "https://security.microsoft.com/settings/identities?tabid=alertThresholds",
     tagsUrl: "https://security.microsoft.com/settings/identities?tabid=entityTags",
     honeytoken: "e7lab-honeytoken", queries: [],

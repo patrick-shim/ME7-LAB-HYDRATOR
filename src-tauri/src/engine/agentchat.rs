@@ -200,7 +200,7 @@ pub fn read_reply(agent: &str, conversation: &str, response: &Value) -> AgentRep
 /// What to tell the person when Foundry refuses or cannot be reached.
 pub fn readable(lab_id: &str, tenant_id: &str, e: &ApiError) -> String {
     match e {
-        ApiError::Permission(m) if crate::auth::renewal_refused(m) => m.clone(),
+        ApiError::Permission(m) if crate::auth::renewal_refused(m) => m.to_string(),
         e if super::foundry::is_unauthorized(e) => super::foundry::NEEDS_FOUNDRY_CONSENT.into(),
         ApiError::Permission(m) => format!(
             "Foundry refused you as a user of project {}: talking to its agents needs Foundry User there, which Hydrate gives you (step 'Give the lab access to the Foundry project'). A new role can take up to 30 minutes to work. ({m})",

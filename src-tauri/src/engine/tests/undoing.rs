@@ -405,6 +405,33 @@ async fn the_labs_own_deleted_foundry_account_is_purged_after_dehydrate() {
     assert!(other.delete_url.is_none(), "not the lab's exact name and group: only listed");
 }
 
+/// A create that was interrupted is looked for in the whole list: not on its
+/// first page does not mean it was never made.
+#[tokio::test]
+async fn an_interrupted_create_is_found_on_a_later_page() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    let find = "https://graph.microsoft.com/beta/deviceManagement/deviceManagementScripts?$select=id,displayName";
+    journal
+        .record("abc123", "vm-apps", &Change::Pending {
+            label: "Intune script 'mine'".into(),
+            find_url: find.into(),
+            name_field: Some("displayName".into()),
+            name: Some("mine".into()),
+            delete_url: "https://graph.microsoft.com/beta/deviceManagement/deviceManagementScripts/{id}".into(),
+            purge_url: None,
+        })
+        .unwrap();
+    let first = json!({"value": [{"id": "s1", "displayName": "other"}], "@odata.nextLink": "https://graph.microsoft.com/beta/deviceManagement/deviceManagementScripts?$skiptoken=2"});
+    api.expect(Method::Get, "deviceManagementScripts?$select", 200, first.clone())
+        .expect(Method::Get, "deviceManagementScripts?$select", 200, first)
+        .expect(Method::Get, "$skiptoken=2", 200, json!({"value": [{"id": "s2", "displayName": "mine"}]}))
+        .expect(Method::Delete, "deviceManagementScripts/s2", 204, json!(null));
+    let report = dehydrate(&lab(), &api, &journal, &[], |_| {}).await.unwrap();
+    assert_eq!(api.calls_matching(Method::Delete, "deviceManagementScripts/s2").len(), 1, "{report:?}");
+    assert!(api.calls_matching(Method::Delete, "deviceManagementScripts/s1").is_empty());
+}
+
 #[tokio::test]
 async fn dehydrate_never_deletes_or_strips_a_user_without_this_labs_marker() {
     // An interrupted persona create, and a user with that name that belongs
@@ -549,16 +576,16 @@ fn not_reached(url: &str) -> String {
 impl crate::api::Api for TakenThenLost {
     async fn send(&self, method: Method, url: &str, _body: Option<Value>) -> Result<crate::api::ApiResponse, crate::api::ApiError> {
         use std::sync::atomic::Ordering::SeqCst;
-        let answer = |status: u16, body: Value| Ok(crate::api::ApiResponse { status, body, follow: None });
+        let answer = |status: u16, body: Value| Ok(crate::api::ApiResponse { status, body, ..Default::default() });
         match method {
             Method::Delete if !self.breaks.is_empty() && url.contains(self.breaks) => {
                 self.reads_at_break.store(self.reads.load(SeqCst), SeqCst);
-                Err(crate::api::ApiError::Failed(if self.read_error == NO_ANSWER { not_reached(url) } else { NETWORK_LOST.into() }))
+                Err(crate::api::ApiError::failed(if self.read_error == NO_ANSWER { not_reached(url) } else { NETWORK_LOST.to_owned() }))
             }
             Method::Delete => answer(202, Value::Null),
             // An error of Azure's own is answered as Azure answers it; anything else is the network.
             _ if self.reads.fetch_add(1, SeqCst) >= self.reads_work && self.read_error == "500" => answer(500, json!({"error": {"code": "InternalServerError", "message": "The server had an internal error."}})),
-            _ if self.reads.load(SeqCst) > self.reads_work && self.read_error == NO_ANSWER => Err(crate::api::ApiError::Failed(not_reached(url))),
+            _ if self.reads.load(SeqCst) > self.reads_work && self.read_error == NO_ANSWER => Err(crate::api::ApiError::failed(not_reached(url))),
             _ if self.reads.load(SeqCst) > self.reads_work => Err(crate::api::ApiError::Failed(self.read_error.into())),
             _ => answer(200, json!({"properties": {"provisioningState": "Deleting"}})),
         }

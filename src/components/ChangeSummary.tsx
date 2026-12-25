@@ -2,7 +2,6 @@ import { useMemo, useState, type CSSProperties } from "react";
 import { BrandIcon, type BrandName } from "../brand/icons";
 import { changeFollowUp, changeHeadline, optionFacts, summarizeChanges, type ChangeLine, type PlaceSummary } from "../change-summary";
 import { T, mark, t, useLang } from "../i18n";
-import { named } from "../naming";
 import { minutesText, monthlyUsdText } from "../lab-view";
 import { Icon } from "../ui";
 import type { LabProfile, PlannedStep, StepEffect, StepState } from "../types";
@@ -36,7 +35,8 @@ export function ChangeSummary({ plan, states, lab, cost, minutes, readAt, now, o
   // Open the first time; a lab built before shows the counts and opens on request.
   const firstRun = summary.tenant.counts.built + summary.azure.counts.built === 0;
   const [open, setOpen] = useState(firstRun);
-  if (!summary.changing) return null;
+  // Nothing for a run to add: what is left is yours, and it is shown at the top of the page.
+  if (!summary.changing || (!firstRun && summary.adds + summary.tenantWide === 0)) return null;
   const tenant = lab.defaultDomain || lab.tenantName || lab.tenant;
   const subscription = lab.subscriptionName || lab.subscriptionId;
   const ago = readAt ? Math.max(0, Math.round((now - readAt) / 60000)) : 0;

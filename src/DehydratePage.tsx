@@ -1,4 +1,4 @@
-import { cleanupVerdict, leftoverByLabel, leftoverParts, residualKind, stillDeletingNote, UNCHECKED } from "./cleanup";
+import { cleanupVerdict, leftoverByLabel, leftoverParts, stillDeletingNote, UNCHECKED } from "./cleanup";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ActivityLog } from "./HydratePage";
@@ -165,10 +165,10 @@ export function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, 
   const locked = !signedIn || !!busy || !!operation;
   const lockReason = !signedIn ? t("Sign in first.") : operation ? t("{operation} is running.", { operation: tx(operation.label) }) : undefined;
   const verdict = report ? cleanupVerdict(report, reportKind) : null;
-  const stillBilling = !!report && report.residuals.some(item => residualKind(item) === "bad");
-  const unchecked = !!report && report.residuals.some(item => residualKind(item) === "unknown");
+  const stillBilling = !!report && report.residuals.some(item => item.kind === "bad");
+  const unchecked = !!report && report.residuals.some(item => item.kind === "unknown");
   // Removing the setup takes away the access a retry needs.
-  const notClean = !!report && report.residuals.some(item => residualKind(item) === "failed" || residualKind(item) === "pending");
+  const notClean = !!report && report.residuals.some(item => item.kind === "failed" || item.kind === "pending");
   const otherVerdict = otherResult ? cleanupVerdict(otherResult.report, null) : null;
   // Only tenant-wide changes you chose to keep are left on the record.
   const keptOnly = !!entries && entries.length > 0 && removalBlocker === null;
@@ -187,7 +187,7 @@ export function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, 
       <div><strong>{verdict.headline}</strong>
         <span>{verdict.detail}</span></div>
     </section>}
-    {report && report.residuals.length > 0 && <ul className="residuals">{report.residuals.map((residual, index) => <li key={index} className={`residual ${residualKind(residual)}`}>
+    {report && report.residuals.length > 0 && <ul className="residuals">{report.residuals.map((residual, index) => <li key={index} className={`residual ${residual.kind}`}>
       <strong>{tx(residual.label)}</strong> <span>{tx(residual.reason)}</span>
       {residual.portalUrl && <button className="button small ghost" onClick={() => openLink(residual.portalUrl!).catch(onError)}>{t("Open portal")} <Icon name="external" size={12} /></button>}
       {/* Only the grants row: a place that was not searched needs another Dehydrate, not your word. */}
@@ -287,7 +287,7 @@ export function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, 
         <Icon name={otherVerdict.tone === "bad" ? "warning" : otherVerdict.tone === "unknown" ? "help" : "check"} size={18} />
         <div><strong>{t("Lab {lab}: {verdict}", { lab: otherResult.labId, verdict: otherVerdict.tone === "ok" ? t("Clean: its objects are removed.") : otherVerdict.headline })}</strong><span>{t("{count} item(s) removed.", { count: otherResult.report.removed.length })}</span></div>
       </section>}
-      {otherResult && otherResult.report.residuals.length > 0 && <ul className="residuals">{otherResult.report.residuals.map((residual, index) => <li key={index} className={`residual ${residualKind(residual)}`}>
+      {otherResult && otherResult.report.residuals.length > 0 && <ul className="residuals">{otherResult.report.residuals.map((residual, index) => <li key={index} className={`residual ${residual.kind}`}>
         <strong>{tx(residual.label)}</strong> <span>{tx(residual.reason)}</span>
       </li>)}</ul>}
       {others && others.unchecked.length > 0 && <div className="notice"><Icon name="help" size={17} /><div><strong>{t("Not checked, so this list may be incomplete:")}</strong><ul>{others.unchecked.map((item, index) => <li key={index}>{tx(item)}</li>)}</ul></div></div>}

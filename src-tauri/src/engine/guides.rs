@@ -5,7 +5,7 @@
 
 use serde::Serialize;
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GuideItem {
     /// One short instruction, imperative.
@@ -60,7 +60,7 @@ pub fn for_step(step_id: &str) -> Vec<GuideItem> {
             GuideItem {
                 url: Some("https://security.microsoft.com/sentinelsettings/siem-workspaces"),
                 expect: Some("A Workspaces list opens."),
-                ..item("Open Defender > Settings > Microsoft Sentinel > SIEM workspaces")
+                ..item("Open Defender portal > System > Settings > Microsoft Sentinel > SIEM workspaces")
             },
             GuideItem { value: Some("{workspace}"), ..item("Find the lab workspace in the list") },
             GuideItem {
@@ -80,13 +80,6 @@ pub fn for_step(step_id: &str) -> Vec<GuideItem> {
             GuideItem { control: Some("Office 365, Identity, Cloud Apps, each Sentinel workspace"), expect: Some("Each shows Active."), ..item("Do the same for every other workload listed, so Perception's agents can read all of them") },
             item("Come back here and choose \"I've done it\"."),
         ],
-        "perception-readiness" => vec![
-            GuideItem { url: Some("https://security.microsoft.com/"), ..item("Each Missing line says what to do. Open the Defender portal for the Defender items") },
-            item("Security Administrator: finish the step that gives your admin account the lab's roles, or activate the role in Entra ID > Roles and administrators"),
-            GuideItem { control: Some("Workload settings"), expect: Some("Every workload shows Active."), ..item("Unified RBAC: in Permissions > Microsoft Defender XDR > Roles, open") },
-            item("Azure roles for the agents: ask for Role Based Access Control Administrator on the lab subscription"),
-            item("Come back here. The app checks it by itself."),
-        ],
         "perception" => vec![
             GuideItem { url: Some("https://security.microsoft.com/"), control: Some("Perception > Set up Perception"), ..item("Open the Defender portal home, then click") },
             GuideItem {
@@ -103,13 +96,6 @@ pub fn for_step(step_id: &str) -> Vec<GuideItem> {
             GuideItem { url: Some("https://security.microsoft.com/"), control: Some("Perception > Agents"), ..item("Open the Defender portal and go to") },
             GuideItem { control: Some("Set up"), expect: Some("The agent shows Enabled."), ..item("For each agent listed as ready for setup (the Recon Agent too, and the Incident Remediation Agent and the Threat Hunting Agent when your tenant offers them), click") },
             item("Come back here and choose Continue hydrating: the app gives the agents the access setup leaves out."),
-        ],
-        "perception-ready" => vec![
-            GuideItem { url: Some("https://security.microsoft.com/"), ..item("Each line says what is missing and where. Open the Defender portal for Perception items") },
-            GuideItem { url: Some("https://entra.microsoft.com/"), ..item("Agent identities and Conditional Access are in the Entra admin center") },
-            GuideItem { url: Some("https://entra.microsoft.com/"), control: Some("Entra ID > Sign-in logs"), ..item("For a sign-in of an agent that failed, read its reason in the Entra admin center under") },
-            GuideItem { url: Some("https://portal.azure.com/"), control: Some("Access control (IAM) > Add > Add role assignment"), ..item("For an agent's account that needs an Azure role, open the lab subscription in the Azure portal and click") },
-            item("Come back here. The app checks it by itself."),
         ],
         "agent365" => vec![
             GuideItem { url: Some("https://admin.cloud.microsoft/"), control: Some("Agents"), ..item("Sign in as a Global Administrator and open") },
@@ -135,7 +121,8 @@ pub fn for_step(step_id: &str) -> Vec<GuideItem> {
         ],
         "agent-approval" => vec![
             GuideItem { url: Some("https://admin.cloud.microsoft/?#/agents/all/requested"), control: Some("Agents > Requests"), ..item("Sign in to the Microsoft 365 admin center as a Global Administrator or AI Administrator and open") },
-            GuideItem { control: Some("Approve"), expect: Some("The request leaves the list, and the agent shows under Agents > All agents."), ..item("Select {title} helpdesk {lab} and choose") },
+            GuideItem { control: Some("Publish to store"), ..item("Select {title} helpdesk {lab} and choose") },
+            GuideItem { control: Some("Publish"), expect: Some("The page says You published {title} helpdesk {lab}, and the agent shows under Agents > All agents."), ..item("Choose All users, no pre-install and the default security template, accept the permissions, then choose") },
             GuideItem {
                 url: Some("https://m365.cloud.microsoft/chat"),
                 control: Some("Agents > Built by your org"),
@@ -205,5 +192,185 @@ pub fn for_step(step_id: &str) -> Vec<GuideItem> {
             item("Come back later. Defender can take a few hours to discover it; choose Check now."),
         ],
         _ => vec![],
+    }
+}
+
+/// What a person does about one finding of a check: a piece of the finding's
+/// line that no other line has, and the clicks for it.
+struct Fix {
+    says: &'static str,
+    items: &'static [GuideItem],
+}
+
+const DEFENDER: Option<&str> = Some("https://security.microsoft.com/");
+const ENTRA: Option<&str> = Some("https://entra.microsoft.com/");
+const SUBSCRIPTIONS: Option<&str> = Some("https://portal.azure.com/#view/Microsoft_Azure_Billing/SubscriptionsBladeV2");
+const DEFENDER_ROLES: Option<&str> = Some("https://security.microsoft.com/mtp_roles");
+
+const SET_UP_AGENTS: &[GuideItem] = &[
+    GuideItem { url: DEFENDER, control: Some("Perception > Agents"), ..item("Open the Defender portal and go to") },
+    GuideItem { control: Some("Set up"), expect: Some("The agent shows Enabled."), ..item("Choose an agent you want to use, then click") },
+];
+
+/// The findings of the step perception-readiness, by the prerequisite's name.
+const READINESS: &[Fix] = &[
+    Fix {
+        says: r"Security Administrator for your admin account",
+        items: &[
+            GuideItem { url: ENTRA, control: Some("Entra ID > Roles & admins > Security Administrator"), ..item("Sign in to the Entra admin center as a Global Administrator and open") },
+            GuideItem { control: Some("Add assignments"), value: Some("{you}"), expect: Some("Your account is listed under Active assignments."), ..item("Click, choose your admin account and add it") },
+        ],
+    },
+    Fix {
+        says: r"Defender unified RBAC on all workloads",
+        items: &[
+            GuideItem { url: DEFENDER_ROLES, control: Some("Workload settings"), ..item("Open the Roles page, scroll to its top and click") },
+            GuideItem { expect: Some("Every workload shows Active."), ..item("Turn on each workload that is not Active yet") },
+            item("Come back here and choose \"I've done it\" on the step for Defender's unified RBAC."),
+        ],
+    },
+    Fix {
+        says: r"Lab workspace connected to the Defender portal",
+        items: &[
+            GuideItem { url: Some("https://security.microsoft.com/sentinelsettings/siem-workspaces"), value: Some("{workspace}"), ..item("Open Defender's list of Sentinel workspaces and find the lab workspace") },
+            GuideItem { control: Some("⋮ > Connect"), expect: Some("The status changes to Connected (about 30 seconds)."), ..item("Click the three dots next to its name, then") },
+        ],
+    },
+    Fix {
+        says: r"Right to grant the agents Azure roles",
+        items: &[
+            GuideItem { url: SUBSCRIPTIONS, control: Some("Access control (IAM) > Add > Add role assignment"), ..item("Ask an Owner of the lab subscription to open it in the Azure portal and click") },
+            GuideItem { control: Some("Role Based Access Control Administrator"), value: Some("{you}"), ..item("They give your admin account the role below, or Owner") },
+        ],
+    },
+];
+
+/// The findings of the step perception-ready.
+const READY: &[Fix] = &[
+    Fix {
+        says: r"Pay-as-you-go is off",
+        items: &[
+            GuideItem { url: DEFENDER, control: Some("Perception > Set up Perception"), ..item("Open the Defender portal home, then click") },
+            GuideItem { control: Some("Estimate costs, then Enable pay as you go"), ..item("Review the cost first. It bills per agent outcome; budgets only notify. For a lab, pick few agents") },
+        ],
+    },
+    Fix { says: r"offers no playbooks yet", items: SET_UP_AGENTS },
+    Fix { says: r"No Perception agents yet", items: SET_UP_AGENTS },
+    Fix {
+        says: r"Disabled in Entra",
+        items: &[
+            GuideItem { url: ENTRA, control: Some("Entra ID > Agent identities"), ..item("Sign in to the Entra admin center and open") },
+            item("Open each agent named above and turn it back on"),
+        ],
+    },
+    Fix {
+        says: r"More than one agent identity",
+        items: &[
+            GuideItem { url: DEFENDER, control: Some("Perception > Agents"), ..item("See which identity is Perception's own: open the Defender portal and go to") },
+            GuideItem { url: ENTRA, control: Some("Entra ID > Agent identities"), ..item("Rename the other one, or ask its owner to, in the Entra admin center under") },
+        ],
+    },
+    Fix {
+        says: r"No Defender role for the agent user",
+        items: &[
+            GuideItem { url: DEFENDER_ROLES, control: Some("Agent"), expect: Some("The agents named above are among its assignments."), ..item("Open the Roles page of the Defender portal and select the role") },
+            GuideItem { url: DEFENDER, control: Some("Perception > Agents"), ..item("An agent is not there? Finish its setup, which gives it the role: go to") },
+        ],
+    },
+    Fix {
+        says: r"Conditional Access blocks the agents",
+        items: &[
+            GuideItem { url: Some("https://entra.microsoft.com/#view/Microsoft_AAD_ConditionalAccess/ConditionalAccessBlade/~/Policies"), expect: Some("The list of Conditional Access policies opens."), ..item("Open the Conditional Access policies in the Entra admin center") },
+            item("Open the policy named above, exclude Perception's agents from it, and save it"),
+        ],
+    },
+    Fix {
+        says: r"could not sign in to",
+        items: &[
+            GuideItem { url: ENTRA, control: Some("Entra ID > Sign-in logs"), ..item("Sign in to the Entra admin center and open") },
+            GuideItem { control: Some("User sign-ins (non-interactive)"), ..item("Find the agent named above. The sign-ins of agent users are on the tab") },
+            GuideItem { control: Some("Basic info"), expect: Some("Failure reason says what to change. The Conditional Access tab names a policy only if one blocked it."), ..item("Select the failed sign-in and read") },
+        ],
+    },
+    Fix {
+        says: r"has no Azure role on the lab subscription",
+        items: &[
+            GuideItem { url: SUBSCRIPTIONS, control: Some("Access control (IAM) > Add > Add role assignment"), ..item("Open the lab subscription in the Azure portal and click") },
+            GuideItem { control: Some("Reader"), ..item("Pick the role, then Next") },
+            GuideItem { control: Some("Select members"), ..item("Add each agent named above, then Review + assign") },
+        ],
+    },
+];
+
+/// The clicks for what a check found missing, and for nothing else: `lines`
+/// are its findings. Empty when nothing found is done in a portal (the app
+/// grants it, or Microsoft did not answer): the line itself says what to do.
+pub fn for_findings(step_id: &str, lines: &[String]) -> Vec<GuideItem> {
+    let fixes = match step_id {
+        "perception-readiness" => READINESS,
+        "perception-ready" => READY,
+        _ => return for_step(step_id),
+    };
+    let mut items: Vec<GuideItem> = Vec::new();
+    for fix in fixes.iter().filter(|fix| lines.iter().any(|line| line.contains(fix.says))) {
+        for step in fix.items {
+            if !items.contains(step) {
+                items.push(step.clone());
+            }
+        }
+    }
+    if !items.is_empty() {
+        items.push(item("Come back here. The app checks it by itself."));
+    }
+    items
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn clicks(step: &str, line: &str) -> Vec<GuideItem> {
+        for_findings(step, &[line.to_owned()])
+    }
+
+    /// A check's clicks are those for what it found, never all it could find:
+    /// a person with one failed sign-in is not sent to Conditional Access.
+    #[test]
+    fn a_check_shows_only_the_clicks_for_what_it_found() {
+        let sign_in = clicks("perception-ready", "The agent user of Triage Agent could not sign in to Microsoft Graph (error 65001).");
+        assert_eq!(sign_in[0].control, Some("Entra ID > Sign-in logs"));
+        assert!(sign_in.iter().all(|step| !step.url.unwrap_or_default().contains("ConditionalAccess") && !step.url.unwrap_or_default().contains("portal.azure.com")));
+        let policy = clicks("perception-ready", "Conditional Access blocks the agents: Block all agents. Exclude Perception's agents from it (Entra admin center > Conditional Access).");
+        assert!(policy[0].url.unwrap().contains("ConditionalAccess"));
+        for (step, fixes) in [("perception-readiness", READINESS), ("perception-ready", READY)] {
+            for fix in fixes {
+                let steps = clicks(step, fix.says);
+                assert!(steps[0].url.is_some(), "{}: the first click opens the page", fix.says);
+                assert_eq!(steps.last().unwrap().action, "Come back here. The app checks it by itself.");
+                // One finding is one line of the table.
+                assert_eq!(fixes.iter().filter(|other| fix.says.contains(other.says)).count(), 1, "{}", fix.says);
+            }
+        }
+    }
+
+    /// Two findings with the same clicks show them once; what the app grants
+    /// itself or could not read has no clicks at all.
+    #[test]
+    fn clicks_are_not_repeated_and_not_invented() {
+        let lines = ["Perception answers but offers no playbooks yet: set up its agents (Perception > Agents).", "No Perception agents yet: finish Set up Perception (Set up agents > Start Perception)."].map(str::to_owned);
+        assert_eq!(for_findings("perception-ready", &lines).len(), SET_UP_AGENTS.len() + 1);
+        for line in ["Could not check pay-as-you-go: timeout", "Still missing: Reader for Recon Agent. Choose Continue hydrating: the step 'Give Perception's agents the access setup leaves out' gives it."] {
+            assert!(clicks("perception-ready", line).is_empty(), "{}", line);
+        }
+        assert_eq!(for_findings("gsa-tenant", &[]), for_step("gsa-tenant"));
+    }
+
+    /// Each piece in the table is still what the check writes.
+    #[test]
+    fn every_finding_in_the_table_is_one_the_checks_write() {
+        let written = [include_str!("perception_ready.rs"), include_str!("perception_evidence.rs"), include_str!("perception.rs"), include_str!("secops.rs")].concat();
+        for fix in READINESS.iter().chain(READY) {
+            assert!(written.contains(fix.says), "no check writes {}", fix.says);
+        }
     }
 }

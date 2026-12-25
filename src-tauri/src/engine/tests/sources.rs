@@ -8,8 +8,8 @@ fn every_step_that_can_wait_for_the_user_has_a_portal_guide() {
     // source sends NEEDS_PORTAL.
     let sources = [include_str!("../steps/mod.rs"), include_str!("../steps/personas.rs"), include_str!("../steps/roles.rs"), include_str!("../steps/azure.rs"), include_str!("../steps/session_host.rs"), include_str!("../steps/intune.rs"), include_str!("../steps/tests.rs"), include_str!("../secops.rs"), include_str!("../gsa.rs"), include_str!("../ai_agents.rs"), include_str!("../foundry.rs")].concat();
     let mut ids: Vec<&str> = steps::catalog().iter().filter(|s| s.info().mode == StepMode::Guided).map(|s| s.info().id).collect();
-    ids.extend(["defender-intune", "mde-onboarding", "defender-portal", "gsa-tenant", "operator-roles", "perception-readiness"]);
-    assert!(sources.matches("{NEEDS_PORTAL}").count() <= ids.len() + 2, "a new NEEDS_PORTAL emitter needs its id listed here and a guide");
+    ids.extend(["defender-intune", "mde-onboarding", "defender-portal", "gsa-tenant", "operator-roles"]);
+    assert!(sources.matches("{NEEDS_PORTAL}").count() <= ids.len() + 3, "a new NEEDS_PORTAL emitter needs its id listed here and a guide");
     for id in ids {
         let guide = guides::for_step(id);
         assert!(guide.len() >= 3, "{id} needs a guide");
@@ -60,4 +60,29 @@ fn uninstalling_with_delete_app_data_removes_the_labs_folder() {
     let folder = crate::profiles::data_dir();
     let name = folder.file_name().unwrap().to_string_lossy().to_string();
     assert!(nsi.contains(&format!("RmDir /r \"$LOCALAPPDATA\\{name}\"")), "installer.nsi must remove {name}");
+}
+
+/// A choice in Lab options that no code reads would change nothing.
+#[test]
+fn the_app_reads_every_lab_option() {
+    fn sources(folder: &std::path::Path, into: &mut String) {
+        for entry in std::fs::read_dir(folder).unwrap().map(|e| e.unwrap().path()) {
+            if entry.is_dir() && !entry.ends_with("tests") {
+                sources(&entry, into);
+            } else if entry.extension().is_some_and(|e| e == "rs") && !entry.ends_with("tests.rs") {
+                into.push_str(&std::fs::read_to_string(entry).unwrap());
+            }
+        }
+    }
+    let mut app = String::new();
+    sources(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut app);
+    let options = include_str!("../mod.rs").split_once("pub struct LabOptions {").unwrap().1.split_once("\n}").unwrap().0;
+    let fields: Vec<&str> = options.lines().filter_map(|l| l.trim().strip_prefix("pub ")?.split(':').next()).collect();
+    assert!(fields.len() > 25, "{fields:?}");
+    for field in fields {
+        // Read as a value, not only set.
+        let read = format!(".{field}");
+        let reads = |line: &str| !line.contains("&mut ") && line.match_indices(&read).any(|(at, _)| !line[at + read.len()..].starts_with(|c: char| c == '_' || c.is_alphanumeric()));
+        assert!(app.lines().any(reads), "nothing reads {field}");
+    }
 }

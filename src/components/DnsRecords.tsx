@@ -14,7 +14,7 @@ export const RECORD_STATUS: Record<DnsRecord["status"], string> = {
 };
 
 /** The records as rows, each with Copy buttons. `unknown`: said in place of a value the lab does not have yet. */
-function RecordRows({ records, unknown }: { records: DnsRecord[]; unknown: string }) {
+export function RecordRows({ records, unknown }: { records: DnsRecord[]; unknown: string }) {
   const { copied, refused, copy } = useCopy();
   return <>
     <div className="dns-rows" role="table" aria-label={t("DNS records")}>
@@ -38,12 +38,17 @@ function RecordRows({ records, unknown }: { records: DnsRecord[]; unknown: strin
               <button type="button" className="button ghost small" onClick={() => copy(`${key}-value`, record.value)} aria-label={t("Copy the value for {name}", { name: record.name })}><Icon name="copy" size={12} />{copied === `${key}-value` ? t("Copied") : t("Copy")}</button></>
               : <em>{record.name.startsWith("_msft-verify.") ? t("Perception's token") : unknown}</em>}
           </span>
-          {record.status !== "found" && <p className="dns-note" role="cell">{tx(record.note)}</p>}
+          {record.status !== "found" && record.note && <p className="dns-note" role="cell">{tx(record.note)}</p>}
         </div>;
       })}
     </div>
     {refused && <p className="dns-note" role="status">{t("This computer did not allow copying. Select the text and copy it with Ctrl+C (Cmd+C on a Mac).")}</p>}
   </>;
+}
+
+/** What is wrong with a pasted token; empty when nothing is (the engine's rule). */
+export function tokenProblem(token: string): string {
+  return token.trim().length > 255 || !/^[!#-~]*$/.test(token.trim()) ? t("Paste the token as Perception shows it: no spaces or quotes.") : "";
 }
 
 /** The NS records that point one name of your domain at the lab's own DNS zone (engine/targets.rs). */
@@ -78,7 +83,7 @@ export function DnsRecords({ records, host, domain, token, locked, frontDoor = f
 }) {
   const [draft, setDraft] = useState(token);
   const [saving, setSaving] = useState(false);
-  const tokenProblem = draft.trim().length > 255 || !/^[!#-~]*$/.test(draft.trim()) ? t("Paste the token as Perception shows it: no spaces or quotes.") : "";
+  const problem = tokenProblem(draft);
   async function save(event: FormEvent) {
     event.preventDefault();
     setSaving(true);
@@ -109,9 +114,9 @@ export function DnsRecords({ records, host, domain, token, locked, frontDoor = f
     <form className="dns-token" onSubmit={save}>
       <label className="field">{t("Perception token")}
         <input value={draft} onChange={event => setDraft(event.target.value)} placeholder={t("Paste the token for this host name")} spellCheck={false} autoComplete="off" disabled={locked || saving} />
-        <span className="field-hint">{tokenProblem || t("In Perception > Approved targets, add {host} (no https://) and copy its token. Saved with the lab's options; the app then checks the _msft-verify record's value.", { host })}</span>
+        <span className="field-hint">{problem || t("In Perception > Approved targets, add {host} (no https://) and copy its token. Saved with the lab's options; the app then checks the _msft-verify record's value.", { host })}</span>
       </label>
-      <button className="button small" type="submit" disabled={locked || saving || !!tokenProblem || draft.trim() === token}><Icon name={saving ? "refresh" : "check"} size={13} spin={saving} />{t("Save token")}</button>
+      <button className="button small" type="submit" disabled={locked || saving || !!problem || draft.trim() === token}><Icon name={saving ? "refresh" : "check"} size={13} spin={saving} />{t("Save token")}</button>
     </form>
     {ready && <p className="dns-ready"><Icon name="check" size={14} />{frontDoor
       ? t("The required records are there. A run that is still going goes on with the next step by itself; once it has ended, choose Continue hydrating. The next step waits for Front Door to check {host} and give it its free certificate.", { host })

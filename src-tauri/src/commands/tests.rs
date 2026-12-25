@@ -47,8 +47,9 @@ fn a_portal_step_still_waiting_is_not_reported_as_done() {
 #[test]
 fn a_check_beside_a_scenario_action_waits_for_its_end_not_for_your_turn() {
     use super::runs::beside_running;
-    let running = |kind: &str, lab: &str, label: &str| crate::state::Operation { lab_id: lab.into(), kind: kind.into(), label: label.into(), started_at: chrono::Utc::now(), place: "here" };
-    let hydrate = running("hydrate", "abc123", "Hydrating lab abc123");
+    use crate::lablock::Work;
+    let running = |kind: Work, lab: &str, label: &str| crate::state::Operation { lab_id: lab.into(), kind, label: label.into(), started_at: chrono::Utc::now(), place: "here" };
+    let hydrate = running(Work::Hydrate, "abc123", "Hydrating lab abc123");
     assert_eq!(beside_running(&hydrate, "abc123", true), Ok(()));
     assert_eq!(beside_running(&hydrate, "abc123", false).unwrap_err(), "Hydrating lab abc123 is running and has not left this step to you yet. When it shows Your turn, try again.");
     // Every label a scenario action runs under, as the action words it.
@@ -61,16 +62,16 @@ fn a_check_beside_a_scenario_action_waits_for_its_end_not_for_your_turn() {
         "Setting up the weak spots of the Active Directory of lab abc123 again",
     ] {
         assert!(actions.contains(&format!("format!(\"{}\")", label.replace("abc123", "{lab_id}"))), "scenarios.rs no longer runs under: {label}");
-        let action = running("hydrate", "abc123", label);
+        let action = running(Work::Hydrate, "abc123", label);
         assert_eq!(beside_running(&action, "abc123", false).unwrap_err(), format!("{label} is running. Try this again when it ends."));
         // The one step the action runs, once it left that to you, still takes a check.
         assert_eq!(beside_running(&action, "abc123", true), Ok(()));
     }
     // A Hydrate is told by how its label starts: both commands that start one still word it so.
-    assert_eq!(include_str!("runs.rs").matches("take_busy(&state, &app, &lab_id, \"hydrate\", format!(\"Hydrating lab {lab_id}\"))").count(), 2);
+    assert_eq!(include_str!("runs.rs").matches("take_busy(&state, &app, &lab_id, Work::Hydrate, format!(\"Hydrating lab {lab_id}\"))").count(), 2);
     // Another lab's Hydrate, or any other operation, holds the app: wait for its end.
-    assert_eq!(beside_running(&running("hydrate", "xyz789", "Hydrating lab xyz789"), "abc123", true).unwrap_err(), "Hydrating lab xyz789 is running. Try this again when it ends.");
-    assert_eq!(beside_running(&running("dehydrate", "abc123", "Dehydrating lab abc123"), "abc123", true).unwrap_err(), "Dehydrating lab abc123 is running. Try this again when it ends.");
+    assert_eq!(beside_running(&running(Work::Hydrate, "xyz789", "Hydrating lab xyz789"), "abc123", true).unwrap_err(), "Hydrating lab xyz789 is running. Try this again when it ends.");
+    assert_eq!(beside_running(&running(Work::Dehydrate, "abc123", "Dehydrating lab abc123"), "abc123", true).unwrap_err(), "Dehydrating lab abc123 is running. Try this again when it ends.");
 }
 
 fn test_state() -> (AppState, std::path::PathBuf) {
@@ -947,9 +948,27 @@ async fn an_automatic_check_lets_go_of_the_lab_for_what_you_start() {
     // Everything that takes a lab for the person ends the check before it does.
     for (file, source) in [("state.rs", include_str!("../state.rs")), ("labs.rs", include_str!("labs.rs")), ("status.rs", include_str!("status.rs")), ("runs.rs", include_str!("runs.rs"))] {
         let source = source.split("#[cfg(test)]").next().unwrap();
-        for (at, _) in source.match_indices("lablock::acquire(") {
+        for (at, _) in source.match_indices("lablock::acquire(").chain(source.match_indices("LabWork::start(")) {
             let function = &source[source[..at].rfind("async fn ").unwrap()..at];
             assert!(function.contains("end_automatic_check("), "{file}: {function}");
         }
+    }
+}
+
+/// Lab options in the window checks the same list (src/option-rules.test.ts),
+/// so the window and the CLI accept the same choices.
+#[test]
+fn lab_options_and_the_cli_accept_the_same_choices() {
+    let start = crate::engine::LabOptions { juice_waf: false, easm: false, ..default_options(Some("Europe/Madrid".into())) };
+    let rules: Vec<serde_json::Value> = serde_json::from_str(include_str!("../../../src/option-rules.json")).unwrap();
+    assert!(!rules.is_empty());
+    for rule in rules {
+        let mut options = serde_json::to_value(&start).unwrap();
+        for (key, value) in rule["change"].as_object().unwrap() {
+            assert!(options.get(key).is_some(), "Lab options has no {key}");
+            options[key] = value.clone();
+        }
+        let said = validate_options(&serde_json::from_value(options).unwrap());
+        assert_eq!(said.is_ok(), rule["ok"].as_bool().unwrap(), "{}: {said:?}", rule["case"]);
     }
 }

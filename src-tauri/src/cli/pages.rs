@@ -79,7 +79,7 @@ pub(super) async fn juice_dns(state: &AppState, args: &Args, id: String) -> Resu
         for line in juice_lines(&records) {
             println!("{line}");
         }
-        if records.iter().filter(|r| r.required).all(|r| r.status == engine::juice::RecordStatus::Found) {
+        if records.iter().filter(|r| r.required).all(|r| r.status == engine::dns::RecordStatus::Found) {
             println!("{ready}");
             break;
         }
@@ -147,6 +147,11 @@ pub(super) async fn exposure(state: &AppState, args: &Args, id: String) -> Resul
             for line in engine::exposure::lines(&view?) {
                 println!("{line}");
             }
+        }
+        Some("own") => {
+            let proof = crate::prove_owner_for(state, &id, args.require("host")?, args.require("token")?).await;
+            save_rotated(state, &id).await?;
+            println!("{}", proof?.message());
         }
         Some(action) => {
             if engine::exposure::starts_a_session(action) && !args.flag("yes") {

@@ -94,5 +94,47 @@
   "reason": "Forbidden (403)",
   "portalUrl": null,
   "kind": "failed"
+ },
+ {
+  "label": "Resource group rg-e7lab-abc123",
+  "reason": "Still being deleted: Azure is still deleting rg-e7lab-abc123.",
+  "portalUrl": null,
+  "kind": "pending"
+ },
+ {
+  "label": "Check in the portal: LAB-E7-abc123",
+  "reason": "Left as is: Entra group (has the lab's name but not its marker).",
+  "portalUrl": null,
+  "kind": "note"
+ },
+ {
+  "label": "Your admin roles and subscription Owner",
+  "reason": "Kept for now: removing the 1 item(s) above may still need them.",
+  "portalUrl": null,
+  "kind": "failed"
+ },
+ {
+  "label": "Entra device vm",
+  "reason": "Costs nothing, but kept on the list: Microsoft refused to delete the device record.",
+  "portalUrl": "https://entra.microsoft.com/",
+  "kind": "failed"
+ },
+ {
+  "label": "Could not check: grants this lab may have made on another computer",
+  "reason": "Could not check a directory role. Look in Entra…",
+  "portalUrl": "https://entra.microsoft.com/",
+  "kind": "unknown"
+ },
+ {
+  "label": "Could not check: Entra groups",
+  "reason": "Not searched (Microsoft answered 503), so objects of this lab made on another computer or by an interrupted run may still be there. Dehydrate lab again.",
+  "portalUrl": null,
+  "kind": "unknown"
+ },
+ {
+  "label": "Your admin roles and subscription Owner",
+  "reason": "Left as is for now: Azure is still deleting the 1 item(s) above, and a retry may need these roles.",
+  "portalUrl": null,
+  "kind": "note"
  }
 ]

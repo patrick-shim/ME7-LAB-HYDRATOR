@@ -5,16 +5,13 @@
 //! way the app then checks the VM itself, including a test start of the
 //! OpenClaw gateway, before the step counts as done.
 
+use super::answers::field;
 use super::{Inspection, Reversibility, Step, StepCtx, StepInfo, StepMode};
 use crate::api::{ApiError, Method, GRAPH};
 use async_trait::async_trait;
 use base64::Engine as _;
 use serde_json::{json, Value};
 use std::time::Duration;
-
-fn s(value: &Value, key: &str) -> String {
-    value.get(key).and_then(Value::as_str).unwrap_or_default().to_owned()
-}
 
 /// Installs both agents for every user of the VM and starts them when
 /// someone signs in. Safe to run again: it only adds what is missing.
@@ -33,7 +30,15 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 $root = Join-Path $env:ProgramData 'ME7Lab'
+# Any user may make folders and files in ProgramData. A folder that somebody
+# other than Windows or an administrator made is set aside, and from here on
+# only SYSTEM and administrators can change what runs from this one.
+if ((Test-Path $root) -and (Get-Acl $root).GetOwner([System.Security.Principal.SecurityIdentifier]).Value -notin 'S-1-5-18', 'S-1-5-32-544') {
+    Rename-Item -Path $root -NewName "ME7Lab-set-aside-$(Get-Date -Format yyyyMMddHHmmss)"
+}
 New-Item -ItemType Directory -Force -Path $root | Out-Null
+icacls.exe $root /inheritance:r /grant:r '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "The folder $root could not be limited to administrators (icacls ended with code $LASTEXITCODE)." }
 $log = Join-Path $root 'agents-install.log'
 function Say([string]$m) { Add-Content -Path $log -Value "$(Get-Date -Format s) $m"; Write-Output $m }
 # Windows PowerShell stops on a program's warnings when they are redirected; run programs with Continue.
@@ -49,6 +54,7 @@ try {
         Say 'Claude Desktop: already installed for every user.'
     } else {
         $msix = Join-Path $root 'Claude.msix'
+        Remove-Item $msix -Force -ErrorAction SilentlyContinue
         Invoke-WebRequest -UseBasicParsing -Uri "https://claude.ai/api/desktop/win32/$arch/msix/latest/redirect" -OutFile $msix
         Add-AppxProvisionedPackage -Online -PackagePath $msix -SkipLicense -Regions 'all' | Out-Null
         Remove-Item $msix -Force -ErrorAction SilentlyContinue
@@ -72,6 +78,7 @@ try {
         if (-not $pick) { throw 'nodejs.org lists no Node.js 24 LTS installer for this computer.' }
         $file = "node-$($pick.version)-$arch.msi"
         $msi = Join-Path $root $file
+        Remove-Item $msi -Force -ErrorAction SilentlyContinue
         Invoke-WebRequest -UseBasicParsing -Uri "https://nodejs.org/dist/$($pick.version)/$file" -OutFile $msi
         $sums = (Invoke-WebRequest -UseBasicParsing -Uri "https://nodejs.org/dist/$($pick.version)/SHASUMS256.txt").Content
         $want = ($sums -split "`n" | Where-Object { $_.Trim().EndsWith(" $file") } | Select-Object -First 1)
@@ -113,6 +120,7 @@ try {
     # 4. Start both for whoever signs in: Claude Desktop, and the OpenClaw
     #    gateway (the agent's always-on process) on its standard local port.
     $start = Join-Path $root 'start-agents.ps1'
+    Remove-Item $start -Force -ErrorAction SilentlyContinue
     Set-Content -Path $start -Encoding UTF8 -Value @'
 # Microsoft ME7 Lab Hydrator: starts the lab's AI agents for the person who signed in.
 $log = Join-Path $env:LOCALAPPDATA 'ME7Lab\start-agents.log'
@@ -228,7 +236,7 @@ impl VmCheck {
     pub fn parse(output: &str) -> Option<Self> {
         let line = output.lines().rev().map(str::trim).find(|l| l.starts_with('{'))?;
         let v: Value = serde_json::from_str(line).ok()?;
-        Some(Self { claude: s(&v, "claude"), node: s(&v, "node"), openclaw: s(&v, "openclaw"), task: v.get("task").and_then(Value::as_bool).unwrap_or(false), gateway: s(&v, "gateway") })
+        Some(Self { claude: field(&v, "claude"), node: field(&v, "node"), openclaw: field(&v, "openclaw"), task: v.get("task").and_then(Value::as_bool).unwrap_or(false), gateway: field(&v, "gateway") })
     }
 
     /// What is still missing, one whole sentence each; empty when all is in place.
@@ -320,9 +328,9 @@ impl VmAgents {
         let mut started = false;
         loop {
             let iv = ctx.api.get(&view).await?;
-            let codes: Vec<String> = iv.get("statuses").and_then(Value::as_array).map(|a| a.iter().map(|x| s(x, "code")).collect()).unwrap_or_default();
+            let codes: Vec<String> = iv.get("statuses").and_then(Value::as_array).map(|a| a.iter().map(|x| field(x, "code")).collect()).unwrap_or_default();
             let running = codes.iter().any(|c| c == "PowerState/running");
-            let agent_ready = iv.pointer("/vmAgent/statuses").and_then(Value::as_array).is_some_and(|a| a.iter().any(|x| s(x, "displayStatus").eq_ignore_ascii_case("Ready")));
+            let agent_ready = iv.pointer("/vmAgent/statuses").and_then(Value::as_array).is_some_and(|a| a.iter().any(|x| field(x, "displayStatus").eq_ignore_ascii_case("Ready")));
             if running && agent_ready {
                 return Ok(());
             }
@@ -428,10 +436,10 @@ impl VmAgents {
             ctx.note(format!("Still running on {vm} ({} min so far): {what}…", started.elapsed().as_secs() / 60));
         };
         let iv = result.pointer("/properties/instanceView").cloned().unwrap_or(Value::Null);
-        let state = s(&iv, "executionState");
+        let state = field(&iv, "executionState");
         let exit = iv.get("exitCode").and_then(Value::as_i64).unwrap_or(-1);
-        let output = s(&iv, "output");
-        let error = s(&iv, "error");
+        let output = field(&iv, "output");
+        let error = field(&iv, "error");
         // Tidy only: the VM's run commands go with the VM on Dehydrate.
         let _ = ctx.api.delete(&url).await;
         if state == "Succeeded" && exit == 0 {
@@ -486,7 +494,7 @@ impl VmAgents {
         Ok(states
             .iter()
             .find(|r| r.pointer("/managedDevice/deviceName").and_then(Value::as_str).is_some_and(|d| d.eq_ignore_ascii_case(vm)))
-            .map(|r| s(r, "runState")))
+            .map(|r| field(r, "runState")))
     }
 }
 
@@ -535,7 +543,7 @@ impl Step for VmAgents {
         };
         let vm = ctx.vm_name()?;
         let group_id = ctx.output("groupId")?.unwrap_or_default();
-        let assigned = scripts.iter().find(|x| s(x, "displayName") == name).is_some_and(|script| {
+        let assigned = scripts.iter().find(|x| field(x, "displayName") == name).is_some_and(|script| {
             script
                 .get("assignments")
                 .and_then(Value::as_array)
@@ -566,7 +574,7 @@ impl Step for VmAgents {
         let ours = base64::engine::general_purpose::STANDARD.encode(&script);
         let url = format!("{GRAPH}/beta/deviceManagement/deviceManagementScripts/{script_id}");
         if let Some(current) = ctx.api.get_opt(&url).await? {
-            if s(&current, "scriptContent") != ours {
+            if field(&current, "scriptContent") != ours {
                 ctx.api.call(Method::Patch, &url, Some(json!({ "@odata.type": "#microsoft.graph.deviceManagementScript", "scriptContent": ours }))).await?;
                 ctx.note("Updated the Intune script to the current version.");
             }
@@ -677,6 +685,9 @@ mod tests {
         assert!(!INSTALL_SCRIPT.contains("@latest") && INSTALL_SCRIPT.contains("--allow-scripts=openclaw"));
         assert!(INSTALL_SCRIPT.contains("Global\\ME7LabAgentsInstall"), "Intune and Run Command never install at the same time");
         assert!(INSTALL_SCRIPT.contains("already installed"), "a second run adds only what is missing");
+        // What runs at everybody's sign-in lies in a folder only administrators change.
+        let locked = INSTALL_SCRIPT.find("/inheritance:r").expect("the folder is limited");
+        assert!(INSTALL_SCRIPT.find("set-aside").expect("a folder of somebody else is set aside") < locked && locked < INSTALL_SCRIPT.find("Invoke-WebRequest").unwrap());
         // The gateway runs as the signed-in person, never as SYSTEM.
         assert!(INSTALL_SCRIPT.contains("-RunLevel Limited") && INSTALL_SCRIPT.contains("S-1-5-32-545"));
         assert!(CHECK_SCRIPT.contains("--port $port") && CHECK_SCRIPT.contains("ConvertTo-Json -Compress"));

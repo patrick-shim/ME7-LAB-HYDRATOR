@@ -17,11 +17,9 @@
 //! - Web app attack and defense lists what EASM found and starts
 //!   Perception's playbooks on it (see `perception_run`).
 
-use super::journal::Change;
+use super::arm::{finish_or_again, not_chosen, register_provider, state, text, wait_ready};
 use super::juice;
 use super::juice_waf;
-use super::mcp::{finish_or_again, not_chosen, state, text, wait_ready};
-use super::secops::register_provider;
 use super::{Inspection, LabContext, LabOptions, Reversibility, Step, StepCtx, StepInfo, StepMode};
 use crate::api::{Api, ApiError, Method, ARM};
 use async_trait::async_trait;
@@ -221,14 +219,8 @@ impl Step for EasmWorkspace {
             }
             existing.expect("checked above")
         } else {
-            let entry = if ctx.recorded(&url)? { None } else { Some(ctx.record_first(&Change::Created { label: format!("Defender EASM workspace {name}"), delete_url: url.clone(), purge_url: None })?) };
             let body = json!({ "location": region(&ctx.lab.options.region), "tags": { (super::naming::tag(&ctx.lab.lab_id)): ctx.lab.lab_id }, "properties": {} });
-            if let Err(e) = ctx.api.call(Method::Put, &url, Some(body)).await {
-                if let Some(entry) = entry {
-                    ctx.abandon(entry, &e)?;
-                }
-                return Err(e.to_string());
-            }
+            ctx.put_recorded(&url, &format!("Defender EASM workspace {name}"), body).await?;
             wait_ready(ctx, &url, &format!("Defender EASM workspace {name}"), 15).await?
         };
         let endpoint = text(&ws, "/properties/dataPlaneEndpoint");
@@ -368,7 +360,7 @@ impl Step for EasmDiscovery {
 
     async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
         if !chosen(&ctx.lab.options) {
-            return Ok(Inspection::Done { evidence: super::mcp::NOT_CHOSEN.into() });
+            return Ok(Inspection::Done { evidence: super::arm::NOT_CHOSEN.into() });
         }
         let seeds = seeds(&ctx.lab.options);
         if seeds.is_empty() {

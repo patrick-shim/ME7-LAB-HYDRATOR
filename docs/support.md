@@ -4,7 +4,7 @@ When a step fails or something looks wrong:
 
 1. Open the step: it says what failed and why in one sentence, and usually what to do.
 2. Follow the live log on the Hydrate page, or in a terminal with `cli log --lab <lab> --follow`.
-3. Fix the cause and choose **Continue hydrating**. It checks every step again and carries on; steps already done are skipped.
+3. Fix the cause and choose **Continue hydrating**. It checks everything that is built at once, then carries on with what is left.
 4. Still stuck? Send whoever helps you the lab's diagnostics instead of screenshots. They show every step, every note the app wrote and every Microsoft call that failed, with times.
 
 ## Send diagnostics

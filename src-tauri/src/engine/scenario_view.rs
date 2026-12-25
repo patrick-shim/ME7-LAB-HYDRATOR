@@ -131,6 +131,8 @@ pub struct ScenarioView {
     pub signal_kinds: Vec<String>,
     pub signals_at: Option<String>,
     pub signals: Option<String>,
+    /// What a set sends, item by item, with what the last one did.
+    pub signal_items: Vec<super::signal_items::SignalItem>,
     /// What did not go in the last set and why, in whole sentences.
     pub signal_problems: Option<String>,
     pub playbooks: Vec<Playbook>,
@@ -493,7 +495,10 @@ pub fn view(journal: &Journal, lab_id: &str, subscription_id: &str, options: &La
     let facts = Facts::read(journal, lab_id, subscription_id, options)?;
     let chosen = options.perception_scenarios;
     let mut playbooks = facts.playbooks();
-    if journal.step_state(lab_id, "perception-ready")? != StepState::Done {
+    // Set up, with its agents given their access. Not the final check: that
+    // one may wait for something a playbook runs without, and must not hold
+    // back all of them.
+    if journal.step_state(lab_id, "perception-agents")? != StepState::Done {
         for item in &mut playbooks {
             (item.state, item.how) = waiting("Perception is not set up in this tenant yet: finish the Perception steps on Hydrate first.");
         }
@@ -502,6 +507,7 @@ pub fn view(journal: &Journal, lab_id: &str, subscription_id: &str, options: &La
     // Only the set the app still counts as sent: a forgotten one is history.
     let sent = facts.signals_at.is_some();
     let of_the_set = |key: &str| if sent { journal.output(lab_id, key) } else { Ok(None) };
+    let signals = of_the_set(SIGNALS_SENT)?;
     Ok(ScenarioView {
         chosen,
         reset_unfinished: chosen && reset_unfinished(journal, lab_id, CLOUD_STEP)?,
@@ -510,7 +516,8 @@ pub fn view(journal: &Journal, lab_id: &str, subscription_id: &str, options: &La
         resources: facts.resources()?,
         defender_plans: facts.plans,
         signal_kinds: if sent { facts.kinds.clone() } else { vec![] },
-        signals: of_the_set(SIGNALS_SENT)?,
+        signal_items: if chosen { super::signal_items::of_the_scenario(options.include_vm.then_some(facts.vm.as_str()), signals.as_deref()) } else { vec![] },
+        signals,
         signal_problems: of_the_set(SIGNALS_PROBLEMS)?,
         queries: if chosen { super::hunting::for_step(SIGNALS_STEP, vms.as_ref()) } else { vec![] },
         waf: facts.waf()?,
@@ -531,6 +538,7 @@ pub fn view_lines(view: &ScenarioView) -> Vec<String> {
     if let Some(problems) = &view.signal_problems {
         lines.push(format!("SIGNALS  NOT ALL SENT | {problems}"));
     }
+    lines.extend(super::signal_items::lines(&view.signal_items, view.signals_at.as_deref()));
     if view.reset_unfinished {
         lines.push("RESET    NOT FINISHED | The last scenario-reset did not finish: run scenario-reset again, or hydrate, to finish it.".into());
     }

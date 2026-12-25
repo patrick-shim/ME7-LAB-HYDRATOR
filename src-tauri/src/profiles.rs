@@ -1,4 +1,4 @@
-//! Saved labs on this machine: one per tenant + subscription. Only identifiers
+//! Saved labs on this machine: one per tenant. Only identifiers
 //! and choices are stored, never tokens or passwords.
 
 use crate::engine::LabOptions;
@@ -102,17 +102,22 @@ fn earlier_version_runs() -> bool {
 
 /// Replaces a file as a whole: after a crash, a full disk or a power loss it
 /// holds the old text or the new one, never a part of either.
-fn replace(path: &Path, text: &str) -> std::io::Result<()> {
+pub(crate) fn replace(path: &Path, text: &str) -> std::io::Result<()> {
     use std::io::Write;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let tmp = path.with_extension("json.tmp");
-    let mut file = std::fs::File::create(&tmp)?;
-    file.write_all(text.as_bytes())?;
-    file.sync_all()?;
-    drop(file);
-    std::fs::rename(&tmp, path)
+    // A name of its own: the window and the command line may both save now.
+    let tmp = path.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
+    let written = std::fs::File::create(&tmp).and_then(|mut file| {
+        file.write_all(text.as_bytes())?;
+        file.sync_all()
+    });
+    let replaced = written.and_then(|()| std::fs::rename(&tmp, path));
+    if replaced.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    replaced
 }
 
 /// The labs in a file; none when there is no file yet.
@@ -139,6 +144,19 @@ impl ProfileStore {
         labs_in(&self.path)
     }
 
+    /// Held from reading the lists to saving them, so a change the window and
+    /// the command line make at the same moment is not lost. The system frees
+    /// it when the process ends.
+    fn changing(&self) -> Result<std::fs::File, String> {
+        let failed = |e: std::io::Error| format!("Could not save labs: {e}");
+        if let Some(dir) = self.path.parent() {
+            std::fs::create_dir_all(dir).map_err(failed)?;
+        }
+        let lock = std::fs::File::create(self.path.with_file_name("labs.lock")).map_err(failed)?;
+        lock.lock().map_err(failed)?;
+        Ok(lock)
+    }
+
     fn save(&self, labs: &[LabProfile]) -> Result<(), String> {
         replace(&self.path, &serde_json::to_string_pretty(labs).unwrap()).map_err(|e| format!("Could not save labs: {e}"))
     }
@@ -148,10 +166,16 @@ impl ProfileStore {
             .into_iter()
             .find(|l| l.lab_id == lab_id)
             .inspect(crate::browser::use_for_lab)
-            .ok_or_else(|| "That lab is not saved on this machine.".into())
+            .ok_or_else(|| "That lab is not saved on this computer. Add its tenant on Labs to continue it.".into())
     }
 
     pub fn upsert(&self, profile: LabProfile) -> Result<LabProfile, String> {
+        let _changing = self.changing()?;
+        self.put(profile)
+    }
+
+    /// [`Self::upsert`], under the lock of the caller.
+    fn put(&self, profile: LabProfile) -> Result<LabProfile, String> {
         let mut labs = self.load()?;
         let known = labs.iter().position(|l| l.lab_id == profile.lab_id);
         match known {
@@ -163,7 +187,7 @@ impl ProfileStore {
         if known.is_none() {
             // The lab is saved by now, so a list that cannot be read or
             // written does not make this fail: it only names a lab too many.
-            if let Err(error) = self.drop_forgotten(&profile.lab_id) {
+            if let Err(error) = self.forget_forgotten(&profile.lab_id) {
                 crate::activitylog::note(&profile.lab_id, "", &error);
             }
         }
@@ -175,12 +199,14 @@ impl ProfileStore {
     /// browser sign-in), so a change made meanwhile, such as a Lab options
     /// change from the command line, is kept.
     pub fn update(&self, lab_id: &str, change: impl FnOnce(&mut LabProfile)) -> Result<LabProfile, String> {
+        let _changing = self.changing()?;
         let mut profile = self.get(lab_id)?;
         change(&mut profile);
-        self.upsert(profile)
+        self.put(profile)
     }
 
     pub fn remove(&self, lab_id: &str) -> Result<(), String> {
+        let _changing = self.changing()?;
         let mut labs = self.load()?;
         labs.retain(|l| l.lab_id != lab_id);
         self.save(&labs)
@@ -196,10 +222,12 @@ impl ProfileStore {
     /// saved, or the lab forgotten for it whose changes are still in the tenant.
     pub fn for_tenant(&self, tenant: &str) -> Result<LabProfile, String> {
         let tenant = tenant.trim().to_ascii_lowercase();
-        if let Some(existing) = self.load()?.into_iter().find(|l| l.tenant == tenant || l.tenant_id == tenant) {
+        // Typed as its domain or its id, it is the same tenant.
+        let same = |l: &LabProfile| l.tenant == tenant || l.tenant_id == tenant || l.default_domain.eq_ignore_ascii_case(&tenant);
+        if let Some(existing) = self.load()?.into_iter().find(same) {
             return Ok(existing);
         }
-        let forgotten = self.forgotten()?.into_iter().find(|l| l.tenant == tenant || l.tenant_id == tenant || l.default_domain.eq_ignore_ascii_case(&tenant));
+        let forgotten = self.forgotten()?.into_iter().find(same);
         if let Some(lab) = forgotten {
             return Ok(lab);
         }
@@ -235,6 +263,7 @@ impl ProfileStore {
     /// adding its tenant again brings the same lab back, so its Dehydrate
     /// still removes everything (`for_tenant`).
     pub fn keep_forgotten(&self, profile: &LabProfile) -> Result<(), String> {
+        let _changing = self.changing()?;
         let mut labs = self.forgotten()?;
         labs.retain(|l| l.lab_id != profile.lab_id);
         labs.push(profile.clone());
@@ -249,6 +278,11 @@ impl ProfileStore {
     /// Once nothing of a forgotten lab is left, adding its tenant again
     /// starts a new lab.
     pub fn drop_forgotten(&self, lab_id: &str) -> Result<(), String> {
+        let _changing = self.changing()?;
+        self.forget_forgotten(lab_id)
+    }
+
+    fn forget_forgotten(&self, lab_id: &str) -> Result<(), String> {
         let mut labs = self.forgotten()?;
         let before = labs.len();
         labs.retain(|l| !l.lab_id.eq_ignore_ascii_case(lab_id));
@@ -270,6 +304,7 @@ impl ProfileStore {
     /// never one this computer handed out before, so a new lab never meets
     /// the record of an earlier one.
     pub fn fresh_id(&self) -> Result<String, String> {
+        let _changing = self.changing()?;
         let id = self.id_now()?;
         let mut used = self.used();
         used.push(id.clone());
@@ -294,8 +329,9 @@ impl ProfileStore {
     /// subscription, options and browser stay. The old id is remembered, so
     /// a command naming it reaches the lab under its new id (`resolve`).
     pub fn rename(&self, old: &str, new_id: &str) -> Result<LabProfile, String> {
+        let _changing = self.changing()?;
         let mut labs = self.load()?;
-        let lab = labs.iter_mut().find(|l| l.lab_id == old).ok_or("That lab is not saved on this machine.")?;
+        let lab = labs.iter_mut().find(|l| l.lab_id == old).ok_or("That lab is not saved on this computer. Add its tenant on Labs to continue it.")?;
         lab.lab_id = new_id.to_owned();
         lab.created_at = chrono::Utc::now().to_rfc3339();
         let lab = lab.clone();
@@ -335,8 +371,9 @@ impl ProfileStore {
     /// tenant lab's id (and its options and subscription, when the tenant
     /// recorded them). Tenant, app registration and browser stay as they are.
     pub fn rekey(&self, old: &str, new_id: &str, options: Option<LabOptions>, subscription: (String, String), from: &str) -> Result<LabProfile, String> {
+        let _changing = self.changing()?;
         let mut labs = self.load()?;
-        let mut lab = labs.iter().find(|l| l.lab_id == old).cloned().ok_or("That lab is not saved on this machine.")?;
+        let mut lab = labs.iter().find(|l| l.lab_id == old).cloned().ok_or("That lab is not saved on this computer. Add its tenant on Labs to continue it.")?;
         labs.retain(|l| l.lab_id != old && l.lab_id != new_id);
         lab.lab_id = new_id.to_owned();
         if options.is_some() {
@@ -534,6 +571,35 @@ mod tests {
         store.remove(&lab.lab_id).unwrap();
         // Only once: a lab added again after that is a new one.
         assert_ne!(store.for_tenant("contoso.onmicrosoft.com").unwrap().lab_id, lab.lab_id);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn a_tenant_typed_by_its_id_or_its_domain_is_one_lab() {
+        let dir = std::env::temp_dir().join(format!("e7test-{}", uuid::Uuid::new_v4().simple()));
+        let store = ProfileStore::new(&dir);
+        let mut lab = store.for_tenant("11111111-2222-3333-4444-555555555555").unwrap();
+        lab.tenant_id = "11111111-2222-3333-4444-555555555555".into();
+        lab.default_domain = "Contoso.onmicrosoft.com".into();
+        store.upsert(lab.clone()).unwrap();
+        assert_eq!(store.for_tenant("contoso.onmicrosoft.com").unwrap().lab_id, lab.lab_id);
+        assert_ne!(store.for_tenant("fabrikam.onmicrosoft.com").unwrap().lab_id, lab.lab_id);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// The window and the command line may both save now: no change is lost.
+    #[test]
+    fn changes_made_at_the_same_moment_are_all_kept() {
+        let dir = std::env::temp_dir().join(format!("e7test-{}", uuid::Uuid::new_v4().simple()));
+        let lab = ProfileStore::new(&dir).for_tenant("contoso.onmicrosoft.com").unwrap();
+        std::thread::scope(|all| {
+            for n in 0..16 {
+                let (dir, lab) = (&dir, &lab);
+                all.spawn(move || ProfileStore::new(dir).upsert(LabProfile { lab_id: format!("lab-{n}"), ..lab.clone() }).unwrap());
+            }
+        });
+        assert_eq!(ProfileStore::new(&dir).load().unwrap().len(), 16);
+        assert!(std::fs::read_dir(&dir).unwrap().all(|f| f.unwrap().path().extension().is_none_or(|e| e != "tmp")));
         std::fs::remove_dir_all(dir).ok();
     }
 

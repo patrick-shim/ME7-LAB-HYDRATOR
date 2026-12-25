@@ -115,11 +115,8 @@ fn load_from(path: &Path) -> Stored {
 }
 
 fn save_to(path: &Path, stored: &Stored) -> Result<(), String> {
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| format!("Could not save the update setting: {e}"))?;
-    }
     let text = serde_json::to_string_pretty(stored).map_err(|e| e.to_string())?;
-    std::fs::write(path, text).map_err(|e| format!("Could not save the update setting: {e}"))
+    crate::profiles::replace(path, &text).map_err(|e| format!("Could not save the update setting: {e}"))
 }
 
 /// One line in `logs/updates.jsonl` (`cli log --lab updates` reads it).
@@ -354,8 +351,10 @@ pub async fn check(app: &tauri::AppHandle) -> Result<Option<tauri_plugin_updater
 }
 
 /// Downloads, checks and installs `update`, then restarts. Takes the app's
-/// operation slot first, so no lab run can start meanwhile. On Windows the
-/// installer takes over and this process ends inside the call.
+/// operation slot first, so no run can start in this window meanwhile; the
+/// command line is asked for again after the download, because the installer
+/// ends every process of the app. On Windows the installer takes over and
+/// this process ends inside the call.
 pub async fn install(app: &tauri::AppHandle, update: tauri_plugin_updater::Update) -> Result<(), String> {
     use tauri::{Emitter, Manager};
     let state = app.state::<crate::AppState>();
@@ -365,8 +364,8 @@ pub async fn install(app: &tauri::AppHandle, update: tauri_plugin_updater::Updat
         if let Some(running) = slot.as_ref() {
             return Err(format!("{} is still running. The update installs when it ends.", running.label));
         }
-        if let Some((_, held)) = crate::lablock::held_elsewhere().into_iter().next() {
-            return Err(format!("{} is still running in another app window or on the command line. The update installs when it ends.", held.label));
+        if let Some(why) = running_elsewhere() {
+            return Err(why);
         }
         if crate::computer::repairing() {
             return Err(format!("{REPAIRING_LABEL} is still running. The update installs when it ends."));
@@ -374,7 +373,7 @@ pub async fn install(app: &tauri::AppHandle, update: tauri_plugin_updater::Updat
         if crate::commands::labs::setting_up() {
             return Err(format!("{SETUP_LABEL} is still running. The update installs when it ends."));
         }
-        let op = crate::Operation { lab_id: String::new(), kind: "update".into(), label: label.clone(), started_at: chrono::Utc::now(), place: "here" };
+        let op = crate::Operation { lab_id: String::new(), kind: crate::lablock::Work::Update, label: label.clone(), started_at: chrono::Utc::now(), place: "here" };
         *slot = Some(op.clone());
         let _ = app.emit("operation", Some(op));
     }
@@ -396,8 +395,8 @@ pub async fn install(app: &tauri::AppHandle, update: tauri_plugin_updater::Updat
     let progress = app.clone();
     let mut received: u64 = 0;
     let mut last_percent = 0u64;
-    let result = update
-        .download_and_install(
+    let downloaded = update
+        .download(
             move |chunk, total| {
                 received += chunk as u64;
                 if let Some(total) = total.filter(|t| *t > 0) {
@@ -408,12 +407,19 @@ pub async fn install(app: &tauri::AppHandle, update: tauri_plugin_updater::Updat
                     }
                 }
             },
-            move || {
-                log("install", "Download complete; checking its signature, then installing");
-                keep_pending(Some(JustUpdated { from, to: version, notes }));
-            },
+            || log("install", "Download complete; checking its signature, then installing"),
         )
         .await;
+    if let (Ok(_), Some(why)) = (&downloaded, running_elsewhere()) {
+        crate::control::restore();
+        release(app);
+        log("refused", &why);
+        return Err(why);
+    }
+    let result = downloaded.and_then(|package| {
+        keep_pending(Some(JustUpdated { from, to: version, notes }));
+        update.install(package)
+    });
     match result {
         Ok(()) => {
             // macOS (and Linux): the new app is in place; start it.
@@ -595,7 +601,7 @@ fn later_message(version: &str) -> String {
 
 fn installing(app: &tauri::AppHandle) -> bool {
     use tauri::Manager;
-    app.state::<crate::AppState>().busy.lock().ok().is_some_and(|slot| slot.as_ref().is_some_and(|op| op.kind == "update"))
+    app.state::<crate::AppState>().busy.lock().ok().is_some_and(|slot| slot.as_ref().is_some_and(|op| op.kind == crate::lablock::Work::Update))
 }
 
 fn install_failed(error: &str) -> bool {
@@ -720,6 +726,13 @@ pub fn signed_for(signature_b64: &str, version: &str) -> Result<(), String> {
     }
 }
 
+/// Why no update installs now: an operation in another process of the app,
+/// which the installer would end.
+fn running_elsewhere() -> Option<String> {
+    let (_, held) = crate::lablock::held_elsewhere().into_iter().next()?;
+    Some(format!("{} is still running in another app window or on the command line. The update installs when it ends.", held.label))
+}
+
 /// `cli update` without the window (Windows): download, check the signature,
 /// start the installer unattended and end, so it can replace this program.
 pub async fn install_headless(client: &reqwest::Client, latest: &Latest) -> Result<String, String> {
@@ -737,6 +750,9 @@ pub async fn install_headless(client: &reqwest::Client, latest: &Latest) -> Resu
     signed_for(&platform.signature, &latest.version)?;
     let path = std::env::temp_dir().join(format!("ME7-Lab-Hydrator-{}-setup.exe", latest.version));
     std::fs::write(&path, &bytes).map_err(|e| format!("Could not save the installer: {e}"))?;
+    if let Some(why) = running_elsewhere() {
+        return Err(why);
+    }
     keep_pending(Some(JustUpdated { from: env!("CARGO_PKG_VERSION").into(), to: latest.version.clone(), notes: latest.notes.clone() }));
     // /P passive (progress only), /UPDATE keeps settings; no /R: the user starts the app.
     std::process::Command::new(&path).args(["/P", "/UPDATE"]).spawn().map_err(|e| {
@@ -807,7 +823,7 @@ mod tests {
         assert_eq!(unfinished_in(&stored("1.0.58"), "1.0.59"), None, "a newer one was installed by hand");
         assert_eq!(unfinished_in(&Stored::default(), "1.0.57"), None);
         let source = include_str!("updater.rs");
-        let (install, remember) = (source.find("let result = update").unwrap(), source.find("keep_pending(Some(").unwrap());
+        let (install, remember) = (source.find("let downloaded = update").unwrap(), source.find("keep_pending(Some(").unwrap());
         assert!(install < remember, "an app closed during the download has no unfinished installer");
     }
 

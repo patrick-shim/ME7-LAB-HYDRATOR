@@ -2,10 +2,11 @@
 //! this computer, the one lab operation running now, and the engine's access
 //! to Microsoft for a lab.
 
-use crate::{activitylog, engine, lablock, profiles};
+use crate::{activitylog, profiles};
 use crate::api::{ApiError, Audience, HttpApi, TokenSource, PAGE_PATIENCE};
 use crate::auth::{AuthSession, RefreshError, Refreshed, Refresher, Resource};
 use crate::engine::journal::Journal;
+use crate::lablock::{LabWork, Work};
 use crate::models::SessionInfo;
 use crate::profiles::ProfileStore;
 use async_trait::async_trait;
@@ -83,7 +84,7 @@ pub(crate) struct AppState {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Operation {
     pub(crate) lab_id: String,
-    pub(crate) kind: String,
+    pub(crate) kind: Work,
     pub(crate) label: String,
     pub(crate) started_at: chrono::DateTime<chrono::Utc>,
     /// "here" (this window) or "elsewhere" (another app window or the command line).
@@ -191,11 +192,12 @@ impl NoToken {
 
 /// The session's access token for `resource`, renewed when it ran out. The
 /// lock is held only to read and to store: a renewal, with its new tries,
-/// runs without it, so no page and no other call waits for it. Never opens a
-/// browser sign-in. A sign-in that was replaced meanwhile gets nothing of
+/// runs without it, so no page and no other call waits for it. It outlasts a
+/// network that comes back after a sleep, as any other request does. Never
+/// opens a browser sign-in. A sign-in that was replaced meanwhile gets nothing of
 /// the old one.
 pub(crate) async fn session_token(session: &Mutex<Option<ConnectedSession>>, lab_id: &str, resource: Resource) -> Result<String, NoToken> {
-    token_or_renew(session, lab_id, resource, |refresher| async move { refresher.refresh(resource, lab_id).await }).await
+    token_or_renew(session, lab_id, resource, |refresher| async move { refresher.refresh(resource, lab_id, &crate::api::NETWORK_WAITS).await }).await
 }
 
 /// [`session_token`], with the call to Microsoft as `renew`.
@@ -251,12 +253,12 @@ impl TokenSource for SessionTokens {
             if let Some(text) = message.strip_prefix(crate::auth::NETWORK_PREFIX) {
                 let text = text.trim().to_owned();
                 activitylog::note(&self.lab_id, "", &format!("Renewing access failed: {text}"));
-                return ApiError::Failed(format!("Microsoft could not be reached: {text}"));
+                return ApiError::failed(format!("Microsoft could not be reached: {text}"));
             }
             if matches!(why, NoToken::Refused(_)) {
                 activitylog::note(&self.lab_id, "", &format!("Access refused: {message}"));
             }
-            if why.asks_to_sign_in() { ApiError::SignedOut(message) } else { ApiError::Permission(message) }
+            if why.asks_to_sign_in() { ApiError::SignedOut(message.into()) } else { ApiError::Permission(message.into()) }
         })
     }
 
@@ -279,15 +281,12 @@ pub(crate) struct BusyGuard<'a> {
     slot: &'a std::sync::Mutex<Option<Operation>>,
     app: tauri::AppHandle,
     // Held across processes: the command line takes the same lock.
-    _lab: lablock::LabLock,
+    _work: LabWork,
 }
 
 impl Drop for BusyGuard<'_> {
     fn drop(&mut self) {
         if let Ok(mut slot) = self.slot.lock() {
-            if let Some(op) = slot.as_ref() {
-                activitylog::write(&op.lab_id, "operation", "", &format!("{}: ended", op.label));
-            }
             *slot = None;
         }
         let _ = self.app.emit("operation", Option::<Operation>::None);
@@ -346,7 +345,7 @@ pub(crate) async fn end_automatic_check(state: &AppState) {
 }
 
 /// Claims the single lab-operation slot and tells every page what runs.
-pub(crate) async fn take_busy<'a>(state: &'a AppState, app: &tauri::AppHandle, lab_id: &str, kind: &str, label: String) -> Result<BusyGuard<'a>, String> {
+pub(crate) async fn take_busy<'a>(state: &'a AppState, app: &tauri::AppHandle, lab_id: &str, kind: Work, label: String) -> Result<BusyGuard<'a>, String> {
     end_automatic_check(state).await;
     let mut slot = state.busy.lock().map_err(|_| "The app's operation lock is broken. Restart the app.".to_string())?;
     if let Some(running) = slot.as_ref() {
@@ -358,16 +357,12 @@ pub(crate) async fn take_busy<'a>(state: &'a AppState, app: &tauri::AppHandle, l
         return Err("Set up this tenant is still running. Start this when it ends; Connect shows its progress.".into());
     }
     // Another app window or a command may be working on this lab.
-    let lab = lablock::acquire(lab_id, &label)?;
-    // A stop request left by an earlier run must not stop this one; a Stop
-    // pressed from now on (also while it signs in) does.
-    engine::stop::clear(lab_id);
-    activitylog::write(lab_id, "operation", "", &format!("{label}: started (app {})", env!("CARGO_PKG_VERSION")));
-    let op = Operation { lab_id: lab_id.into(), kind: kind.into(), label, started_at: chrono::Utc::now(), place: "here" };
+    let work = LabWork::start(lab_id, kind, &label)?;
+    let op = Operation { lab_id: lab_id.into(), kind, label, started_at: chrono::Utc::now(), place: "here" };
     *slot = Some(op.clone());
     drop(slot);
     let _ = app.emit("operation", Some(op));
-    Ok(BusyGuard { slot: &state.busy, app: app.clone(), _lab: lab })
+    Ok(BusyGuard { slot: &state.busy, app: app.clone(), _work: work })
 }
 
 pub(crate) fn engine_api(state: &AppState, lab_id: &str, write: bool) -> HttpApi {
@@ -432,7 +427,7 @@ mod tests {
             assert!(!other.asks_to_sign_in());
         }
         let tokens = SessionTokens { session: Arc::default(), lab_id: "abc123".into(), write: false };
-        assert_eq!(tokens.token(Audience::Graph).await, Err(ApiError::SignedOut(signed_out_message())));
+        assert_eq!(tokens.token(Audience::Graph).await, Err(ApiError::SignedOut(signed_out_message().into())));
     }
 
     #[tokio::test(start_paused = true)]

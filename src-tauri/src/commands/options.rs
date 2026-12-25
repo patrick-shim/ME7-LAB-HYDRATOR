@@ -306,9 +306,7 @@ pub(crate) fn validate_options(options: &LabOptions) -> Result<(), String> {
 pub(crate) fn save_options(lab_id: String, options: LabOptions, state: State<'_, AppState>) -> Result<LabProfile, String> {
     ensure_idle(&state)?;
     validate_options(&options)?;
-    let mut profile = state.profiles.get(&lab_id)?;
-    profile.options = Some(options);
-    state.profiles.upsert(profile)
+    state.profiles.update(&lab_id, |profile| profile.options = Some(options))
 }
 
 /// How long Readiness waits for all its checks.

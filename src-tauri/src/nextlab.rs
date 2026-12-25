@@ -102,7 +102,7 @@ pub(crate) async fn before_hydrate(state: &AppState, lab_id: &str) -> Result<Opt
     if !gets_new_id()? {
         return Ok(None);
     }
-    let _lock = crate::lablock::acquire(lab_id, &format!("Starting a new lab after lab {lab_id}"))?;
+    let _lock = crate::lablock::acquire(lab_id, crate::lablock::Work::Other, &format!("Starting a new lab after lab {lab_id}"))?;
     // Read again under the lock: another run may have started meanwhile.
     if !gets_new_id()? {
         return Ok(None);

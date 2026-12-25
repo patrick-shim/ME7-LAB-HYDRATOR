@@ -1,5 +1,5 @@
 import { and, t } from "./i18n";
-import type { CleanupKind, DehydrateReport, Operation } from "./types";
+import type { CleanupKind, DehydrateReport, Operation, Residual } from "./types";
 
 /** The operations whose report the Dehydrate page shows. */
 export function isCleanup(kind: Operation["kind"]): kind is CleanupKind {
@@ -8,33 +8,6 @@ export function isCleanup(kind: Operation["kind"]): kind is CleanupKind {
 
 /** Before the label of an item Dehydrate could not check (grants made on another computer). */
 export const UNCHECKED = "Could not check: ";
-
-/** How one item Dehydrate left is shown, and whether it makes the result "not clean". */
-/** Before the reason of an item Azure is still deleting. */
-export const STILL_DELETING = "Still being deleted:";
-
-/** The same kinds as the engine's ResidualKind: both are checked against src-tauri/src/testdata/residual-kinds.json. */
-export type ResidualKind = "bad" | "unknown" | "kept" | "kept-billing" | "note" | "left-on" | "portal" | "pending" | "failed";
-
-/** Before the reason of a setting you turned on yourself for the lab, which only you can turn off and which costs money while it is on. */
-export const LEFT_ON = "Left on:";
-
-export function residualKind(residual: { label: string; reason: string; portalUrl?: string | null }): ResidualKind {
-  const { label, reason } = residual;
-  if (reason.startsWith("Still costs money")) return "bad";
-  if (reason.startsWith(STILL_DELETING)) return "pending";
-  if (label.startsWith("Billing check: could not check") || label.startsWith(UNCHECKED)) return "unknown";
-  // Perception may still bill where you cannot read: not known to be fine.
-  if (reason.startsWith("Could not find where Perception pay-as-you-go bills")) return "unknown";
-  // Turned on by you for the lab (Defender for Servers for the subscription): not a failure, but it costs money while it is on.
-  if (reason.startsWith(LEFT_ON)) return "left-on";
-  // Kept on purpose, and still billing (persona licenses, a Defender plan left as is).
-  if (reason.startsWith("Kept:")) return reason.includes("still cost money") || reason.includes("still costs money") ? "kept-billing" : "kept";
-  if (reason.startsWith("Left as is")) return "note";
-  // A reminder for a change only a Microsoft portal can undo.
-  if (residual.portalUrl && !reason.startsWith("Costs nothing, but kept on the list")) return "portal";
-  return "failed";
-}
 
 /**
  * Said over the leftovers Azure is still deleting after Remove leftovers.
@@ -76,8 +49,7 @@ export function keptForAnotherLab(reason: string): boolean {
 
 /** The one-line result of a cleanup: clean, clean apart from what was kept or only a portal can undo, or not clean. */
 export function cleanupVerdict(report: DehydrateReport, kind: CleanupKind | null): { tone: "ok" | "bad" | "unknown"; headline: string; detail: string } {
-  const kinds = report.residuals.map(residualKind);
-  const count = (k: ResidualKind) => kinds.filter(x => x === k).length;
+  const count = (kind: Residual["kind"]) => report.residuals.filter(item => item.kind === kind).length;
   const [keptBilling, failed, unknown, portal, leftOn] = [count("kept-billing"), count("failed"), count("unknown"), count("portal"), count("left-on")];
   // Said after a result that is otherwise fine: never "nothing billable is left" above such a line.
   const on = leftOn ? " " + t("A setting you turned on yourself for the lab is still on and costs money while it is (listed below): turn it off in its portal if nothing else needs it.") : "";

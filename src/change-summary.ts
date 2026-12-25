@@ -1,5 +1,6 @@
 import { t, tx } from "./i18n";
-import { isDependencyBlock, isLeftBehind, stepStatus, targetsZone } from "./lab-view";
+import { targetsZone } from "./lab-options";
+import { isDependencyBlock, isLeftBehind, stepStatus } from "./lab-view";
 import type { LabOptions, PlannedStep, StepEffect, StepState } from "./types";
 
 /** One line of the change set: a step, what the run does there, and the detail that says how (in the window's language). */
@@ -170,6 +171,9 @@ export function optionFacts(options: LabOptions | null): { icon: "people" | "lic
   }
   if (options.easm && options.juiceShop) facts.push({ icon: "globe", text: t("Defender EASM looks at the lab's host names from the internet") });
   if (options.identity) facts.push({ icon: "shield", text: t("An Active Directory domain watched by Defender for Identity") });
+  if (options.perceptionScenarios) facts.push({ icon: "shield", text: t("Perception scenarios: weak cloud resources to find and fix") });
+  if (options.threatArticles) facts.push({ icon: "agents", text: t("Protect against a threat starts by itself on new threat articles; Perception bills each run") });
+  if (options.agentOrgShare) facts.push({ icon: "people", text: t("The sample agent is offered to everyone in the tenant") });
   facts.push({ icon: "billing", text: t("Budget alert at US${amount} a month", { amount: options.budgetUsd }) });
   return facts;
 }

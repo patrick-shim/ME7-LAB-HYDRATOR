@@ -31,7 +31,7 @@ impl ProbeError {
 fn http_error(status: u16) -> ProbeError {
     let message = match status {
         401 => "Authentication expired or the API requires another token audience. Sign in again.",
-        403 => "The API denied this read. Check delegated consent, the operator's role, and product entitlement; absence cannot be inferred.",
+        403 => "Microsoft refused this read, so the app cannot tell whether it is there. Check that your account has the role for it, or choose Set up this tenant again on Connect, then run the scan again.",
         404 => "The read endpoint or resource is unavailable. This does not prove that the tenant feature is disabled.",
         429 => "Microsoft throttled this read, also after the app tried again. Try again in a few minutes; no absence was inferred.",
         _ => "The Microsoft API did not complete this read, also after the app tried again. Try again; no absence was inferred.",
@@ -96,7 +96,7 @@ async fn collection(client: &Client, token: &str, raw: &str, audience: &str) -> 
         if !seen.insert(next.clone()) { return Err(ProbeError::unknown("The API repeated a continuation page; this inventory is incomplete.")); }
         let body = get(client, token, &next, audience).await?;
         let values = body.get("value").and_then(Value::as_array)
-            .ok_or_else(|| ProbeError::unknown("Expected a collection response; this inventory cannot be verified."))?;
+            .ok_or_else(|| ProbeError::unknown("Microsoft's answer was not a list, so this could not be checked. Run the scan again."))?;
         result.extend(values.iter().cloned());
         match body.get("@odata.nextLink").or_else(|| body.get("nextLink")) {
             None | Some(Value::Null) => return Ok(result),
@@ -105,7 +105,7 @@ async fn collection(client: &Client, token: &str, raw: &str, audience: &str) -> 
             _ => return Err(ProbeError::unknown("The API returned an invalid continuation marker.")),
         }
     }
-    Err(ProbeError::unknown("Inventory exceeded the page safety limit; absence cannot be inferred from a partial scan."))
+    Err(ProbeError::unknown("There is too much to read all of it, so the app cannot tell whether something is missing."))
 }
 
 fn field<'a>(value: &'a Value, key: &str) -> &'a str { value.get(key).and_then(Value::as_str).unwrap_or("") }
@@ -253,7 +253,7 @@ fn license_checks(skus: &Result<Vec<Value>, ProbeError>, assigned: &Result<Value
         match assigned {
             Err(error) => user = failed(user, error),
             Ok(body) => match body.get("assignedPlans").and_then(Value::as_array) {
-                None => user = failed(user, &ProbeError::unknown("The assignedPlans property was unavailable; assignment could not be verified.")),
+                None => user = failed(user, &ProbeError::unknown("Microsoft did not send your account's licenses, so they could not be checked. Run the scan again.")),
                 Some(plans) => {
                     let matching: Vec<_> = plans.iter().filter(|plan| matches_plan(plan, &spec)).collect();
                     let enabled = matching.iter().any(|plan| field(plan, "capabilityStatus") == "Enabled");

@@ -58,7 +58,7 @@ where
     let mut outcome = Err(if cfg!(windows) {
         "Windows PowerShell did not start.".to_owned()
     } else {
-        format!("PowerShell 7 is not installed. {} In the app, open This computer and choose Fix everything (it installs Microsoft's signed PowerShell 7 package; macOS asks for an administrator's name and password). Or download the Apple silicon package (osx-arm64.pkg) from {} and open it, or with Homebrew run: brew install powershell. Then run this again.", crate::computer::PWSH_PURPOSE, crate::computer::PWSH_DOWNLOAD_PAGE)
+        format!("PowerShell 7 is not installed. {} In the app, open Readiness, choose Check this computer, then Fix everything (it installs Microsoft's signed PowerShell 7 package; macOS asks for an administrator's name and password). Or download the Apple silicon package (osx-arm64.pkg) from {} and open it, or with Homebrew run: brew install powershell. Then run this again.", crate::computer::PWSH_PURPOSE, crate::computer::PWSH_DOWNLOAD_PAGE)
     });
     // Set while the last word from PowerShell 7's install was "approve".
     let mut waiting_for_approval = false;

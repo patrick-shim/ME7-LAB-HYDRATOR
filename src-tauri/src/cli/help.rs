@@ -14,6 +14,7 @@ pub(crate) const PARITY: &[(&str, &str)] = &[
     ("scenario_run", "scenario-signals (or scenario-reset, waf-reset, identity-signals, identity-reset)"),
     ("scenario_alerts", "scenario-alerts"),
     ("exposure_view", "exposure"),
+    ("prove_owner", "exposure --action own --host <host> --token <Perception's token>"),
     ("exposure_action", "exposure --action discover|set-aside|session [--session <id>] (or stop|start --host <host>, or pen-test|protect --host <host> --yes)"),
     ("threat_article_look", "threat-article [--yes]"),
     ("playbook_runs", "playbook"),
@@ -81,11 +82,11 @@ pub(crate) const PARITY: &[(&str, &str)] = &[
 /// The command list: on stdout when asked for (`help`, so it pipes into
 /// `more` or `Select-String`), on stderr after a usage error.
 pub(super) fn usage(asked: bool) {
-    let mut text = String::from("Every app action has a command (all but labs/language/add-lab/steps/personas/time-zones take --lab <id>):\n");
+    let mut text = String::from("Every app action has a command (all but labs, language, add-lab, steps, personas, time-zones, open, session, forget-sign-ins, update, prereqs and version take --lab <id>):\n");
     for (action, command) in PARITY {
         text.push_str(&format!("  {command:<70} {}\n", action.replace('_', " ")));
     }
-    text.push_str("Also: prereqs [--check-only] [--only <item>] [--skip-powershell] (PowerShell 7, modules, network), update [--check-only] [--auto on|off], version, hydrate --yes --until-ready, hydrate --yes --only <step,step> (just those steps), retry [--step <step>], log [--since 30m] [--follow], queries [--step <step>], juice-dns [--waf|--targets] [--wait], identity (the lab's Active Directory: 0 watched, 3 waiting, 1 failed or off), get --url [--write], check-edr-api, sign-in --remember.\n");
+    text.push_str("Also: confirm --step <step> (I've done it), forget-sign-ins (every lab on this computer), cost (same as billable), prereqs [--check-only] [--only <item>] [--skip-powershell] (PowerShell 7, modules, network), update [--check-only] [--auto on|off], version, hydrate --yes --until-ready, hydrate --yes --only <step,step> (just those steps), retry [--step <step>], log [--since 30m] [--follow], queries [--step <step>], juice-dns [--waf|--targets] [--wait], identity (the lab's Active Directory: 0 watched, 3 waiting, 1 failed or off), get --url [--write], check-edr-api, sign-in --remember.\n");
     text.push_str("While the app is open, these run through its window (you see them there); --local runs here instead.");
     if asked {
         println!("{text}");

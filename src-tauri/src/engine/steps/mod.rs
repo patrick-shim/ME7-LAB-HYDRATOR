@@ -20,6 +20,7 @@ pub use personas::*;
 pub use roles::*;
 pub use session_host::*;
 
+use super::answers::field;
 use super::Step;
 use crate::api::{Api, ApiError, Method, GRAPH};
 use serde_json::{json, Value};
@@ -49,7 +50,7 @@ pub fn catalog() -> Vec<Box<dyn Step>> {
         Box::new(super::secops::PerceptionReadiness),
         Box::new(super::secops::Perception),
         Box::new(super::perception::PerceptionAgents),
-        Box::new(super::perception::PerceptionReady),
+        Box::new(super::perception_ready::PerceptionReady),
         Box::new(super::juice::JuiceShop),
         Box::new(super::juice::JuiceDns),
         Box::new(super::juice::JuiceDomain),
@@ -96,10 +97,6 @@ pub fn catalog() -> Vec<Box<dyn Step>> {
 
 fn enc(value: &str) -> String {
     url::form_urlencoded::byte_serialize(value.as_bytes()).collect()
-}
-
-fn s(value: &Value, key: &str) -> String {
-    value.get(key).and_then(Value::as_str).unwrap_or_default().to_owned()
 }
 
 /// The session host of the lab's host pool, as the Windows App sees it.
@@ -160,10 +157,10 @@ pub async fn issue_access_pass(api: &dyn Api, user_id: &str) -> Result<String, S
     let tap = api
         .call(Method::Post, &format!("{GRAPH}/v1.0/users/{user_id}/authentication/temporaryAccessPassMethods"), Some(json!({ "lifetimeInMinutes": lifetime, "isUsableOnce": once })))
         .await
-        .map_err(|e| match e {
-            ApiError::Failed(m) if m.contains(" returned 400") => format!(
+        .map_err(|e| match &e {
+            ApiError::Failed(m) if e.status() == Some(400) => format!(
                 "The tenant's Temporary Access Pass policy refused this pass. Check Entra > Protection > Authentication methods > Temporary Access Pass (enabled for the lab group, lifetime, one-time use). Microsoft said: {}",
-                crate::engine::readable_message(&m)
+                crate::engine::readable_message(m)
             ),
             other => crate::engine::readable_message(&other.to_string()),
         })?;
@@ -180,7 +177,7 @@ pub async fn lab_vm_name(api: &dyn Api, lab: &crate::engine::LabContext, journal
     if let Some(name) = journal.output(&lab.lab_id, "vmName")? {
         return Ok(name);
     }
-    let url = format!("{}/providers/Microsoft.Resources/deployments/{}?api-version=2021-04-01", lab.rg_url(), crate::engine::naming::named(&lab.lab_id, "me7lab-session-host"));
+    let url = crate::engine::deployment::url(&lab.rg_url(), &lab.lab_id, "me7lab-session-host");
     // A name that could not be read is not the default name: the VM would
     // read as not built while it bills.
     if let Some(deployment) = api.get_opt(&url).await? {

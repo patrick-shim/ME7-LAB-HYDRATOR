@@ -1,8 +1,7 @@
 # Read-only check of the unified audit log and the Purview DSPM for AI
-# policies. With the ExchangeOnlineManagement module (3.8.0 or later,
-# installed first, at most once a day, if it is missing), each session is
-# limited to the Get-* cmdlets it needs. Without a module this PowerShell can
-# use, the script makes the same read-only Get-* calls the module makes,
+# policies. With the ExchangeOnlineManagement module (3.8.0 or later), each
+# session is limited to the Get-* cmdlets it needs. Without a module this
+# PowerShell can use, the script makes the same read-only Get-* calls the module makes,
 # straight to the Exchange Online and Security & Compliance admin services.
 # Nothing can be changed either way. Tokens come from the app in the
 # environment and are never printed. Output: one JSON line.
@@ -24,45 +23,21 @@ function Get-UsableExo {
     @(Get-Module -ListAvailable ExchangeOnlineManagement | Where-Object { $_.Version -ge [version]'3.8.0' -and (-not $exoMax -or $_.Version -le $exoMax) } | Sort-Object Version -Descending)
 }
 
-# An install is tried at most once a day: a blocked feed or a slow network
-# then costs one slow read, not every read (the read has four minutes in all).
-$stateDir = if ($env:ME7LAB_STATE_DIR) { $env:ME7LAB_STATE_DIR } else { Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'ME7LabHydrator' }
-$marker = Join-Path $stateDir 'exo-install-tried.txt'
-$triedToday = (Test-Path -LiteralPath $marker) -and (((Get-Date) - (Get-Item -LiteralPath $marker).LastWriteTime).TotalHours -lt 24)
-
-if ((Get-UsableExo).Count -eq 0 -and $exoMax -ne [version]'0.0' -and $triedToday) {
-    $out.moduleInstallSkipped = 'an install was tried in the last 24 hours'
-} elseif ((Get-UsableExo).Count -eq 0 -and $exoMax -ne [version]'0.0') {
-    # The installer or the computer check normally put it here; if not, add it
-    # for this user. It comes from the package feeds this PC's own setup
-    # registered: a company feed first, the public Gallery after it. A feed
-    # the company removed is never added back: the read then runs without it.
-    try {
-        [void][IO.Directory]::CreateDirectory($stateDir)
-        [IO.File]::WriteAllText($marker, (Get-Date -Format o))
-    } catch { }
-    try {
-        if ($shellVersion.Major -lt 6) {
-            if (-not (Get-PackageProvider -ListAvailable -Name NuGet -ErrorAction SilentlyContinue | Where-Object { $_.Version -ge [version]'2.8.5.201' })) {
-                Install-PackageProvider -Name NuGet -MinimumVersion 2.8.5.201 -Scope CurrentUser -Force | Out-Null
-            }
-        }
-        $feeds = @(Get-PSRepository -ErrorAction SilentlyContinue)
-        $feeds = @($feeds | Where-Object { $_.Name -ne 'PSGallery' -and $_.InstallationPolicy -eq 'Trusted' }) + @($feeds | Where-Object { $_.Name -ne 'PSGallery' -and $_.InstallationPolicy -ne 'Trusted' }) + @($feeds | Where-Object { $_.Name -eq 'PSGallery' })
-        $refused = @()
-        $range = @{}
-        if ($exoMax) { $range.MaximumVersion = [string]$exoMax }
-        foreach ($feed in $feeds) {
-            try {
-                Install-Module -Name ExchangeOnlineManagement -Scope CurrentUser -Repository $feed.Name -MinimumVersion 3.8.0 @range -Force -AllowClobber -ErrorAction Stop
-                $out.moduleInstalled = $true
-                $out.moduleFeed = [string]$feed.Name
-                break
-            } catch { $refused += "$($feed.Name): $($_.Exception.Message)" }
-        }
-        if ($out.moduleInstalled) { try { [IO.File]::Delete($marker) } catch { } }
-        else { $out.moduleInstallError = $(if ($refused) { $refused -join ' | ' } else { 'no package feed is registered' }) }
-    } catch { $out.moduleInstallError = [string]$_.Exception.Message }
+# This process holds the admin's tokens, so it loads only a module Microsoft
+# signed, whichever package feed it came from, and never installs one itself:
+# the computer check does that, in a process without tokens.
+$onWindows = $shellVersion.Major -lt 6 -or $IsWindows
+# Started from PowerShell 7, Windows PowerShell inherits that one's module
+# folders and finds modules there it cannot load: its own come first.
+if ($shellVersion.Major -lt 6) { $env:PSModulePath = (Join-Path $PSHOME 'Modules') + ';' + $env:PSModulePath }
+function Test-MicrosoftSigned([string]$Manifest) {
+    if (-not $onWindows) { return $true }
+    $files = @(Get-ChildItem -LiteralPath (Split-Path $Manifest) -Recurse -File -ErrorAction Stop | Where-Object { @('.psd1', '.psm1', '.ps1') -contains $_.Extension })
+    foreach ($file in $files) {
+        $sig = Get-AuthenticodeSignature -LiteralPath $file.FullName
+        if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') { return $false }
+    }
+    return $files.Count -gt 0
 }
 
 # --- Without the module: the admin services' own read calls ---------------
@@ -157,6 +132,7 @@ function Read-Direct {
 $useModule = $false
 foreach ($exo in Get-UsableExo) {
     try {
+        if (-not (Test-MicrosoftSigned $exo.Path)) { throw "ExchangeOnlineManagement $($exo.Version) is not signed by Microsoft, so it was not used" }
         Import-Module $exo.Path -WarningAction SilentlyContinue -ErrorAction Stop
         $useModule = $true
         $out.moduleVersion = [string]$exo.Version

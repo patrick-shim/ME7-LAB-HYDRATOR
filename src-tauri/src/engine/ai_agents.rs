@@ -2,15 +2,12 @@
 //! (an Intune settings catalog policy for the lab group) and a check that
 //! Defender for Endpoint has discovered local agents such as OpenClaw.
 
+use super::answers::field;
 use super::{Inspection, Reversibility, Step, StepCtx, StepInfo, StepMode};
 use crate::api::{ApiError, Method, GRAPH};
 use async_trait::async_trait;
 use serde_json::{json, Value};
 use std::time::Duration;
-
-fn s(value: &Value, key: &str) -> String {
-    value.get(key).and_then(Value::as_str).unwrap_or_default().to_owned()
-}
 
 pub fn protection_policy_name(lab_id: &str) -> String {
     super::naming::named(lab_id, format!("ME7 Lab {lab_id} AI agent protection"))
@@ -46,7 +43,7 @@ impl DefenderAiProtection {
     async fn find(ctx: &StepCtx<'_>) -> Result<Option<Value>, String> {
         let name = protection_policy_name(&ctx.lab.lab_id);
         let list = ctx.api.list(&format!("{GRAPH}/beta/deviceManagement/configurationPolicies?$select=id,name&$expand=assignments")).await?;
-        Ok(list.into_iter().find(|p| s(p, "name") == name))
+        Ok(list.into_iter().find(|p| field(p, "name") == name))
     }
 
     async fn assign(ctx: &StepCtx<'_>, id: &str) -> Result<(), String> {
@@ -77,7 +74,7 @@ impl Step for DefenderAiProtection {
         let group_id = ctx.output("groupId")?.unwrap_or_default();
         Ok(match Self::find(ctx).await? {
             Some(p) if p.get("assignments").and_then(Value::as_array).is_some_and(|a| a.iter().any(|x| x.pointer("/target/groupId").and_then(Value::as_str) == Some(group_id.as_str()))) => {
-                Inspection::Done { evidence: format!("'{}' is assigned to {}.", s(&p, "name"), ctx.lab.group_name()) }
+                Inspection::Done { evidence: format!("'{}' is assigned to {}.", field(&p, "name"), ctx.lab.group_name()) }
             }
             Some(_) => Inspection::Needed { changes: vec![format!("Assign '{}' to {}", protection_policy_name(&ctx.lab.lab_id), ctx.lab.group_name())] },
             None => Inspection::Needed { changes: vec![format!(
@@ -90,8 +87,8 @@ impl Step for DefenderAiProtection {
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
         let id = match Self::find(ctx).await? {
             Some(p) => {
-                ctx.adopt("Intune AI agent protection policy", &format!("{GRAPH}/beta/deviceManagement/configurationPolicies/{}", s(&p, "id")), None)?;
-                s(&p, "id")
+                ctx.adopt("Intune AI agent protection policy", &format!("{GRAPH}/beta/deviceManagement/configurationPolicies/{}", field(&p, "id")), None)?;
+                field(&p, "id")
             }
             None => {
                 let label = "Intune AI agent protection policy";
@@ -105,7 +102,7 @@ impl Step for DefenderAiProtection {
                         return Err(e.to_string());
                     }
                 };
-                let id = s(&created, "id");
+                let id = field(&created, "id");
                 ctx.created(entry, label, &id, &delete_tpl, None)?;
                 id
             }
@@ -305,8 +302,8 @@ pub fn agent_names(result: &Value) -> Vec<String> {
     let mut names: Vec<String> = rows
         .iter()
         .map(|r| {
-            let name = ["AgentName", "Name", "DisplayName", "AgentId"].iter().map(|k| s(r, k)).find(|v| !v.is_empty()).unwrap_or_default();
-            let device = ["Device", "DeviceName"].iter().map(|k| s(r, k)).find(|v| !v.is_empty()).unwrap_or_default();
+            let name = ["AgentName", "Name", "DisplayName", "AgentId"].iter().map(|k| field(r, k)).find(|v| !v.is_empty()).unwrap_or_default();
+            let device = ["Device", "DeviceName"].iter().map(|k| field(r, k)).find(|v| !v.is_empty()).unwrap_or_default();
             if device.is_empty() { name } else { format!("{name} on {device}") }
         })
         .filter(|n| !n.is_empty())
@@ -341,7 +338,7 @@ impl LocalAgents {
     /// The VM's Defender platform when it is too old for agent discovery:
     /// Intune's report, or the newer version the app read on the VM itself.
     fn too_old(ctx: &StepCtx<'_>, vm: &str, state: &Value) -> Result<Option<String>, String> {
-        let mut version = s(state, "antiMalwareVersion");
+        let mut version = field(state, "antiMalwareVersion");
         if let Some(PlatformRecord { version: read, .. }) = Self::platform_read(ctx, vm)? {
             if version.is_empty() || version_at_least(&read, &version) {
                 version = read;

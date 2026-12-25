@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
-import { HuntingQueries } from "./HydratePage";
+import { HuntingQueries } from "./components/HuntingQueries";
 
 const query = { title: "AI agents Defender found on e7lab-abc123", purpose: "The same check the app makes.", text: "// AI agents\nAgentsInfo\n| where Platform == \"LocalAgents\"" };
 

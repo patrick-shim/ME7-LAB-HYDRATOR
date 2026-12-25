@@ -7,6 +7,7 @@
 //! The portal connection is verified through the Defender XDR data connector it
 //! enables; unified RBAC and Perception are confirmed by the operator.
 
+use super::arm::register_provider;
 use super::journal::{Change, StepState};
 use super::{Inspection, Reversibility, Step, StepCtx, StepInfo, StepMode};
 use crate::api::{Api, ApiError, Method, ARM, GRAPH};
@@ -51,7 +52,7 @@ pub(super) fn attested(ctx: &StepCtx<'_>, changes: Vec<String>) -> Result<Inspec
 // ---------------------------------------------------------------- Sentinel
 
 /// What to do about the Defender portal connection once the lab is gone.
-pub const DEFENDER_PORTAL_UNDO: &str = "After the lab workspace is deleted, check Defender portal > Settings > Microsoft Sentinel > Workspaces: if it still lists the lab workspace, select it and choose Disconnect workspace. The app cannot read or change this connection.";
+pub const DEFENDER_PORTAL_UNDO: &str = "After the lab workspace is deleted, check Defender portal > System > Settings > Microsoft Sentinel > SIEM workspaces: if it still lists the lab workspace, select it and choose Disconnect workspace. The app cannot read or change this connection.";
 
 pub struct SentinelOnboard;
 
@@ -72,12 +73,14 @@ impl Step for SentinelOnboard {
         ctx.require_output("workspaceId")?;
         Ok(match ctx.get_opt_registered(&onboarding_url(ctx)).await? {
             Some(_) => Inspection::Done { evidence: format!("Sentinel is on for {}.", ctx.lab.workspace_name()) },
-            None => Inspection::Needed {
-                changes: vec![
+            None => {
+                let mut changes = vec![
                     "Register the Microsoft.SecurityInsights resource provider on the subscription (if needed)".into(),
                     format!("Onboard workspace {} to Microsoft Sentinel (31-day free trial on new workspaces)", ctx.lab.workspace_name()),
-                ],
-            },
+                ];
+                changes.extend(super::plan::cost_again(ctx, self.info().est_monthly_usd)?);
+                Inspection::Needed { changes }
+            }
         })
     }
 
@@ -93,25 +96,6 @@ impl Step for SentinelOnboard {
         })?;
         Ok("Sentinel is on.".into())
     }
-}
-
-/// Registers a resource provider and waits until Azure reports it registered.
-/// Registration is subscription-wide and harmless, so it is not undone.
-pub async fn register_provider(ctx: &StepCtx<'_>, namespace: &str) -> Result<(), String> {
-    let (api, subscription_id) = (ctx.api, &ctx.lab.subscription_id);
-    let url = format!("{ARM}/subscriptions/{subscription_id}/providers/{namespace}?api-version=2021-04-01");
-    let state = |v: &Value| v.get("registrationState").and_then(Value::as_str).unwrap_or_default().to_owned();
-    if state(&api.get(&url).await?) == "Registered" {
-        return Ok(());
-    }
-    api.call(Method::Post, &url.replace("?api-version", "/register?api-version"), None).await?;
-    for _ in 0..30 {
-        if state(&api.get(&url).await?) == "Registered" {
-            return Ok(());
-        }
-        super::stop::pause(&ctx.lab.lab_id, Duration::from_secs(10)).await?;
-    }
-    Err(format!("Azure is still registering {namespace}. Choose Continue hydrating in a few minutes."))
 }
 
 // ---------------------------------------------------------------- Defender portal
@@ -398,6 +382,26 @@ pub async fn perception_entitlement_at(api: &dyn Api) -> Result<Option<Perceptio
 const SECURITY_ADMIN: &str = "194ae4cb-b126-40b2-bd5b-6091b380977d";
 const GLOBAL_ADMIN: &str = "62e90394-69f5-4237-9190-012177145e10";
 
+/// How the line of a prerequisite that holds the check back opens.
+const MISSING: &str = "Still missing";
+/// And that of one that costs money, which never holds it back.
+const CHOICE: &str = "Your choice";
+
+/// The lines of the prerequisites that open with `mark`.
+fn opening(lines: &[String], mark: &str) -> Vec<String> {
+    lines.iter().filter(|line| line.starts_with(mark)).cloned().collect()
+}
+
+/// What the prerequisites step asks: what is missing, then what costs money.
+fn prerequisites_missing(lines: &[String]) -> String {
+    let asked = format!("Perception is not ready yet. {} This step turns done by itself once that is put right.", opening(lines, MISSING).join(" | "));
+    let choices = opening(lines, CHOICE);
+    if choices.is_empty() {
+        return asked;
+    }
+    [asked, format!("Costs you decide on (not needed to go on): {}.", choices.join(" | "))].join(" ")
+}
+
 /// One prerequisite of Perception and whether the tenant has it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Prerequisite {
@@ -414,13 +418,13 @@ impl Prerequisite {
     }
 
     fn line(&self) -> String {
-        let mark = match self.ok {
-            Some(true) => "Done",
-            Some(false) if self.optional() => "Your choice",
-            Some(false) => "Missing",
-            None => "Check yourself",
-        };
-        format!("{mark}: {}. {}", self.name, self.detail)
+        // A sentence of its own for each, so that the window can translate it.
+        match self.ok {
+            Some(true) => format!("Already done: {}. {}", self.name, self.detail),
+            Some(false) if self.optional() => format!("Your choice: {}. {}", self.name, self.detail),
+            Some(false) => format!("Still missing: {}. {}", self.name, self.detail),
+            None => format!("Check yourself: {}. {}", self.name, self.detail),
+        }
     }
 }
 
@@ -477,7 +481,7 @@ pub async fn perception_prerequisites(ctx: &StepCtx<'_>) -> Result<Vec<Prerequis
     list.push(Prerequisite {
         name: "Lab workspace is the Primary workspace (for the Sentinel data lake)",
         ok: None,
-        detail: "Defender portal > System > Settings > Microsoft Sentinel > Workspaces: the lab workspace must show Primary. If another workspace is Primary, Perception still runs, but agents that read the data lake use that workspace.".into(),
+        detail: "Defender portal > System > Settings > Microsoft Sentinel > SIEM workspaces: the lab workspace must show Primary. If another workspace is Primary, Perception still runs, but agents that read the data lake use that workspace.".into(),
     });
 
     // Granting the agents their Azure roles needs roleAssignments/write on the subscription.
@@ -573,22 +577,35 @@ impl Step for PerceptionReadiness {
 
     async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
         let list = perception_prerequisites(ctx).await?;
-        let lines: Vec<String> = list.iter().map(Prerequisite::line).collect();
         Ok(if perception_ready(&list) {
+            let lines: Vec<String> = list.iter().map(Prerequisite::line).collect();
             Inspection::Done { evidence: format!("Ready for Perception. {}", lines.join(" | ")) }
         } else {
-            Inspection::Needed { changes: lines }
+            // What is in place already needs nothing from you.
+            Inspection::Needed { changes: list.iter().filter(|item| item.ok != Some(true)).map(Prerequisite::line).collect() }
         })
+    }
+
+    fn only_checks(&self) -> bool {
+        true
+    }
+
+    fn asks(&self, found: &Inspection) -> Option<String> {
+        let Inspection::Needed { changes } = found else { return None };
+        Some(prerequisites_missing(changes))
+    }
+
+    /// The clicks for what is missing: a paid plan that is off is a choice.
+    fn guide(&self, found: &Inspection) -> Vec<super::guides::GuideItem> {
+        let Inspection::Needed { changes } = found else { return Vec::new() };
+        super::guides::for_findings(self.info().id, &opening(changes, MISSING))
     }
 
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
         // Nothing here is changed by the app: what is missing is yours to do.
         let list = perception_prerequisites(ctx).await?;
-        let missing: Vec<String> = list.iter().filter(|p| p.ok == Some(false) && !p.optional()).map(Prerequisite::line).collect();
-        let choices: Vec<String> = list.iter().filter(|p| p.ok == Some(false) && p.optional()).map(Prerequisite::line).collect();
-        let choices = if choices.is_empty() { String::new() } else { format!(" Costs you decide on (not needed to go on): {}.", choices.join(" | ")) };
-        // The marker by its name, so the text after it is listed for translation.
-        Err(format!("{NEEDS_PORTAL} Perception is not ready yet. {} Then choose Continue hydrating.{choices}", missing.join(" | "), NEEDS_PORTAL = super::NEEDS_PORTAL))
+        let lines: Vec<String> = list.iter().map(Prerequisite::line).collect();
+        Err([super::NEEDS_PORTAL, &prerequisites_missing(&lines)].join(" "))
     }
 }
 

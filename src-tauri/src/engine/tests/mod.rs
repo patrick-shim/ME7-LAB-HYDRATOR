@@ -11,6 +11,7 @@ use crate::api::{FakeApi, Method};
 use serde_json::json;
 
 mod computers;
+mod costs;
 mod active_directory;
 mod defender;
 mod dehydrate;

@@ -23,7 +23,7 @@ impl Args {
     }
 }
 
-pub(super) const VALUE_OPTIONS: &[&str] = &["url", "lab", "tenant", "id", "personas", "license", "budget", "region", "only", "step", "browser-profile", "desktop", "mcp", "agents", "juice", "juice-domain", "juice-host", "juice-token", "juice-waf", "juice-waf-host", "juice-waf-tier", "juice-waf-token", "dvwa", "webgoat", "targets-name", "targets-callback", "dvwa-token", "webgoat-token", "easm", "threat-articles", "lab-tenant", "host", "session", "name", "target", "borrow", "since", "alias", "action", "undo-tenant-wide", "remove-lab", "auto", "vm", "vm-size", "shutdown", "time-zone", "agent-share", "message", "conversation", "set", "scenarios", "identity"];
+pub(super) const VALUE_OPTIONS: &[&str] = &["url", "lab", "tenant", "id", "personas", "license", "budget", "region", "only", "step", "browser-profile", "desktop", "mcp", "agents", "juice", "juice-domain", "juice-host", "juice-token", "juice-waf", "juice-waf-host", "juice-waf-tier", "juice-waf-token", "dvwa", "webgoat", "targets-name", "targets-callback", "dvwa-token", "webgoat-token", "easm", "threat-articles", "lab-tenant", "host", "token", "session", "name", "target", "borrow", "since", "alias", "action", "undo-tenant-wide", "remove-lab", "auto", "vm", "vm-size", "shutdown", "time-zone", "agent-share", "message", "conversation", "set", "scenarios", "identity"];
 
 pub(super) const FLAG_OPTIONS: &[&str] = &["remember", "no-vm", "yes", "keep-licenses", "write", "follow", "local", "until-ready", "remove", "done", "keep-all", "undo-all", "check-only", "skip-powershell", "copy", "wait", "lenders", "waf", "targets"];
 

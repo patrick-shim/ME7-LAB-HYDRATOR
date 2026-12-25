@@ -41,8 +41,6 @@ pub fn path(lab_id: &str) -> PathBuf {
     dir().join(format!("{lab_id}.jsonl"))
 }
 
-/// Removes anything that looks like a token: JWTs (they start with "eyJ"),
-/// bearer values and refresh-token fields.
 /// Names whose value is a secret, wherever it appears (query, header, JSON, cookie).
 const SECRET_KEYS: &[&str] = &["refresh_token", "access_token", "id_token", "client_secret", "password", "xsrf-token", "x-xsrf-token", "sccauth", "sig", "temporaryaccesspass", "code", "authorization", "cookie", "set-cookie", "bearer"];
 
@@ -147,7 +145,8 @@ pub(crate) fn write_in(dir: &Path, lab_id: &str, kind: &str, step: &str, text: &
         let _ = std::fs::rename(&file, dir.join(format!("{lab_id}.1.jsonl")));
     }
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&file) {
-        let _ = writeln!(f, "{line}");
+        // In one write: another process may be writing to the same log.
+        let _ = f.write_all(format!("{line}\n").as_bytes());
     }
 }
 

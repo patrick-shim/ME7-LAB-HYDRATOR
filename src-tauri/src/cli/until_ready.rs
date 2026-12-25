@@ -119,7 +119,7 @@ pub(crate) fn is_refusal(e: &str) -> bool {
         || crate::engine::stop::is_stopped(e)
         // Not set up on this computer: retrying cannot fix it.
         || e.starts_with("No stored sign-in for this lab")
-        || e == "That lab is not saved on this machine."
+        || e == "That lab is not saved on this computer. Add its tenant on Labs to continue it."
         || e == "Run setup first."
         // The pre-flight found what only you can fix (a role, the subscription).
         || crate::engine::preflight::waits_for_you(e)

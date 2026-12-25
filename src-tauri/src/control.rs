@@ -80,9 +80,10 @@ pub fn endpoint_path() -> PathBuf {
 pub fn find() -> Option<Endpoint> {
     let text = std::fs::read_to_string(endpoint_path()).ok()?;
     let endpoint: Endpoint = serde_json::from_str(&text).ok()?;
-    // Left behind by an app that crashed: the port may now be someone else's, so never send the key there.
+    // Left behind by an app that crashed: the port may now be someone else's,
+    // so never send the key there. The file stays (the next window writes its
+    // own): a check that failed must not hide a window that is open.
     if !app_process_alive(endpoint.pid) {
-        let _ = std::fs::remove_file(endpoint_path());
         return None;
     }
     std::net::TcpStream::connect_timeout(&std::net::SocketAddr::from(([127, 0, 0, 1], endpoint.port)), std::time::Duration::from_millis(500)).ok()?;

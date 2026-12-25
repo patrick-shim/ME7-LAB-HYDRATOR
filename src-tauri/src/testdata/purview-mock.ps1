@@ -1,29 +1,22 @@
 param([string]$Script, [string]$Mode = 'direct')
 # Stand-ins for the module and the admin services. No module is installed,
-# so the script installs it from the registered feeds (all of which refuse
-# here) and then reads through the services directly.
+# so the script reads through the services directly.
 $global:Calls = [System.Collections.Generic.List[string]]::new()
 $global:Mode = $Mode
+$global:MockFile = $PSCommandPath
 function global:Get-Module {
     if ($args -notcontains 'ExchangeOnlineManagement') { return }
     # An old module that cannot sign in with a token: as good as none.
     if ($global:Mode -eq 'old') { return [pscustomobject]@{ Name = 'ExchangeOnlineManagement'; Version = [version]'3.5.0'; Path = 'old.psd1' } }
+    # New enough, but not signed by Microsoft (this very file is what is checked).
+    if ($global:Mode -eq 'unsigned') { return [pscustomobject]@{ Name = 'ExchangeOnlineManagement'; Version = [version]'3.9.0'; Path = $global:MockFile } }
 }
 function global:Import-Module { throw 'the module is not installed' }
-function global:Get-PackageProvider { [pscustomobject]@{ Name = 'NuGet'; Version = [version]'2.8.5.208' } }
-function global:Install-PackageProvider { throw 'the NuGet provider is already there' }
-function global:Get-PSRepository {
-    if ($global:Mode -eq 'nofeed' -and -not $global:Registered) { return }
-    if ($global:Mode -eq 'nofeed') { return [pscustomobject]@{ Name = 'PSGallery'; InstallationPolicy = 'Untrusted' } }
-    # The public Gallery listed first, as a script of ours once added it back.
-    @([pscustomobject]@{ Name = 'PSGallery'; InstallationPolicy = 'Untrusted' }, [pscustomobject]@{ Name = 'other-feed'; InstallationPolicy = 'Untrusted' }, [pscustomobject]@{ Name = 'company-feed'; InstallationPolicy = 'Trusted' })
-}
-function global:Register-PSRepository { $global:Calls.Add('REGISTER'); $global:Registered = $true }
+function global:Register-PSRepository { $global:Calls.Add('REGISTER') }
 function global:Install-Module {
     [CmdletBinding()]
     param([string]$Name, [string]$Scope, [string]$Repository, [string]$MinimumVersion, [string]$MaximumVersion, [switch]$Force, [switch]$AllowClobber)
     $global:Calls.Add("INSTALL $Repository")
-    if ($Repository -eq 'PSGallery') { throw "Package '$Name' failed to download." }
     throw "No match was found for the specified search criteria and module name '$Name'."
 }
 function global:Invoke-RestMethod {

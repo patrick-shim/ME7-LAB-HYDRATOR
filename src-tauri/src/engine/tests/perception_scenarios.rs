@@ -148,7 +148,7 @@ async fn a_scenario_group_azure_is_still_deleting_waits_instead_of_failing_the_b
     scenario_providers(&api);
     api.expect(Method::Get, "resourceGroups/rg-e7lab-abc123-scenario?", 200, deleting);
     let error = scenarios::ScenarioCloud.apply(&ctx).await.unwrap_err();
-    assert!(error.contains("still being deleted") && error.contains("Continue hydrating"), "{error}");
+    assert!(error.contains("still deleting resource group") && error.contains("Continue hydrating"), "{error}");
     assert!(api.calls_matching(Method::Put, "rg-e7lab-abc123-scenario").is_empty(), "nothing is built into a group being deleted");
 }
 
@@ -184,7 +184,7 @@ async fn a_scenario_whose_group_is_being_deleted_is_not_shown_as_built_and_is_no
             journal.set_output("abc123", key, value).unwrap();
         }
         journal.set_step("abc123", "resource-group", StepState::Done, "").unwrap();
-        journal.set_step("abc123", scenarios::CLOUD_STEP, was, "").unwrap();
+        journal.set_step("abc123", scenarios::CLOUD_STEP, was.clone(), "").unwrap();
         // Until a run looks, the record still says the scenario is there.
         assert!(crate::scenario_ready(&journal, "abc123", "reset").is_ok() && !view(&journal).resources.is_empty(), "{case}");
         let selected = if reset {
@@ -193,12 +193,16 @@ async fn a_scenario_whose_group_is_being_deleted_is_not_shown_as_built_and_is_no
         } else {
             vec![]
         };
-        // The run reads the group twice: as it checks the step, and as it builds.
+        // The run reads the group as it checks the step (with the other built
+        // ones first, when it was built, then in its turn) and as it builds.
+        if was == StepState::Done {
+            api.expect(Method::Get, "resourceGroups/rg-e7lab-abc123-scenario?", 200, deleting.clone());
+        }
         api.expect(Method::Get, "resourceGroups/rg-e7lab-abc123-scenario?", 200, deleting.clone()).expect(Method::Get, "resourceGroups/rg-e7lab-abc123-scenario?", 200, deleting.clone());
         scenario_providers(&api);
         let steps: Vec<Box<dyn Step>> = vec![Box::new(scenarios::ScenarioCloud)];
         let error = hydrate(&lab, &api, &journal, &steps, &selected, |_| {}).await.unwrap_err();
-        assert!(error.contains("is still being deleted") && error.contains("Continue hydrating"), "{case}: {error}");
+        assert!(error.contains("still deleting resource group") && error.contains("Continue hydrating"), "{case}: {error}");
         assert_eq!(journal.step_state("abc123", scenarios::CLOUD_STEP).unwrap(), StepState::Failed, "{case}");
         for key in [findings::FINDINGS_KEY, findings::SERVER_KEY, scenarios::RESET] {
             assert!(journal.output("abc123", key).unwrap().is_none(), "{case}: {key} is forgotten with the group");
@@ -273,8 +277,8 @@ fn the_scenario_tries_every_server_size_open_here_cheapest_first() {
     let all = scenarios::sizes_to_try(None, None, &[]);
     assert_eq!(all.len(), scenarios::SIZES.len());
     assert_eq!(all.iter().find(|s| s.name == "Standard_D2als_v6").unwrap().disk_controller, "NVMe");
-    assert!(scenarios::no_room("InvalidTemplateDeployment Details: SkuNotAvailable: The requested VM size for resource 'Following SKUs have failed for Capacity Restrictions: Standard_B2ats_v2' is currently not available"));
-    assert!(!scenarios::no_room("RequestDisallowedByPolicy: Resource 'vm' was disallowed by policy."));
+    assert!(crate::engine::deployment::no_room("InvalidTemplateDeployment Details: SkuNotAvailable: The requested VM size for resource 'Following SKUs have failed for Capacity Restrictions: Standard_B2ats_v2' is currently not available"));
+    assert!(!crate::engine::deployment::no_room("RequestDisallowedByPolicy: Resource 'vm' was disallowed by policy."));
 }
 
 #[tokio::test]
@@ -306,6 +310,7 @@ async fn a_size_azure_refuses_before_building_moves_on_to_the_next_and_the_plan_
         inspection: Inspection::Needed { changes },
         state: StepState::Pending,
         self_attested: false,
+        only_checks: false,
         guide: vec![],
         queries: vec![],
         message: String::new(),
@@ -963,7 +968,7 @@ async fn signals_that_partly_go_out_say_so_and_keep_what_did_not_for_the_page() 
     // The page and the command line show what did not go.
     let mut options = lab.options.clone();
     options.include_vm = false;
-    journal.set_step("abc123", "perception-ready", StepState::Done, "").unwrap();
+    journal.set_step("abc123", "perception-agents", StepState::Done, "").unwrap();
     let view = scenario_view::view(&journal, "abc123", "sub-1", &options).unwrap();
     assert_eq!(view.signal_problems.as_deref(), Some(problems.as_str()));
     assert!(scenario_view::view_lines(&view).iter().any(|l| l.starts_with("SIGNALS  NOT ALL SENT | Defender for Cloud did not take")));
@@ -1134,7 +1139,7 @@ fn what_lab_options_left_out_is_not_shown_as_built() {
     options.juice_shop = true;
     (options.juice_domain, options.juice_host) = ("contoso.com".into(), "juice".into());
     let steps = [scenarios::CLOUD_STEP, scenarios::PLANS_STEP, "juice-domain"];
-    for step in ["perception-ready", "personas"].iter().chain(&steps) {
+    for step in ["perception-agents", "personas"].iter().chain(&steps) {
         journal.set_step("abc123", step, StepState::Done, "").unwrap();
     }
     let pen_test = |options: &LabOptions| {
@@ -1154,7 +1159,7 @@ fn what_lab_options_left_out_is_not_shown_as_built() {
 #[test]
 fn a_set_that_raised_no_alert_leaves_the_alert_playbooks_waiting() {
     let journal = Journal::in_memory().unwrap();
-    for step in ["perception-ready", "personas", scenarios::CLOUD_STEP, scenarios::PLANS_STEP, scenarios::SIGNALS_STEP] {
+    for step in ["perception-agents", "personas", scenarios::CLOUD_STEP, scenarios::PLANS_STEP, scenarios::SIGNALS_STEP] {
         journal.set_step("abc123", step, StepState::Done, "").unwrap();
     }
     // The detection test ran before the sensor did, and the rest did not go.
@@ -1179,7 +1184,7 @@ fn a_set_that_raised_no_alert_leaves_the_alert_playbooks_waiting() {
 fn the_playbook_list_says_what_the_lab_gives_each_playbook() {
     let journal = Journal::in_memory().unwrap();
     let mut options = scenario_lab().options;
-    for step in ["perception-ready", "personas", scenarios::CLOUD_STEP, scenarios::PLANS_STEP] {
+    for step in ["perception-agents", "personas", scenarios::CLOUD_STEP, scenarios::PLANS_STEP] {
         journal.set_step("abc123", step, StepState::Done, "").unwrap();
     }
     journal.set_output("abc123", scenarios::SIGNALS_AT, "2026-12-18 18:00").unwrap();
@@ -1204,7 +1209,7 @@ fn the_playbook_list_says_what_the_lab_gives_each_playbook() {
     assert_eq!((get(&view, "Run web pen test").state, get(&view, "Run web pen test").value.as_str()), ("ready", "juice.contoso.com"));
     assert_eq!(get(&view, "Protect web app").state, "partly");
     // Before Perception is set up, everything the lab could give waits for it.
-    journal.set_step("abc123", "perception-ready", StepState::Pending, "").unwrap();
+    journal.set_step("abc123", "perception-agents", StepState::Pending, "").unwrap();
     let view = scenario_view::view(&journal, "abc123", "sub-1", &options).unwrap();
     assert!(view.playbooks.iter().all(|p| p.state == "waiting" || p.state == "unavailable"));
     // Every line reads as whole sentences the window can translate.
@@ -1219,7 +1224,7 @@ fn playbook_texts_follow_the_findings_the_scenario_still_shows() {
     use crate::engine::scenario_findings::{FindingState, FindingView, FINDINGS_KEY};
     let journal = Journal::in_memory().unwrap();
     let options = scenario_lab().options;
-    for step in ["perception-ready", scenarios::CLOUD_STEP, scenarios::PLANS_STEP] {
+    for step in ["perception-agents", scenarios::CLOUD_STEP, scenarios::PLANS_STEP] {
         journal.set_step("abc123", step, StepState::Done, "").unwrap();
     }
     let get = |v: &scenario_view::ScenarioView, name: &str| v.playbooks.iter().find(|p| p.name == name).cloned().unwrap().how;
@@ -1247,7 +1252,7 @@ fn playbook_texts_follow_the_findings_the_scenario_still_shows() {
 fn the_scenario_tree_names_what_was_built_and_which_playbooks_and_agents_use_it() {
     use crate::engine::scenario_findings::{self as findings, FindingState, FindingView};
     let journal = Journal::in_memory().unwrap();
-    for step in ["perception-ready", "personas", scenarios::CLOUD_STEP, scenarios::PLANS_STEP, scenarios::SIGNALS_STEP] {
+    for step in ["perception-agents", "personas", scenarios::CLOUD_STEP, scenarios::PLANS_STEP, scenarios::SIGNALS_STEP] {
         journal.set_step("abc123", step, StepState::Done, "").unwrap();
     }
     for (key, value) in [("scenarioStorage", "ste7abc123x"), ("scenarioVault", "kv-e7lab-abc123-1a2b"), ("scenarioPublicIp", "20.1.2.3"), (scenarios::SIGNALS_AT, "2026-12-18 18:00"), (scenarios::SIGNAL_KINDS, "endpoint,phish")] {
@@ -1342,15 +1347,6 @@ fn the_scenario_template_takes_exactly_the_parameters_the_app_sends() {
     assert_eq!(wanted, given);
     // Nothing in it is a secret anyone needs: the vault's value is made up.
     assert!(sent["fakeSecret"]["value"].as_str().unwrap().starts_with("NotARealPassword-"));
-}
-
-#[test]
-fn the_window_states_the_scenario_cost_the_engine_plans() {
-    let app = include_str!("../../../../src/OptionsPage.tsx");
-    let view = include_str!("../../../../src/lab-view.ts");
-    assert!(view.contains(&format!("const SCENARIO_MONTHLY_USD = {};", scenarios::MONTHLY_USD)));
-    assert!(app.contains(&format!("const SCENARIO_MOST_USD = {};", scenarios::most_usd())), "most {}", scenarios::most_usd());
-    assert!(app.contains(&format!("const CSPM_USD = \"{:.2}\";", scenarios::CSPM_USD)));
 }
 
 /// Seen live on 1.0.31-12: Send the signals again stopped halfway (the

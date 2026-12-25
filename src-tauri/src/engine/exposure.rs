@@ -9,10 +9,12 @@
 //! test is started through Perception's MCP server (perception_mcp.rs),
 //! because a session Graph makes for it never runs.
 
+use super::arm::text;
+use super::dns::DnsRecord;
+use super::juice;
 use super::easm::{self, Discovery};
-use super::juice::{self, DnsRecord, RecordStatus};
 use super::juice_waf;
-use super::mcp::text;
+use super::ownership::{self, Proof};
 use super::perception_mcp;
 use super::targets;
 use super::LabContext;
@@ -54,11 +56,12 @@ pub struct HostRow {
     pub origin: String,
     /// EASM confirmed it.
     pub seen: bool,
-    /// verified: the _msft-verify TXT record holds Perception's token;
-    /// missing: no token yet, or the record is not there; unchecked: DNS
-    /// could not be asked, or a host EASM found (Perception checks it).
+    /// The _msft-verify TXT record (ownership::Proof). verified: it holds
+    /// the token you gave the app; present: it is there, with a token the
+    /// app does not know; missing: it is not there, or holds another value;
+    /// unchecked: the app could not tell.
     pub owner: String,
-    /// The TXT record to add, for Show TXT record.
+    /// That record.
     #[serde(skip_deserializing)]
     pub record: Option<DnsRecord>,
     pub last_run: Option<RunRow>,
@@ -144,45 +147,15 @@ pub(super) fn by_agent_runs(row: &mut RunRow, runs: &[Value]) {
     }
 }
 
-/// The record that proves to Perception you own a host: _msft-verify.<host>
-/// holding the token Perception showed under Approved targets.
-fn owner_record(options: &super::LabOptions, host: &str) -> DnsRecord {
-    let token = if Some(host) == juice::host_name(options).as_deref() {
-        options.juice_token.trim()
-    } else if Some(host) == juice_waf::host_name(options).as_deref() {
-        options.juice_waf_token.trim()
-    } else if let Some((target, _)) = targets::hosts(options).into_iter().find(|(_, h)| h == host) {
-        target.token(options)
-    } else {
-        ""
-    };
-    let domain = options.juice_domain.trim().trim_end_matches('.').to_ascii_lowercase();
-    let label = host.strip_suffix(&format!(".{domain}")).unwrap_or(host);
-    let mut record = DnsRecord {
-        kind: "TXT",
-        name: format!("_msft-verify.{label}"),
-        fqdn: format!("_msft-verify.{host}"),
-        value: token.to_owned(),
-        required: true,
-        status: RecordStatus::Waiting,
-        seen: Vec::new(),
-        note: String::new(),
-    };
-    record.note = juice::note(&record);
-    record
-}
-
-fn owner_state(record: &DnsRecord) -> &'static str {
-    // No token pasted: the app cannot check the record, so Perception does
-    // when the run starts (it refuses a host it has not verified).
-    if record.value.is_empty() {
-        return "unchecked";
+/// Where the host's proof of ownership stands. One that Perception has
+/// tested before is known to it, also when its record is gone since.
+fn owner_id(lab: &LabContext, host: &str, record: &DnsRecord, tested: bool) -> &'static str {
+    match Proof::of(record, ownership::own_zone(lab, host)) {
+        // Perception knew the owner then, and keeps to it.
+        Proof::Missing if tested => Proof::Unknown,
+        proof => proof,
     }
-    match record.status {
-        RecordStatus::Found if !record.value.is_empty() => "verified",
-        RecordStatus::Unchecked => "unchecked",
-        _ => "missing",
-    }
+    .id()
 }
 
 /// The lab's hosts, then those EASM found under them.
@@ -334,9 +307,6 @@ pub async fn view(api: &dyn Api, lab: &LabContext, endpoint: Option<String>) -> 
             None => hosts.push((app.host.clone(), app.id)),
         }
     }
-    let mut records: Vec<DnsRecord> = hosts.iter().map(|(h, _)| owner_record(&lab.options, h)).collect();
-    // Only a record with a token is worth asking public DNS about.
-    let mut asked: Vec<DnsRecord> = records.iter().filter(|r| !r.value.is_empty()).cloned().collect();
     let names: Vec<String> = hosts.iter().map(|(h, _)| h.clone()).collect();
     let last = async {
         match sessions {
@@ -345,12 +315,7 @@ pub async fn view(api: &dyn Api, lab: &LabContext, endpoint: Option<String>) -> 
             Err(_) => Err(NO_ANSWER.to_owned()),
         }
     };
-    let (_, last) = tokio::join!(juice::look_up(&mut asked), last);
-    for record in records.iter_mut() {
-        if let Some(seen) = asked.iter().find(|a| a.fqdn == record.fqdn) {
-            *record = seen.clone();
-        }
-    }
+    let (records, last) = tokio::join!(ownership::records(&lab.options, &names), last);
     let unread = |e: &str| Some(format!("Perception's sessions could not be read: {e}"));
     let runs = match last {
         Ok(last) => {
@@ -373,9 +338,7 @@ pub async fn view(api: &dyn Api, lab: &LabContext, endpoint: Option<String>) -> 
         .map(|((host, origin), record)| HostRow {
             seen: seen.contains(&host),
             stopped: built.iter().any(|app| app.stopped && app.host == host),
-            // The app knows Perception's token for the lab's own hosts only;
-            // for a host EASM found, Perception checks the record itself.
-            owner: if origin == "found" { "unchecked".to_owned() } else { owner_state(&record).to_owned() },
+            owner: owner_id(lab, &host, &record, runs.iter().any(|(h, _)| *h == host)).to_owned(),
             last_run: runs.iter().find(|(h, _)| *h == host).map(|(_, r)| r.clone()),
             waf: (origin == "juice-waf").then(|| waf.clone()).flatten(),
             record: Some(record),
@@ -519,27 +482,13 @@ pub async fn start(api: &dyn Api, lab: &LabContext, playbook: &str, host: &str, 
     if playbook == PROTECT && !(lab.options.juice_waf && juice_waf::host_name(&lab.options).as_deref() == Some(host)) {
         return Err(format!("Protect web app changes Azure Front Door WAF policies only, and {host} is not behind the lab's Front Door. Choose Pen test for it."));
     }
-    let record = {
-        let mut one = [owner_record(&lab.options, host)];
-        if !one[0].value.is_empty() {
-            juice::look_up(&mut one).await;
-        }
-        one[0].clone()
-    };
-    let lab_host = host_list(&lab.options, None).iter().any(|(h, _)| h == host);
-    if lab_host && owner_state(&record) == "missing" && targets::hosts(&lab.options).iter().any(|(_, h)| h == host) {
-        return Err(format!("Perception tests {host} only after you prove you own it: in Perception > Approved targets, add {host} and copy its token. Paste it in Lab options, then choose Continue hydrating: the app writes the record itself."));
-    }
-    if lab_host && owner_state(&record) == "missing" {
-        return Err(format!("Perception tests {host} only after you prove you own it: in Perception > Approved targets, add {host}, then add its {} TXT record with the token Perception shows. Paste the token in Lab options, and the app checks the record.", record.fqdn));
-    }
     if targets::is_host(&lab.options, host) && targets::built(api, lab).await.iter().any(|app| app.stopped && app.host == host) {
         return Err(format!("{host} is stopped, so there is nothing to test. Start it first."));
     }
     let _starting = Starting::on(lab, host)?;
     refuse_if_running(api, host).await?;
     if playbook == PEN_TEST {
-        let session = perception_mcp::start(api, PEN_TEST, playbook_title(PEN_TEST), host).await?;
+        let session = perception_mcp::start(api, PEN_TEST, playbook_title(PEN_TEST), host).await.map_err(|said| if ownership::refused_for_owner(&said) { ownership::not_verified(host) } else { said })?;
         return Ok(session_row(&session));
     }
     let id = playbook_id(api, playbook).await?;
@@ -551,7 +500,9 @@ pub async fn start(api: &dyn Api, lab: &LabContext, playbook: &str, host: &str, 
         let said = e.to_string();
         if may_have_started(&e) {
             MAYBE_STARTED.to_owned()
-        } else if said.contains("403") || said.to_ascii_lowercase().contains("forbidden") {
+        } else if ownership::refused_for_owner(&said) {
+            ownership::not_verified(host)
+        } else if e.status() == Some(403) || said.to_ascii_lowercase().contains("forbidden") {
             format!("Perception refused to start {}: {said} The lab app needs Perception.Manage.All: choose Set up this tenant again on Connect, then Sign in again there.", playbook_title(playbook))
         } else {
             format!("Perception did not start {}: {said}", playbook_title(playbook))
@@ -587,7 +538,7 @@ pub fn lines(view: &ExposureView) -> Vec<String> {
             out.push(format!("BILLED BY EASM {n} assets (US$0.011 each a day after the 30-day trial)"));
         }
         for asset in &d.outside {
-            out.push(format!("NOT THE LAB'S {} {} (billed until set aside: exposure --set-aside)", asset.kind, asset.name));
+            out.push(format!("NOT THE LAB'S {} {} (billed until set aside: exposure --action set-aside)", asset.kind, asset.name));
         }
     }
     for row in &view.hosts {

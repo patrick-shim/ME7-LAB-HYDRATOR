@@ -62,7 +62,7 @@ When a new version needs a permission the tenant's setup lacks, Connect, Hydrate
 | New threat articles | Off | While the app is open and you are signed in, it looks every hour for a new Microsoft threat article and starts Perception's Protect against a threat on it, at most once a day (Perception bills each run; [details](perception.md#new-threat-articles-lab-option)) |
 | Active Directory and Defender for Identity | On | A small Active Directory domain of the lab's own (a domain controller and a member server) watched by Defender for Identity, with weak spots set up on purpose and identity signals, so Perception's identity playbooks have work to do (about US$288 a month; [details](perception.md#active-directory-and-defender-for-identity-lab-option)) |
 
-A new lab starts with every option on except DVWA, WebGoat and New threat articles, about US$480 a month in Azure while it runs; the page adds up your choice as you change it. Untick what you do not need. Juice Shop behind Azure WAF and Defender EASM need a domain whose DNS you control: enter it with a host name, or choose **I have no domain: turn both off**. A lab you already saved keeps its options.
+A new lab starts with every option on except DVWA, WebGoat and New threat articles, about US$480 a month in Azure while it runs; the page adds up your choice as you change it. Untick what you do not need. Juice Shop behind Azure WAF and Defender EASM need a domain whose DNS you control: enter it with a host name, or choose **I have no domain: turn these off**. A lab you already saved keeps its options.
 
 Choose **Save and review the plan**. Each option also has a command-line form ([command line](cli.md)).
 
@@ -86,7 +86,7 @@ Command line: `licenses --lenders` shows the same; `options --borrow auto` confi
 2. **What hydrating changes**, under the status bar, shows before anything is created: what the run adds (**+**), the tenant settings it changes (**~**), the portal tasks it leaves to you (**◆**), the tenant and the subscription before and after, the monthly cost and how long it takes. It deletes nothing that was there before.
 3. Choose **Hydrate lab**. If the tenant looks like a production one, a dialog first says what the app saw and what would change, and asks whether to go on. Then a dialog lists the monthly Azure cost of each step: **Start** agrees to it.
 4. Watch the status bar: **Working**, **Waiting on Microsoft** (what Azure or Intune is doing, and when the app checks next), **Your turn**, **Stopped at** a step, or **Your lab is ready**. The progress bar has a segment per step, and the live log shows every action, wait and Microsoft error. The status pill in the top bar and the banner on the other pages say the same, and count the steps that wait for you while the run goes on (**2 step(s) need you**).
-5. **Your turn**: open the step. It shows the portal page and the exact clicks; the app checks the result itself where Microsoft allows a read, else choose **I've done it**. On the two Defender portal steps, **Do it for me** makes the change in the app's own Defender window after you sign in there once. A run that is still going builds the steps that waited for yours as soon as it is done, also while it waits on Microsoft; after the run has ended, choose **Continue hydrating**.
+5. **Your turn**: the step stands under the status bar with the portal page and the exact clicks, one step at a time; the app checks the result itself where Microsoft allows a read, else choose **I've done it**. On the two Defender portal steps, **Do it for me** makes the change in the app's own Defender window after you sign in there once. A run that is still going builds the steps that waited for yours as soon as it is done, also while it waits on Microsoft; after the run has ended, choose **Continue hydrating**.
 6. **Failed**: the step says why. Fix the cause and choose **Continue hydrating**. **Blocked** (a missing role or license) is not a failure: the run builds everything that does not need it; fix it, choose **Re-check**, then **Continue hydrating**.
 
 The app sends a desktop notification when it needs you, stops or finishes. **Stop** ends a run after the change under way, never in the middle of one. Running Hydrate again is always safe: every step reads the tenant first and makes only what is missing.
@@ -121,7 +121,16 @@ Chat with the lab's Foundry agent `me7lab-<id>-helpdesk`, an IT helpdesk agent. 
 
 Needs the Perception scenarios option ([details](perception.md#perception-scenarios-lab-option)).
 
-- **Send the signals again** raises a test alert on the lab VM, asks Defender for Cloud for sample alerts and mails you a harmless test phish. Send a new set before each demo.
+- **Each signal** stands on its own: the Defender product it is for, what exactly is sent, the alert to look for, and what the last set did.
+
+  | Signal | Product | What is sent |
+  | --- | --- | --- |
+  | Endpoint detection test | Defender for Endpoint (MDE) | Microsoft's own detection test on the lab VM |
+  | Sample alerts | Defender for Cloud (MDC) | A request for the sample alerts of Storage and every other plan that is on |
+  | Test phish | Defender for Office 365 (MDO) | One harmless mail to your own mailbox, which raises its alert once you report it |
+
+  Signals for Defender for Identity (MDI) are on **Active Directory**, one row for each activity.
+- **Send the signals again** sends all of them. Send a new set before each demo.
 - **Check the alerts** says which alerts of the last set Defender shows so far. Hunting queries to paste into advanced hunting show them arriving.
 - **Reset the scenario** sets the scenario's resources wrong again after you or Perception fixed them.
 

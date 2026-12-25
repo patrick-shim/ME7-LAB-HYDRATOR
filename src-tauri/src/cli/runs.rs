@@ -5,16 +5,17 @@ use super::output::{agent_lines, print, steps_json, turns};
 use super::sign_in::save_rotated;
 use super::until_ready::{summary_line, SUMMARY_LATER};
 use crate::engine::{self, StepUpdate};
+use crate::lablock::{self, LabWork, Work};
 use crate::AppState;
 use serde_json::{json, Value};
 
 /// `cli stop`.
 pub(super) fn stop(id: String) -> Result<(), String> {
-    let Some(held) = crate::lablock::held_in(&crate::profiles::data_dir().join("locks"), &id) else {
+    let Some(held) = lablock::held_in(&crate::profiles::data_dir().join("locks"), &id) else {
         return Err(format!("Nothing is running on lab {id}."));
     };
     // Only Hydrate stops part-way, as in the window: a cleanup finishes what it started.
-    if held.kind != "hydrate" {
+    if !held.kind.stoppable() {
         return Err(format!("{} cannot be stopped part-way: it finishes what it started. Wait for it to end.", held.label));
     }
     crate::engine::stop::request(&id)?;
@@ -44,9 +45,7 @@ pub(super) async fn hydrate(state: &AppState, args: &Args, mut id: String, scena
             id = renamed.to;
         }
     }
-    let _lock = crate::lablock::acquire(&id, &format!("Hydrating lab {id}"))?;
-    // An old stop request must not stop this run.
-    engine::stop::clear(&id);
+    let _work = LabWork::start(&id, Work::Hydrate, &format!("Hydrating lab {id}"))?;
     let ctx = crate::lab_context(state, &id).await?;
     // Stop ends this run's waits too.
     let api = crate::engine_api(state, &id, true).stoppable();
@@ -73,7 +72,10 @@ pub(super) async fn hydrate(state: &AppState, args: &Args, mut id: String, scena
     }
     let mark = crate::mark_run(state, &id, "Hydrate").await?;
     if let Some(action) = scenario {
-        crate::scenario_prepare(&state.journal, &id, action)?;
+        if let Err(e) = crate::scenario_prepare(&state.journal, &id, action) {
+            mark.end().await;
+            return Err(e);
+        }
     }
     let result = engine::hydrate(&ctx, &api, &state.journal, &engine::steps::catalog(), &only, |u: StepUpdate| {
         crate::activitylog::write(&id, "step", &u.step_id, &format!("{:?}: {}", u.state, u.message));
@@ -97,7 +99,7 @@ pub(super) async fn hydrate(state: &AppState, args: &Args, mut id: String, scena
 
 /// `cli confirm`.
 pub(super) async fn confirm(state: &AppState, args: &Args, id: String) -> Result<(), String> {
-    let _lock = crate::lablock::acquire(&id, &format!("Confirming a step of lab {id}"))?;
+    let _lock = lablock::acquire(&id, Work::Other, &format!("Confirming a step of lab {id}"))?;
     let step_id = args.require("step")?;
     let ctx = crate::lab_context(state, &id).await?;
     let api = crate::engine_api(state, &id, true);

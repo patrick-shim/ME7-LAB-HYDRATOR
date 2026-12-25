@@ -54,7 +54,7 @@ pub(super) fn for_command_line(text: &str, lab: Option<&str>) -> String {
     )
     .replace(OTHER_COMPUTERS.0, OTHER_COMPUTERS.1)
     // The computer check's buttons.
-    .replace("In the app, open This computer and choose Fix everything", "Run cli prereqs")
+    .replace("In the app, open Readiness, choose Check this computer, then Fix everything", "Run cli prereqs")
     .replace("choose Install on its row to ask again", "run cli prereqs --only powershell to ask again")
     .replace("then try again in the app", "then run cli prereqs --only powershell")
     .replace("which is built into Windows. Choose Try again.", "which is built into Windows. To try again, run cli prereqs --only powershell.")
@@ -358,7 +358,7 @@ pub(crate) fn cleanup_lines(command: &str, value: &Value) -> (Vec<String>, Vec<S
     if !problems.is_empty() {
         lines.push(if failed.is_empty() && still.is_empty() { "NOT CONFIRMED CLEAN" } else { "NOT CLEAN" }.into());
     } else if !deleting.is_empty() {
-        lines.push(format!("ALMOST CLEAN: Azure is still deleting {} item(s). Run {command} again in 15 minutes to confirm they are gone.", deleting.len()));
+        lines.push(format!("ALMOST CLEAN: Azure is still deleting {} item(s). Run the same command again in 15 minutes to confirm they are gone.", deleting.len()));
         problems.push("Azure is still deleting some of the lab.".into());
     } else if command != "remove-billable" && !apart.is_empty() {
         lines.push(format!("CLEAN apart from {}", apart.join(" and ")));
@@ -519,7 +519,7 @@ fn run_again(text: &str, again: &str) -> String {
 
 /// One line per Juice Shop DNS record: its status, type, name and value,
 /// then what to do.
-pub(super) fn juice_lines(records: &[engine::juice::DnsRecord]) -> Vec<String> {
+pub(super) fn juice_lines(records: &[engine::dns::DnsRecord]) -> Vec<String> {
     records
         .iter()
         .map(|r| {

@@ -91,7 +91,7 @@ describe("Connect when the lab's sign-in app is no longer in the tenant", () => 
   it("keeps the state with the lab and the client ID it was said about, from every place that can find it", () => {
     // The kept sign-in at start, a run's result and any other error of the window.
     expect(app).toContain("if (!noteAppGone(pick.labId, value)) fail(value);");
-    expect(app).toContain("result = { ok: false, error: engineError(value) }; noteAppGone(labId, value); }");
+    expect(app).toContain("onError: fail, onRefused: noteAppGone })");
     expect(app).toContain("if (openLab.current) noteAppGone(openLab.current, value);");
     // It ends by itself once the lab has another client ID (a setup here or from the command line).
     expect(app).toContain("appMissing={appGone && appGone.labId === lab.labId && appGone.clientId === lab.clientId.toLowerCase() ? appGone.message : null}");

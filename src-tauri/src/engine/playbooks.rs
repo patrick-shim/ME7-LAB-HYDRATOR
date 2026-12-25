@@ -7,7 +7,7 @@
 //! only: Detect emerging threats and Reduce exposures risk.
 
 use super::exposure::{self, RunRow};
-use super::mcp::text;
+use super::arm::text;
 use super::perception_mcp::Perception;
 use super::scenario_view::{ASSESS_IDENTITY, ATTACK_PATHS, EXTRACT_TI, IDENTITY_PATHS, INVESTIGATE, PHISHING_RISK, POSTURE, PROTECT_THREAT, PROTECT_WEB, TRIAGE, WEB_PEN_TEST};
 use super::threat_articles::Article;

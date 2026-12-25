@@ -26,6 +26,9 @@
 //! and the employee's are made by the app, sent as protected values and
 //! forgotten; the others are made on the domain controller and kept nowhere.
 
+use super::answers::text;
+use super::arm::{Group, GROUP_API};
+use super::deployment::{self, no_room, said_by_azure};
 use super::journal::{Change, Journal, StepState};
 use super::steps::{random_password, usable_size, VmSize};
 use super::vm_agents::{RunInput, VmAgents};
@@ -99,7 +102,6 @@ pub const SIGNALS_PROBLEMS: &str = "identitySignalProblems";
 /// Set by Send the signals again.
 pub const SEND_AGAIN: &str = "identitySendAgain";
 
-const DEPLOY_API: &str = "api-version=2021-04-01";
 const VM_API: &str = "api-version=2024-03-01";
 const NET_API: &str = "api-version=2023-09-01";
 const PRICING_API: &str = "api-version=2024-01-01";
@@ -155,8 +157,6 @@ pub const MONTHLY_USD: u32 = 288;
 /// With each server's dearest size and the subscription's Plan 2: US$337.
 pub const MOST_USD: u32 = 337;
 
-/// Azure's answers that mean no room for a size: another may still fit.
-const NO_ROOM: &[&str] = &["SkuNotAvailable", "AllocationFailed", "ZonalAllocationFailed", "OverconstrainedAllocationRequest", "OverconstrainedZonalAllocationRequest", "QuotaExceeded", "OperationNotAllowed"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
@@ -258,13 +258,13 @@ fn group_path(subscription_id: &str, lab_id: &str) -> String {
 }
 
 fn rg_url(ctx: &StepCtx<'_>) -> String {
-    format!("{}?{DEPLOY_API}", rg_path(ctx))
+    format!("{}?{GROUP_API}", rg_path(ctx))
 }
 
 /// The Active Directory resource group's address, as its journal entry
 /// records it.
 pub fn group_url(subscription_id: &str, lab_id: &str) -> String {
-    format!("{}?{DEPLOY_API}", group_path(subscription_id, lab_id))
+    format!("{}?{GROUP_API}", group_path(subscription_id, lab_id))
 }
 
 /// The Active Directory resource group's name on the lab's record.
@@ -282,11 +282,7 @@ fn vnet_url(ctx: &StepCtx<'_>) -> String {
 }
 
 fn deployment_url(ctx: &StepCtx<'_>, role: Role) -> String {
-    format!("{}/providers/Microsoft.Resources/deployments/{}?{DEPLOY_API}", rg_path(ctx), super::naming::named(&ctx.lab.lab_id, format!("me7lab-identity-{}", role.word())))
-}
-
-fn text(value: &Value, pointer: &str) -> String {
-    value.pointer(pointer).and_then(Value::as_str).unwrap_or_default().to_owned()
+    deployment::url(&rg_path(ctx), &ctx.lab.lab_id, format!("me7lab-identity-{}", role.word()))
 }
 
 fn deleting(group: &Value) -> bool {
@@ -317,10 +313,6 @@ pub fn recorded_usd(journal: &Journal, lab_id: &str) -> Result<u32, String> {
     // "subscription:Plan 2": the subscription's plan covers the servers.
     let plan = journal.output(lab_id, MDE_KEY)?.and_then(|how| how.strip_prefix("subscription:").map(str::to_owned));
     Ok(monthly_usd(&dc, &ws, plan_usd(plan.as_deref())))
-}
-
-pub fn no_room(answer: &str) -> bool {
-    NO_ROOM.iter().any(|code| answer.contains(code))
 }
 
 /// Azure Policy refused this size (not the image or anything else): the next size may pass.
@@ -533,28 +525,6 @@ impl IdentityServers {
         Self::lines(ctx, first.as_ref().map(|(d, w)| (d.as_str(), w.as_str())), plan.as_deref())
     }
 
-    /// How a deployment ended: Ok when built, else Azure's code and message.
-    async fn finish(ctx: &StepCtx<'_>, url: &str, vm: &str) -> Result<Result<Value, (String, String)>, String> {
-        let started = tokio::time::Instant::now();
-        loop {
-            super::stop::pause(&ctx.lab.lab_id, timing::POLL).await?;
-            let deployment = ctx.api.get(url).await?;
-            match text(&deployment, "/properties/provisioningState").as_str() {
-                "Succeeded" => return Ok(Ok(deployment)),
-                "Failed" | "Canceled" => {
-                    let errors = deployment.pointer("/properties/error").map(super::steps::deployment_errors).unwrap_or_default();
-                    let code = errors.first().map(|(c, _)| c.clone()).unwrap_or_default();
-                    let message = errors.iter().map(|(c, m)| if c.is_empty() { m.clone() } else { format!("{c}: {m}") }).collect::<Vec<_>>().join(" Also ");
-                    return Ok(Err((code, message)));
-                }
-                _ if started.elapsed() > Duration::from_secs(30 * 60) => {
-                    return Err(format!("Azure is still building {vm} after 30 minutes. Choose Continue hydrating later to check again."));
-                }
-                _ => ctx.note(format!("Azure is building {vm} ({} min so far)…", started.elapsed().as_secs() / 60)),
-            }
-        }
-    }
-
     /// Azure has the server built: its size goes on record.
     fn finished(ctx: &StepCtx<'_>, role: Role, size: Option<&str>) -> Result<(), String> {
         if let Some(size) = size {
@@ -602,16 +572,14 @@ impl IdentityServers {
             return Ok(format!("{vm} is built."));
         }
         let url = deployment_url(ctx, role);
-        if ctx.api.get_opt(&url).await?.is_some_and(|d| matches!(text(&d, "/properties/provisioningState").as_str(), "Running" | "Accepted" | "Creating")) {
-            if let Ok(done) = Self::finish(ctx, &url, &vm).await? {
-                let _ = done;
-                if let Some(found) = server(ctx, role).await?.filter(built) {
-                    Self::finished(ctx, role, size_of(&found).map(|s| s.name).as_deref())?;
-                    return Ok(format!("{vm} is built."));
-                }
+        // A deployment an earlier run started: see how it ends first.
+        if deployment::is_running(ctx, &url).await? && deployment::ended(ctx, &url, &vm).await?.is_ok() {
+            if let Some(found) = server(ctx, role).await?.filter(built) {
+                Self::finished(ctx, role, size_of(&found).map(|s| s.name).as_deref())?;
+                return Ok(format!("{vm} is built."));
             }
         }
-        let template: Value = serde_json::from_str(&super::naming::named(&ctx.lab.lab_id, TEMPLATE)).map_err(|e| format!("Bad embedded template: {e}"))?;
+        let template = deployment::template(id, TEMPLATE)?;
         let sizes = Self::region_sizes(ctx, role, existing.as_ref()).await;
         if sizes.is_empty() {
             return Err(format!("Azure has none of the server sizes the lab's domain uses open to this subscription in {region}. Choose another region in Lab options, or turn Active Directory and Defender for Identity off."));
@@ -628,13 +596,7 @@ impl IdentityServers {
             // Random, for this deployment only: nothing signs in with it.
             let password = random_password();
             crate::activitylog::hide(&password);
-            let body = json!({ "properties": { "mode": "Incremental", "template": template, "parameters": parameters(id, region, role, size, &password, dns) } });
-            let ended = match ctx.api.call(Method::Put, &url, Some(body)).await {
-                // Azure checks the size and the policy before it builds anything: a 400 names them.
-                Err(e) => Err((String::new(), e.to_string())),
-                Ok(_) => Self::finish(ctx, &url, &vm).await?,
-            };
-            match ended {
+            match deployment::run(ctx, &url, &template, parameters(id, region, role, size, &password, dns), &vm).await? {
                 Ok(_) => {
                     Self::finished(ctx, role, Some(&size.name))?;
                     return Ok(format!("Built {vm} as {}.", size.name));
@@ -643,7 +605,7 @@ impl IdentityServers {
                     let answer = format!("{code} {message}");
                     if !no_room(&answer) && !size_refused(&answer, &size.name) {
                         // Azure's answer as it is shown, between the app's own sentences.
-                        let said = super::scenarios::said_by_azure(&message);
+                        let said = said_by_azure(&message);
                         if answer.contains("RequestDisallowedByPolicy") {
                             return Err(["An Azure Policy on this subscription refuses a resource of the lab's domain.".to_owned(), said, "Ask whoever manages the subscription's policies which one, or turn Active Directory and Defender for Identity off in Lab options.".to_owned()].join(" "));
                         }
@@ -660,7 +622,7 @@ impl IdentityServers {
         let mut said = vec![
             format!("Azure had no room for, or its policy refused, each of the {} sizes {vm} tries in {region}.", sizes.len()),
             "Azure said last:".to_owned(),
-            super::scenarios::said_by_azure(&last),
+            said_by_azure(&last),
             "Try again later with Continue hydrating, choose another region in Lab options, or turn Active Directory and Defender for Identity off.".to_owned(),
         ];
         if kept {
@@ -754,7 +716,7 @@ impl Step for IdentityServers {
                 evidence: if Self::still_there(ctx).await? {
                     "Not chosen in Lab options. The lab's Active Directory from an earlier run is still in the lab and costs money: Remove Active Directory on the Dehydrate page removes it, or choose the option again to use it.".into()
                 } else {
-                    super::mcp::NOT_CHOSEN.into()
+                    super::arm::NOT_CHOSEN.into()
                 },
             });
         }
@@ -796,32 +758,18 @@ impl Step for IdentityServers {
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
         let id = ctx.lab.lab_id.clone();
         for namespace in ["Microsoft.Compute", "Microsoft.Network", "Microsoft.Security"] {
-            super::secops::register_provider(ctx, namespace).await?;
+            super::arm::register_provider(ctx, namespace).await?;
         }
-        let rg = rg_url(ctx);
-        let label = group_label(&id);
-        let existing = ctx.api.get_opt(&rg).await?;
-        match &existing {
-            Some(group) if deleting(group) => {
-                return Err(format!("Resource group {} is still being deleted. Choose Continue hydrating in a few minutes: the servers are then built again.", rg_name(&id)));
+        let group = Group {
+            name: rg_name(&id), url: rg_url(ctx), label: group_label(&id),
+            tags: json!({ (super::naming::tag(&id)): id, (super::naming::named(&id, "me7lab-identity")): "lab", "managed-by": super::naming::named(&id, "Microsoft ME7 Lab Hydrator") }),
+        };
+        if !group.found(ctx).await? {
+            // A new group: nothing of the servers before it is kept.
+            for key in [DOMAIN_FOR_KEY, DC_SIZE_KEY, WS_SIZE_KEY, WEAKNESSES_KEY, MDE_KEY, MDE_OWN_KEY] {
+                ctx.journal.delete_output(&id, key)?;
             }
-            Some(group) if !ctx.recorded(&rg)? && super::naming::lab_of(group) != id => {
-                return Err(format!("Resource group {} exists but was not made by lab {id}. Delete or rename it in the Azure portal, then choose Continue hydrating.", rg_name(&id)));
-            }
-            Some(_) => ctx.adopt(&label, &rg, None)?,
-            None => {
-                // A new group: nothing of the servers before it is kept.
-                for key in [DOMAIN_FOR_KEY, DC_SIZE_KEY, WS_SIZE_KEY, WEAKNESSES_KEY, MDE_KEY, MDE_OWN_KEY] {
-                    ctx.journal.delete_output(&id, key)?;
-                }
-                let entry = if ctx.recorded(&rg)? { None } else { Some(ctx.record_first(&Change::Created { label, delete_url: rg.clone(), purge_url: None })?) };
-                if let Err(e) = ctx.api.call(Method::Put, &rg, Some(json!({ "location": ctx.lab.options.region, "tags": { (super::naming::tag(&id)): id, (super::naming::named(&id, "me7lab-identity")): "lab", "managed-by": super::naming::named(&id, "Microsoft ME7 Lab Hydrator") } }))).await {
-                    if let Some(entry) = entry {
-                        ctx.abandon(entry, &e)?;
-                    }
-                    return Err(e.to_string());
-                }
-            }
+            group.make(ctx).await?;
         }
         // The subscription's own Defender for Servers plan decides the price:
         // on record before the servers are, so the cost shown while they are
@@ -982,7 +930,7 @@ impl Step for IdentityDomain {
 
     async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
         if !chosen(&ctx.lab.options) {
-            return Ok(Inspection::Done { evidence: super::mcp::NOT_CHOSEN.into() });
+            return Ok(Inspection::Done { evidence: super::arm::NOT_CHOSEN.into() });
         }
         let id = &ctx.lab.lab_id;
         let (domain, dc, ws) = (domain_name(id), computer_name(id, Role::Dc), computer_name(id, Role::Ws));
@@ -1438,7 +1386,7 @@ impl Step for IdentitySensor {
 
     async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
         if !chosen(&ctx.lab.options) {
-            return Ok(Inspection::Done { evidence: super::mcp::NOT_CHOSEN.into() });
+            return Ok(Inspection::Done { evidence: super::arm::NOT_CHOSEN.into() });
         }
         let computer = computer_name(&ctx.lab.lab_id, Role::Dc);
         let waiting = vec![
@@ -1583,7 +1531,7 @@ impl Step for IdentitySignals {
 
     async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
         if !chosen(&ctx.lab.options) {
-            return Ok(Inspection::Done { evidence: super::mcp::NOT_CHOSEN.into() });
+            return Ok(Inspection::Done { evidence: super::arm::NOT_CHOSEN.into() });
         }
         if let Some(at) = ctx.output(SIGNALS_AT)?.filter(|_| ctx.output(SEND_AGAIN).ok().flatten().is_none()) {
             let partly = ctx.output(SIGNALS_PROBLEMS)?.is_some_and(|p| !p.is_empty());
@@ -1753,8 +1701,8 @@ pub fn on_record(journal: &Journal, lab_id: &str) -> Result<bool, String> {
 /// After Dehydrate removed the servers: Defender for Identity's record of
 /// the domain controller's sensor is deleted, and the device records
 /// Defender for Endpoint keeps are named. Returns (removed, residuals as
-/// label, reason, portal).
-pub async fn after_dehydrate(api: &dyn crate::api::Api, journal: &Journal, lab_id: &str) -> Result<(Vec<String>, Vec<(String, String, Option<String>)>), String> {
+/// label, reason, portal). `again` is the running cleanup's own advice.
+pub async fn after_dehydrate(api: &dyn crate::api::Api, journal: &Journal, lab_id: &str, again: &str) -> Result<(Vec<String>, Vec<(String, String, Option<String>)>), String> {
     let mut removed = Vec::new();
     let mut left = Vec::new();
     let Some(sensor) = journal.output(lab_id, SENSOR_ID_KEY)? else {
@@ -1805,6 +1753,14 @@ pub async fn after_dehydrate(api: &dyn crate::api::Api, journal: &Journal, lab_i
         }
         Err(e) => {
             crate::activitylog::write(lab_id, "error", SENSOR_STEP, &format!("Dehydrate: could not delete {label}: {e}"));
+            if !e.definitely_refused() {
+                // Microsoft did not answer, or was busy: the next try can work.
+                let why = super::errors::readable_message(&e.to_string());
+                let said = format!("Not deleted yet ({}).", why.trim_end_matches('.'));
+                left.push((label, format!("{said} {again}"), None));
+                left.push(device_records(lab_id));
+                return Ok((removed, left));
+            }
             journal.delete_output(lab_id, SENSOR_ID_KEY)?;
             left.push((label, in_portal, Some(SENSORS_PORTAL.to_owned())));
         }
@@ -1848,6 +1804,8 @@ pub struct IdentityView {
     pub weaknesses: Vec<String>,
     pub signals_at: Option<String>,
     pub signals: Option<String>,
+    /// What a set sends, item by item, with what the last one did.
+    pub signal_items: Vec<super::signal_items::SignalItem>,
     pub signal_problems: Option<String>,
     pub monthly_usd: u32,
     pub thresholds_url: &'static str,
@@ -1878,6 +1836,7 @@ pub fn view(journal: &Journal, lab_id: &str) -> Result<IdentityView, String> {
         sensor,
         weaknesses: journal.output(lab_id, WEAKNESSES_KEY)?.map(|w| w.split(',').filter(|s| !s.is_empty()).map(str::to_owned).collect()).unwrap_or_default(),
         signals_at,
+        signal_items: super::signal_items::of_the_domain(&computer_name(lab_id, Role::Ws), &computer_name(lab_id, Role::Dc), &honeytoken(lab_id), signals.as_deref()),
         signals,
         signal_problems,
         monthly_usd: recorded_usd(journal, lab_id)?,
@@ -1915,6 +1874,7 @@ pub fn view_lines(view: &IdentityView) -> Vec<String> {
         lines.push(format!("WEAK     {}", view.weaknesses.join(", ")));
     }
     lines.push(format!("SIGNALS  last sent {}{}", view.signals_at.as_deref().unwrap_or("never"), view.signal_problems.as_deref().map(|p| format!(" | NOT ALL SENT: {p}")).unwrap_or_default()));
+    lines.extend(super::signal_items::lines(&view.signal_items, view.signals_at.as_deref()));
     lines.push(format!("HINT     Alerts at once: Recommended test mode, {}", view.thresholds_url));
     lines.push(format!("HINT     Honeytoken alert: tag {} as a honeytoken, {}", view.honeytoken, view.tags_url));
     lines

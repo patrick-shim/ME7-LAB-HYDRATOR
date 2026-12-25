@@ -6,6 +6,7 @@ use crate::{activitylog, api, engine, lablock, portal, tenantlab};
 use crate::api::Api;
 use crate::engine::{LabContext, PlannedStep, StepInfo, StepUpdate};
 use crate::engine::journal::StepRecord;
+use crate::lablock::Work;
 use crate::state::{end_automatic_check, engine_api, running_operation, AutomaticCheck, take_busy, AppState, Operation};
 use serde_json::json;
 use std::sync::Arc;
@@ -104,7 +105,7 @@ pub(crate) async fn plan_lab(lab_id: String, app: tauri::AppHandle, state: State
 #[tauri::command]
 pub(crate) async fn hydrate_lab(lab_id: String, cost_accepted_usd: Option<f64>, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<Vec<StepRecord>, String> {
     let lab_id = new_lab_if_removed(&state, &app, lab_id).await?;
-    let _busy = take_busy(&state, &app, &lab_id, "hydrate", format!("Hydrating lab {lab_id}")).await?;
+    let _busy = take_busy(&state, &app, &lab_id, Work::Hydrate, format!("Hydrating lab {lab_id}")).await?;
     // The operator's decision, kept with the lab's log.
     match cost_accepted_usd {
         Some(usd) => activitylog::write(&lab_id, "decision", "", &format!("Hydrate started; monthly cost accepted in the window: about US${usd:.0}.")),
@@ -141,7 +142,7 @@ pub(super) async fn hydrate_only(lab_id: String, only: Vec<String>, app: tauri::
     if let Some(unknown) = only.iter().find(|id| !catalog.iter().any(|s| s.info().id == id.as_str())) {
         return Err(format!("Unknown step {unknown}."));
     }
-    let _busy = take_busy(&state, &app, &lab_id, "hydrate", format!("Hydrating lab {lab_id}")).await?;
+    let _busy = take_busy(&state, &app, &lab_id, Work::Hydrate, format!("Hydrating lab {lab_id}")).await?;
     activitylog::write(&lab_id, "decision", "", &format!("Hydrate started for these steps only: {}.", only.join(", ")));
     run_steps(&lab_id, &only, &app, &state).await
 }
@@ -204,7 +205,7 @@ fn left_to_you(lab_id: &str, step_id: &str) -> bool {
 /// the operation that is running, and why not when it does not. `left`: the
 /// step waits for you and the running Hydrate left it to you.
 pub(super) fn beside_running(running: &Operation, lab_id: &str, left: bool) -> Result<(), String> {
-    let this_lab = running.kind == "hydrate" && running.lab_id == lab_id;
+    let this_lab = running.kind == Work::Hydrate && running.lab_id == lab_id;
     // A Hydrate of this lab passed this step, left it to you and does not come
     // back to it: your word (or a check) goes in beside the run, which holds
     // the lab, and the steps after it in the run can use it.
@@ -229,7 +230,7 @@ pub(crate) async fn verify_guided(lab_id: String, step_id: String, done: Option<
     // Declared before the lock: it says it is over once the lab is free again.
     let check = (automatic == Some(true)).then(|| AutomaticCheck::start(&state));
     let _lock = match running {
-        None => Some(lablock::acquire(&lab_id, &format!("Checking a step of lab {lab_id}"))?),
+        None => Some(lablock::acquire(&lab_id, Work::Other, &format!("Checking a step of lab {lab_id}"))?),
         Some(running) => {
             beside_running(&running, &lab_id, waits && left_to_you(&lab_id, &step_id))?;
             None
@@ -262,7 +263,7 @@ pub(crate) async fn verify_guided(lab_id: String, step_id: String, done: Option<
     let line = match &result {
         Ok(true) if already => format!("{what}: already done."),
         Ok(true) => format!("{what}: done."),
-        Ok(false) => format!("{what}: not visible yet."),
+        Ok(false) => format!("{what}: not done yet."),
         Err(e) => format!("{what}: {e}"),
     };
     activitylog::write(&lab_id, "check", &step_id, &line);
@@ -279,7 +280,7 @@ pub(crate) async fn run_in_portal(lab_id: String, step_id: String, app: tauri::A
     if !PORTAL_STEPS.contains(&step_id.as_str()) {
         return Err("This step has no in-app portal action.".into());
     }
-    let _busy = take_busy(&state, &app, &lab_id, "portal", "Working in the Microsoft Defender portal".into()).await?;
+    let _busy = take_busy(&state, &app, &lab_id, Work::Portal, "Working in the Microsoft Defender portal".into()).await?;
     let lab = lab_context(&state, &lab_id).await?;
     let api = engine_api(&state, &lab_id, true);
     let action = if step_id == "defender-intune" {

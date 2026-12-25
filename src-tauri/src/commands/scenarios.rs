@@ -7,7 +7,9 @@ use super::session::signed_in;
 use crate::{activitylog, engine};
 use crate::engine::journal::StepRecord;
 use crate::engine::threat_articles::StartOn;
-use crate::state::{engine_api, page_api, take_busy, AppState};
+use crate::lablock::Work;
+use crate::profiles::LabProfile;
+use crate::state::{engine_api, ensure_idle, page_api, take_busy, AppState};
 use tauri::State;
 
 /// Perception scenarios: the playbooks and what the lab gives each one.
@@ -37,7 +39,11 @@ pub(crate) async fn scenario_run(lab_id: String, action: String, app: tauri::App
         _ => format!("Sending Perception signals for lab {lab_id}"),
     };
     scenario_ready(&state.journal, &lab_id, &action)?;
-    let _busy = take_busy(&state, &app, &lab_id, "hydrate", label.clone()).await?;
+    let _busy = take_busy(&state, &app, &lab_id, Work::Hydrate, label.clone()).await?;
+    if matches!(action.as_str(), "reset" | "waf-reset") {
+        let lab = super::runs::lab_context(&state, &lab_id).await?;
+        reset_target_there(&engine_api(&state, &lab_id, false), &state.journal, &lab, &action).await?;
+    }
     scenario_prepare(&state.journal, &lab_id, &action)?;
     activitylog::write(&lab_id, "decision", "", &format!("{label}."));
     run_steps(&lab_id, &[step.to_owned()], &app, &state).await
@@ -91,6 +97,31 @@ pub(crate) fn scenario_ready(journal: &engine::journal::Journal, lab_id: &str, a
         return Ok(());
     }
     Err(format!("{what} is not built: Hydrate has not built it yet, or Save cost removed it, so there is nothing to reset. Choose Continue hydrating on Hydrate (command line: hydrate): it shows the monthly cost first, then builds it."))
+}
+
+const NOT_IN_AZURE: &str = "It is not in Azure any more, so there is nothing to reset. Choose Continue hydrating on Hydrate: it shows the monthly cost first, then builds it again.";
+
+const OTHER_TIER: &str = "Lab options asks for the other Azure Front Door tier, so a reset would build Front Door again. Choose Continue hydrating on Hydrate: it shows the monthly cost first. Or choose the tier the lab has in Lab options, then reset.";
+
+/// The record can say built while Azure has it no more (deleted in the
+/// portal, or by Save cost on another computer). A reset would then build it
+/// all again without its cost shown, so it is asked for here; the command
+/// line reads the plan and its cost before every run.
+pub(crate) async fn reset_target_there(api: &dyn crate::api::Api, journal: &engine::journal::Journal, lab: &engine::LabContext, action: &str) -> Result<(), String> {
+    use engine::juice_waf::{before_reset, BeforeReset};
+    let (step, there) = match action {
+        "waf-reset" => match before_reset(api, lab).await? {
+            // The step stays as it is: the plan compares it with the options.
+            BeforeReset::OtherTier => return Err(OTHER_TIER.into()),
+            found => (engine::juice_waf::STEP, found == BeforeReset::Ready),
+        },
+        _ => (engine::scenarios::CLOUD_STEP, api.get_opt(&engine::scenarios::group_url(&lab.subscription_id, &lab.lab_id)).await?.is_some()),
+    };
+    if there {
+        return Ok(());
+    }
+    journal.set_step(&lab.lab_id, step, engine::journal::StepState::Pending, NOT_IN_AZURE)?;
+    Err(NOT_IN_AZURE.into())
 }
 
 /// Makes the step run again: new signals, or the resources set up wrong
@@ -240,8 +271,45 @@ pub(crate) async fn exposure_action_for(state: &AppState, lab_id: &str, action: 
             serde_json::to_value(run).map_err(|e| e.to_string())
         }
         "session" => serde_json::to_value(engine::exposure::session(&api, session.unwrap_or_default()).await?).map_err(|e| e.to_string()),
-        _ => Err("The action must be discover, set-aside, pen-test, protect, session, stop or start.".into()),
+        _ => Err("The action must be discover, set-aside, own, pen-test, protect, session, stop or start.".into()),
     }
+}
+
+/// A lab whose options hold a new token, and what is left to do.
+#[derive(serde::Serialize)]
+pub(crate) struct OwnerProof {
+    lab: LabProfile,
+    #[serde(flatten)]
+    proven: engine::ownership::Proven,
+}
+
+impl OwnerProof {
+    pub(crate) fn message(&self) -> &str {
+        &self.proven.message
+    }
+}
+
+/// Web app attack and defense > Save the token: keeps the token Perception
+/// shows for a host with the lab's options and, where the lab keeps the
+/// DNS itself (DVWA and WebGoat), writes the TXT record at once.
+#[tauri::command]
+pub(crate) async fn prove_owner(lab_id: String, host: String, token: String, state: State<'_, AppState>) -> Result<OwnerProof, String> {
+    prove_owner_for(&state, &lab_id, &host, &token).await
+}
+
+pub(crate) async fn prove_owner_for(state: &AppState, lab_id: &str, host: &str, token: &str) -> Result<OwnerProof, String> {
+    ensure_idle(state)?;
+    let mut context = super::runs::lab_context(state, lab_id).await?;
+    let host = host.trim().to_ascii_lowercase();
+    let options = engine::ownership::with_token(&context.options, &host, token)?;
+    super::options::validate_options(&options)?;
+    let lab = state.profiles.update(lab_id, |profile| profile.options = Some(options.clone()))?;
+    context.options = options;
+    let api = engine_api(state, lab_id, true);
+    let ctx = engine::StepCtx { lab: &context, api: &api, journal: &state.journal, step_id: engine::ownership::step_of(&context.options, &host) };
+    let proven = engine::ownership::prove(&ctx, &host).await?;
+    activitylog::write(lab_id, "decision", "", &proven.message);
+    Ok(OwnerProof { lab, proven })
 }
 
 /// One start at a time: each run is billed, and a second start or look must

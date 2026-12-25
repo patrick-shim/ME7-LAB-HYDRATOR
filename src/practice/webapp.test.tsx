@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
-import { PlainHosts, WebAppPage, newHosts, runTone, testable, withoutWaf, working } from "./WebAppPage";
-import { optionProblems } from "../lab-view";
+import { PlainHosts, WebAppPage, free, newHosts, runTone, unproven, waitsForDns, working } from "./WebAppPage";
+import { OwnerSteps, stepsDone } from "./OwnerSteps";
+import { optionProblems } from "../lab-options";
 import type { ExposureHost, ExposureView, LabProfile, PerceptionRun } from "../types";
 
 const run = (status: string): PerceptionRun => ({ id: "s", name: "Run web pen test", status, statusDetail: "", created: "", modified: "", holds: status === "running" });
@@ -17,18 +18,11 @@ describe("Web app attack and defense", () => {
     expect(runTone({ ...run("succeeded"), noReport: true })).toBe("bad");
   });
 
-  it("offers the app without the WAF next to the protected one, and points out untested finds", () => {
-    const host = (name: string, origin: string, extra: object = {}) => ({ host: name, origin, seen: true, owner: "verified", ...extra }) as unknown as ExposureHost;
-    const open = host("juice.contoso.com", "juice");
-    const waf = host("juice-waf.contoso.com", "juice-waf");
-    expect(withoutWaf([waf, open])?.host).toBe("juice.contoso.com");
-    expect(withoutWaf([waf])).toBeUndefined();
-    expect(withoutWaf([{ ...open, owner: "missing" }])).toBeUndefined();
-    expect(withoutWaf([{ ...open, lastRun: run("running") }])).toBeUndefined();
-    // A run left behind for a day still says running, but holds nothing.
-    expect(withoutWaf([{ ...open, lastRun: { ...run("running"), holds: false } }])?.host).toBe("juice.contoso.com");
-    const old = host("old.juice.contoso.com", "found");
-    expect(newHosts([open, waf, old, { ...old, host: "b", lastRun: run("succeeded") }]).map(h => h.host)).toEqual(["old.juice.contoso.com"]);
+  const host = (extra: object = {}) => ({ host: "juice.contoso.com", origin: "juice", seen: true, owner: "verified", ...extra }) as unknown as ExposureHost;
+
+  it("points out untested finds", () => {
+    const old = host({ host: "old.juice.contoso.com", origin: "found" });
+    expect(newHosts([host(), old, { ...old, host: "b", lastRun: run("succeeded") }]).map(h => h.host)).toEqual(["old.juice.contoso.com"]);
   });
 
   it("reads by itself only while a run or a discovery goes on", () => {
@@ -39,17 +33,37 @@ describe("Web app attack and defense", () => {
     expect(working(view("completed", run("running")))).toBe(true);
   });
 
-  it("tests only a host whose owner check is not missing and that no run holds", () => {
-    const host = (extra: object) => ({ host: "juice.contoso.com", origin: "juice", seen: true, owner: "verified", ...extra }) as unknown as ExposureHost;
-    expect(testable(host({}))).toBe(true);
-    expect(testable(host({ owner: "unchecked" }))).toBe(true);
-    expect(testable(host({ owner: "missing" }))).toBe(false);
-    expect(testable(host({ lastRun: run("running") }))).toBe(false);
-    expect(testable(host({ lastRun: run("succeeded") }))).toBe(true);
+  it("tests only a host that no run holds and that is not stopped", () => {
+    expect(free(host())).toBe(true);
+    expect(free(host({ stopped: true }))).toBe(false);
+    expect(free(host({ lastRun: run("running") }))).toBe(false);
+    // A run left behind for a day still says running, but holds nothing.
+    expect(free(host({ lastRun: { ...run("running"), holds: false } }))).toBe(true);
+  });
+
+  it("shows the way to Verified until Perception has tested the host or you say it is", () => {
+    expect(unproven(host(), [], true)).toBe(true);
+    expect(unproven(host({ owner: "missing" }), [], true)).toBe(true);
+    expect(unproven(host({ owner: "missing" }), ["juice.contoso.com"], true)).toBe(false);
+    expect(unproven(host({ lastRun: run("succeeded") }), [], true)).toBe(false);
+    // Perception's runs could not be read: only a record that is not there says so.
+    expect(unproven(host(), [], false)).toBe(false);
+    expect(unproven(host({ owner: "missing" }), [], false)).toBe(true);
+  });
+
+  it("ticks each step once it is done, and looks for a record on its way", () => {
+    expect(stepsDone(host({ owner: "missing" }), "", false)).toBe(0);
+    expect(stepsDone(host({ owner: "missing" }), "t", false)).toBe(1);
+    expect(stepsDone(host({ owner: "present" }), "", false)).toBe(2);
+    // Public DNS could not be asked: nothing is ticked without a token.
+    expect(stepsDone(host({ owner: "unchecked" }), "", false)).toBe(0);
+    expect(stepsDone(host({ owner: "missing" }), "", true)).toBe(3);
+    const view = (value: string, owner = "missing") => ({ hosts: [host({ owner, record: { value } })] }) as unknown as ExposureView;
+    expect([waitsForDns(view("t")), waitsForDns(view("")), waitsForDns(view("t", "verified")), waitsForDns(null)]).toEqual([true, false, false, false]);
   });
 
   const page = (options: object, signedIn = false) => renderToStaticMarkup(<WebAppPage lab={{ labId: "abc", options } as unknown as LabProfile} signedIn={signedIn} operation={null} locked={!signedIn}
-    runOperation={async () => ({ ok: true, value: null })} onConnect={() => {}} onOptions={() => {}} onError={() => {}} />);
+    runOperation={async () => ({ ok: true, value: null })} onLab={() => {}} onConnect={() => {}} onOptions={() => {}} onError={() => {}} />);
 
   it("asks for a sign-in before reading EASM", () => {
     const html = page({ juiceShop: true, easm: true, juiceWaf: true });
@@ -89,6 +103,17 @@ describe("Web app attack and defense", () => {
     expect(hosts(false)).toContain("Not built yet");
     // Not read is not the same as not built.
     expect(hosts()).not.toContain("Not built yet");
+  });
+
+  it("asks for the token of the lab's own hosts, and shows a record to add only where the app cannot write it", () => {
+    const steps = (origin: string) => renderToStaticMarkup(<OwnerSteps row={{ host: "a.contoso.com", origin, owner: "missing", record: { kind: "TXT", name: "_msft-verify.a", fqdn: "_msft-verify.a.contoso.com", value: "", required: true, status: "waiting", seen: [], note: "" } } as unknown as ExposureHost}
+      held={false} saving={false} reading={false} verified={false} onSave={() => {}} onRead={() => {}} onVerified={() => {}} onStart={() => {}} onError={() => {}} />);
+    expect(steps("dvwa")).toContain("Save and write the record");
+    expect(steps("dvwa")).not.toContain("_msft-verify.a");
+    expect(steps("juice")).toContain("Save token");
+    expect(steps("juice")).toContain("_msft-verify.a.contoso.com");
+    expect(steps("found")).not.toContain("<input");
+    expect(steps("found")).toContain("_msft-verify.a.contoso.com");
   });
 
   it("needs Juice Shop with a domain, like the engine", () => {

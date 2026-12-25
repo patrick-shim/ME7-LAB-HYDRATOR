@@ -5,6 +5,7 @@ use super::output::{adopted_lines, headlines, print, tenant_wide_line};
 use super::sign_in::{resume, save_rotated};
 use super::through_app::tenant_choice;
 use crate::engine;
+use crate::lablock::{LabWork, Work};
 use crate::AppState;
 use serde_json::json;
 
@@ -16,7 +17,7 @@ pub(super) async fn other_labs(state: &AppState, args: &Args, id: String) -> Res
             return Err(format!("This deletes the objects of lab {other}. Pass --yes."));
         }
         // Held like any other removal: a window run on this lab waits, and an update does not start under it.
-        let _lock = crate::lablock::acquire(&id, &format!("Removing the objects of lab {other}"))?;
+        let _work = LabWork::start(&id, Work::Sweep, &format!("Removing the objects of lab {other}"))?;
         let api: std::sync::Arc<dyn crate::api::Api> = std::sync::Arc::new(crate::engine_api(state, &id, true));
         let saved: Vec<String> = state.profiles.load()?.into_iter().map(|p| p.lab_id).collect();
         let forgotten = state.profiles.forgotten_lab(other)?.map(|p| p.tenant_id);
@@ -66,7 +67,7 @@ pub(super) async fn sweep(state: &AppState, args: &Args, id: String) -> Result<(
     if remove && !args.flag("yes") {
         return Err("Removing leftovers deletes them. Pass --remove --yes.".into());
     }
-    let _lock = crate::lablock::acquire(&id, &if remove { format!("Removing leftovers of lab {id}") } else { format!("Looking for leftovers of lab {id}") })?;
+    let _work = LabWork::start(&id, Work::Sweep, &if remove { format!("Removing leftovers of lab {id}") } else { format!("Looking for leftovers of lab {id}") })?;
     let ctx = crate::lab_context(state, &id).await?;
     let api = crate::engine_api(state, &id, true);
     // Refused while another computer runs the lab (see the window's sweep).
@@ -137,6 +138,7 @@ pub(super) async fn dehydrate(state: &AppState, args: &Args, id: String) -> Resu
     if !args.flag("yes") {
         return Err("Dehydrate deletes the lab's resources. Pass --yes.".into());
     }
+    let _work = LabWork::start(&id, Work::Dehydrate, &format!("Dehydrating lab {id}"))?;
     let ctx = crate::lab_context(state, &id).await?;
     let api = crate::engine_api(state, &id, true);
     // Roles this lab gave on another computer are recorded here before
@@ -156,7 +158,6 @@ pub(super) async fn dehydrate(state: &AppState, args: &Args, id: String) -> Resu
         return Err(format!("Dehydrate found tenant-wide changes this lab made on another computer: {}. Nothing was removed. They are listed above: run dehydrate again with your choice.", unasked.join("; ")));
     }
     let keep = engine::kept_steps(&items, Some(&tenant_choice(args, &items)?));
-    let _lock = crate::lablock::acquire(&id, &format!("Dehydrating lab {id}"))?;
     // Unread permissions hold nothing back: a removal that lacks one says so itself.
     for gap in crate::lab_app_gaps(state, Some("dehydrate")).await.unwrap_or_default() {
         // The activity log keeps the window's words; the line here names the commands.
@@ -201,7 +202,7 @@ pub(super) async fn remove_billable(state: &AppState, args: &Args, id: String) -
     if !args.flag("yes") {
         return Err("This deletes the lab's billable Azure resources. Pass --yes.".into());
     }
-    let _lock = crate::lablock::acquire(&id, &format!("Removing billable resources of lab {id}"))?;
+    let _work = LabWork::start(&id, Work::RemoveBillable, &format!("Removing billable resources of lab {id}"))?;
     let ctx = crate::lab_context(state, &id).await?;
     let api = crate::engine_api(state, &id, true);
     let users: Vec<String> = if args.flag("keep-licenses") {
@@ -242,7 +243,7 @@ pub(super) async fn identity_remove(state: &AppState, args: &Args, id: String) -
         }
         return Err("Remove Active Directory deletes the lab's domain controller and member server. Pass --yes.".into());
     }
-    let _lock = crate::lablock::acquire(&id, &format!("Removing the Active Directory of lab {id}"))?;
+    let _work = LabWork::start(&id, Work::IdentityRemove, &format!("Removing the Active Directory of lab {id}"))?;
     resume(state, &id).await?;
     let ctx = crate::lab_context(state, &id).await?;
     let api = crate::engine_api(state, &id, true);

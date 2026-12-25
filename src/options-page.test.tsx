@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { OptionsPage } from "./OptionsPage";
-import { monthlyEstimate, optionProblems, withVm } from "./lab-view";
+import { monthlyEstimate, optionProblems, withVm } from "./lab-options";
 import type { LabOptions, LabProfile } from "./types";
 
 const options = {

@@ -4,7 +4,7 @@
 //! lab streams to its Log Analytics workspace.
 //!
 //! Everything here takes what Microsoft answered and gives findings and
-//! their lines; `perception::readiness` makes the requests. Read only: the
+//! their lines; `perception_ready::readiness` makes the requests. Read only: the
 //! app grants nothing on these findings.
 //!
 //! Which account an agent works with, as the sign-in logs show it: an agent
@@ -275,12 +275,25 @@ pub fn unanswered(row: &SignIns) -> bool {
     row.failure > 0 && (row.success == 0 || matches!((row.last_failure, row.last_success), (Some(failed), Some(worked)) if failed > worked))
 }
 
+/// Entra's codes for a sign-in that had only run out (a refresh token past
+/// its lifetime or unused for too long, or one a new sign-in replaced), or
+/// that Entra itself could not serve then. Nothing in the tenant is wrong,
+/// and nobody has to change anything: the agent signs in anew on its next run.
+fn passing(code: &str) -> bool {
+    const RAN_OUT: &[&str] = &["70008", "50173", "700081", "700082", "700084"];
+    const BUSY: &[&str] = &["50033", "90006", "90012", "90024", "90033", "90090"];
+    RAN_OUT.contains(&code) || BUSY.contains(&code)
+}
+
+/// Entra's codes for a sign-in that a Conditional Access policy refused.
+const POLICY_BLOCKS: &[&str] = &["53000", "53001", "53002", "53003"];
+
 /// Whether an account's sign-ins to a resource fail now: its last sign-in
 /// there failed, less than a day before `now`. An older failure is not
 /// known to stand (the cause may be gone and the agent has not run since):
-/// `earlier_failures` names it in a note.
+/// `earlier_failures` names it in a note. A `passing` one is over by itself.
 pub fn still_failing(row: &SignIns, now: DateTime<Utc>) -> bool {
-    unanswered(row) && row.last_failure.is_some_and(|failed| failed > now - Duration::hours(FAILING_HOURS))
+    unanswered(row) && !passing(&row.last_failure_code) && row.last_failure.is_some_and(|failed| failed > now - Duration::hours(FAILING_HOURS))
 }
 
 /// A name or a code from Microsoft's records as a value in one of the app's
@@ -337,7 +350,7 @@ pub fn failing_sign_ins(accounts: &[Account], rows: &[SignIns], now: DateTime<Ut
 /// The readiness line for sign-ins that fail: a sentence for each, the agent
 /// user's and the identity's each in a text of their own (each opens with
 /// its own words, so no text before it is taken for the agent's name), then
-/// what usually causes it, where Entra shows the reason, and what makes the
+/// the cause when the code itself names it, where Entra shows the reason, and what makes the
 /// line go away: the person cannot make an agent sign in.
 pub fn failing_line(failing: &[FailingSignIn]) -> String {
     let mut sentences: Vec<String> = failing
@@ -351,22 +364,43 @@ pub fn failing_line(failing: &[FailingSignIn]) -> String {
     if failing.len() > MAX_NAMED {
         sentences.push(format!("Other sign-ins of the agents fail too ({} more).", failing.len() - MAX_NAMED));
     }
-    sentences.push("A Conditional Access policy or a missing permission usually causes this, and Entra ID > Sign-in logs shows each sign-in with its reason.".into());
+    // A cause is named only where the code itself names it.
+    let mut codes: Vec<&str> = failing.iter().map(|f| f.code.as_str()).filter(|code| POLICY_BLOCKS.contains(code)).collect();
+    codes.sort_unstable();
+    codes.dedup();
+    for code in codes {
+        sentences.push(format!("Error {code} means that a Conditional Access policy blocked the sign-in."));
+    }
+    sentences.push("Entra ID > Sign-in logs shows each of these sign-ins with its reason.".into());
     sentences.push("The line goes away once such an account signs in to that resource again, or a day after its last failed sign-in.".into());
     sentences.join(" ")
+}
+
+/// The agents with a sign-in that `which` picks.
+fn agents_with(accounts: &[Account], rows: &[SignIns], which: impl Fn(&SignIns) -> bool) -> Vec<&'static str> {
+    let mut agents: Vec<&'static str> = Vec::new();
+    for account in accounts {
+        if !agents.contains(&account.agent) && rows.iter().any(|row| row.principal.eq_ignore_ascii_case(&account.id) && which(row)) {
+            agents.push(account.agent);
+        }
+    }
+    agents
 }
 
 /// The agents with a sign-in whose last try failed a day ago or longer, with
 /// no success since: no longer held against readiness, and named in a note.
 pub fn earlier_failures(accounts: &[Account], rows: &[SignIns], now: DateTime<Utc>) -> Vec<&'static str> {
-    let mut agents: Vec<&'static str> = Vec::new();
-    for account in accounts {
-        let earlier = rows.iter().any(|row| row.principal.eq_ignore_ascii_case(&account.id) && unanswered(row) && !still_failing(row, now));
-        if earlier && !agents.contains(&account.agent) {
-            agents.push(account.agent);
-        }
-    }
-    agents
+    agents_with(accounts, rows, |row| unanswered(row) && !passing(&row.last_failure_code) && !still_failing(row, now))
+}
+
+/// The agents with a sign-in that ran out, or that Entra could not serve then.
+pub fn ran_out(accounts: &[Account], rows: &[SignIns]) -> Vec<&'static str> {
+    agents_with(accounts, rows, |row| unanswered(row) && passing(&row.last_failure_code))
+}
+
+/// The readiness note for `ran_out`. It never fails the check.
+pub fn ran_out_note(agents: &[&str]) -> String {
+    format!("Note that an earlier sign-in of {} ran out. That is normal, and there is nothing to do: Perception signs the agent in again on its next run.", agents.join(", "))
 }
 
 /// The readiness note for `earlier_failures`. It never fails the check.
@@ -441,7 +475,7 @@ pub fn no_azure_role_line(accounts: &[&Account]) -> String {
             sentences.push(sentence);
         }
     }
-    sentences.push("Give each account named here Reader on the lab subscription (Azure portal > Subscriptions > the lab subscription > Access control (IAM) > Add role assignment), then choose Continue hydrating.".into());
+    sentences.push("Give each account named here Reader on the lab subscription (Azure portal > Subscriptions > the lab subscription > Access control (IAM) > Add role assignment).".into());
     sentences.join(" ")
 }
 
@@ -691,12 +725,25 @@ mod tests {
         );
         assert_eq!(
             failing_line(&failing),
-            "The agent user of Triage Agent could not sign in to Microsoft Graph (error 53003). The agent identity of Recon Agent could not sign in to app-nameless (error 7000215). A Conditional Access policy or a missing permission usually causes this, and Entra ID > Sign-in logs shows each sign-in with its reason. The line goes away once such an account signs in to that resource again, or a day after its last failed sign-in."
+            "The agent user of Triage Agent could not sign in to Microsoft Graph (error 53003). The agent identity of Recon Agent could not sign in to app-nameless (error 7000215). Error 53003 means that a Conditional Access policy blocked the sign-in. Entra ID > Sign-in logs shows each of these sign-ins with its reason. The line goes away once such an account signs in to that resource again, or a day after its last failed sign-in."
         );
         assert!(earlier_failures(&accounts, &rows, now).is_empty());
         // A success whose time cannot be read: the app cannot tell which came last, and reports nothing.
         let unreadable = row("user-triage", ("Microsoft Graph", "app-graph"), (1, 1), (None, Some("2026-12-20T08:00:00Z")), "53003");
         assert!(!unanswered(&unreadable) && !still_failing(&unreadable, now));
+    }
+
+    /// Seen 2026-12-26: two agent users with error 700081 held the step back
+    /// with advice about Conditional Access.
+    #[test]
+    fn a_sign_in_that_ran_out_is_a_note_and_not_a_failure() {
+        let accounts = [account("Triage Agent", Holder::User, "user-triage"), account("Recon Agent", Holder::User, "user-recon")];
+        let now = at("2026-12-20T09:00:00Z");
+        let failed = |principal, code| row(principal, ("Security Copilot API", "app-copilot"), (4, 1), (Some("2026-12-20T07:00:00Z"), Some("2026-12-20T08:00:00Z")), code);
+        let rows = [failed("user-triage", "700081"), failed("user-recon", "53003")];
+        assert_eq!(failing_sign_ins(&accounts, &rows, now).iter().map(|f| f.agent).collect::<Vec<_>>(), ["Recon Agent"]);
+        assert_eq!(ran_out(&accounts, &rows), ["Triage Agent"]);
+        assert!(earlier_failures(&accounts, &rows[..1], at("2026-12-25T09:00:00Z")).is_empty());
     }
 
     /// An agent signs in only when Perception runs it. A failure nothing
@@ -750,7 +797,7 @@ mod tests {
         let rows: Vec<SignIns> = (0..11).map(|n| row("user-triage", (&format!("Resource {n:02}"), "app"), (0, 1), (None, Some("2026-12-20T08:00:00Z")), "53003")).collect();
         let line = failing_line(&failing_sign_ins(&accounts, &rows, at("2026-12-20T09:00:00Z")));
         assert_eq!(line.matches("could not sign in to").count(), 8, "{line}");
-        assert!(line.contains("(error 53003). Other sign-ins of the agents fail too (3 more). A Conditional Access policy"), "{line}");
+        assert!(line.contains("(error 53003). Other sign-ins of the agents fail too (3 more). Error 53003 means that a Conditional Access policy"), "{line}");
     }
 
     /// No sentence of these lines opens with a value: a text that opens
@@ -837,7 +884,7 @@ mod tests {
         let accounts = [account("Recon Agent", Holder::User, "user-recon"), account("Triage Agent", Holder::Identity, "sp-triage")];
         assert_eq!(
             no_azure_role_line(&accounts.iter().collect::<Vec<_>>()),
-            "The agent user of Recon Agent signs in to Azure but has no Azure role on the lab subscription, so it finds none of the lab's resources there, or only single ones. The agent identity of Triage Agent signs in to Azure but has no Azure role on the lab subscription, so it finds none of the lab's resources there, or only single ones. Give each account named here Reader on the lab subscription (Azure portal > Subscriptions > the lab subscription > Access control (IAM) > Add role assignment), then choose Continue hydrating."
+            "The agent user of Recon Agent signs in to Azure but has no Azure role on the lab subscription, so it finds none of the lab's resources there, or only single ones. The agent identity of Triage Agent signs in to Azure but has no Azure role on the lab subscription, so it finds none of the lab's resources there, or only single ones. Give each account named here Reader on the lab subscription (Azure portal > Subscriptions > the lab subscription > Access control (IAM) > Add role assignment)."
         );
     }
 

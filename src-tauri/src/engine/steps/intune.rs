@@ -2,7 +2,7 @@
 //! connection in Intune, and the EDR policy that onboards the VM.
 
 use super::session_host::SessionHost;
-use super::{enc, s};
+use super::{enc, field};
 use crate::api::{Api, ApiError, Method, GRAPH};
 use crate::engine::journal::Change;
 use crate::engine::{find_one, Inspection, Reversibility, Step, StepCtx, StepInfo, StepMode, NEEDS_PORTAL};
@@ -35,11 +35,11 @@ impl Step for MdmScope {
         let Some(policy) = ctx.api.get_opt(&format!("{base}?$expand=includedGroups($select=id)")).await? else {
             return Ok(Inspection::Blocked { reason: "Intune MDM is not available in this tenant. Check the Intune license.".into() });
         };
-        match s(&policy, "appliesTo").as_str() {
+        match field(&policy, "appliesTo").as_str() {
             "all" => Ok(Inspection::Done { evidence: "Intune automatic enrollment already applies to all users.".into() }),
             "selected" => {
                 let groups = policy.get("includedGroups").and_then(Value::as_array).cloned().unwrap_or_default();
-                Ok(if groups.iter().any(|g| s(g, "id") == group_id) {
+                Ok(if groups.iter().any(|g| field(g, "id") == group_id) {
                     Inspection::Done { evidence: "Lab group is in the Intune enrollment scope.".into() }
                 } else {
                     Inspection::Needed { changes: vec!["Add the lab group to Intune automatic enrollment (existing groups kept)".into()] }
@@ -53,7 +53,7 @@ impl Step for MdmScope {
         let group_id = ctx.require_output("groupId")?;
         let base = format!("{GRAPH}/beta/policies/mobileDeviceManagementPolicies/{INTUNE_MDM_APP_ID}");
         let policy = ctx.api.get(&base).await?;
-        let applies_to = s(&policy, "appliesTo");
+        let applies_to = field(&policy, "appliesTo");
         if applies_to == "all" {
             return Ok("Already enrolling all users.".into());
         }
@@ -93,7 +93,7 @@ impl Step for MdmScope {
             return Err(e.to_string());
         }
         if scope.is_some() {
-            let after = s(&ctx.api.get(&base).await?, "appliesTo");
+            let after = field(&ctx.api.get(&base).await?, "appliesTo");
             if after != "selected" {
                 return Err(format!(
                     "The lab group was added, but Intune automatic enrollment is still '{after}'. In Intune > Devices > Enrollment > Windows > Automatic Enrollment, set MDM user scope to Some (the lab group is already listed), then choose Continue hydrating."
@@ -108,18 +108,18 @@ pub struct IntuneEnrollment;
 
 impl IntuneEnrollment {
     async fn entra_object_id(ctx: &StepCtx<'_>, device: &Value) -> Result<Option<String>, String> {
-        let device_id = s(device, "azureADDeviceId");
+        let device_id = field(device, "azureADDeviceId");
         if device_id.is_empty() {
             return Ok(None);
         }
-        Ok(find_one(ctx.api, &format!("{GRAPH}/v1.0/devices?$filter=deviceId%20eq%20'{device_id}'&$select=id")).await?.map(|d| s(&d, "id")))
+        Ok(find_one(ctx.api, &format!("{GRAPH}/v1.0/devices?$filter=deviceId%20eq%20'{device_id}'&$select=id")).await?.map(|d| field(&d, "id")))
     }
 
     async fn in_lab_group(ctx: &StepCtx<'_>, device: &Value) -> Result<bool, String> {
         let Some(object_id) = Self::entra_object_id(ctx, device).await? else { return Ok(false) };
         let group_id = ctx.require_output("groupId")?;
         let members = ctx.api.list(&format!("{GRAPH}/v1.0/groups/{group_id}/members/microsoft.graph.device?$select=id")).await?;
-        Ok(members.iter().any(|m| s(m, "id") == object_id))
+        Ok(members.iter().any(|m| field(m, "id") == object_id))
     }
 
     /// The Intune record of the VM. A rebuilt VM can leave a stale record
@@ -134,7 +134,7 @@ impl IntuneEnrollment {
         if devices.len() <= 1 {
             return Ok(devices.pop());
         }
-        devices.sort_by_key(|d| std::cmp::Reverse(s(d, "lastSyncDateTime")));
+        devices.sort_by_key(|d| std::cmp::Reverse(field(d, "lastSyncDateTime")));
         for device in &devices {
             if Self::entra_object_id(ctx, device).await?.is_some() {
                 return Ok(Some(device.clone()));
@@ -156,7 +156,7 @@ impl IntuneEnrollment {
 
     async fn entra_device_by_name(ctx: &StepCtx<'_>) -> Result<Option<String>, String> {
         let url = format!("{GRAPH}/v1.0/devices?$filter=displayName%20eq%20'{}'&$select=id,displayName", enc(&ctx.vm_name()?));
-        Ok(find_one(ctx.api, &url).await?.map(|d| s(&d, "id")))
+        Ok(find_one(ctx.api, &url).await?.map(|d| field(&d, "id")))
     }
 }
 
@@ -178,11 +178,11 @@ impl Step for IntuneEnrollment {
             return Ok(Inspection::Done { evidence: "VM skipped by choice.".into() });
         }
         Ok(match (Self::find_device(ctx).await?, ctx.output("managedDeviceId")?) {
-            (Some(device), Some(recorded)) if s(&device, "id") == recorded => {
+            (Some(device), Some(recorded)) if field(&device, "id") == recorded => {
                 if !Self::in_lab_group(ctx, &device).await? {
                     return Ok(Inspection::Needed { changes: vec![format!("Add {} to {}", ctx.vm_name()?, ctx.lab.group_name())] });
                 }
-                Inspection::Done { evidence: format!("{} is managed by Intune (last sync {}) and in {}.", s(&device, "deviceName"), s(&device, "lastSyncDateTime"), ctx.lab.group_name()) }
+                Inspection::Done { evidence: format!("{} is managed by Intune (last sync {}) and in {}.", field(&device, "deviceName"), field(&device, "lastSyncDateTime"), ctx.lab.group_name()) }
             }
             _ => Inspection::Needed { changes: vec![format!("Wait until {} checks in with Intune (up to 30 minutes)", ctx.vm_name()?)] },
         })
@@ -205,7 +205,7 @@ impl Step for IntuneEnrollment {
             ctx.note(format!("Checked Intune: {} has not checked in yet. Next check in 60 s.", ctx.vm_name()?));
             crate::engine::stop::pause(&ctx.lab.lab_id, Duration::from_secs(60)).await?;
         };
-        let managed_id = s(&device, "id");
+        let managed_id = field(&device, "id");
         let entra_object_id = Self::entra_object_id(ctx, &device).await?;
         let already_recorded = ctx.output("managedDeviceId")?.as_deref() == Some(managed_id.as_str());
         // Entra device first in the journal so it is removed after the Intune record.
@@ -272,7 +272,7 @@ impl Step for DefenderIntuneConnection {
 
     async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
         let connector = Self::connector(ctx).await?;
-        let partner_on = connector.as_ref().is_some_and(|c| matches!(s(c, "partnerState").as_str(), "available" | "enabled"));
+        let partner_on = connector.as_ref().is_some_and(|c| matches!(field(c, "partnerState").as_str(), "available" | "enabled"));
         let windows_on = connector.as_ref().and_then(|c| c.get("windowsEnabled")).and_then(Value::as_bool).unwrap_or(false);
         Ok(match (partner_on, windows_on) {
             (true, true) => Inspection::Done { evidence: "Defender for Endpoint connector is active in Intune for Windows.".into() },
@@ -288,7 +288,7 @@ impl Step for DefenderIntuneConnection {
 
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
         let connector = Self::connector(ctx).await?;
-        let partner_on = connector.as_ref().is_some_and(|c| matches!(s(c, "partnerState").as_str(), "available" | "enabled"));
+        let partner_on = connector.as_ref().is_some_and(|c| matches!(field(c, "partnerState").as_str(), "available" | "enabled"));
         if !partner_on {
             ctx.record(Change::Manual {
                 label: "Defender for Endpoint ↔ Intune connection".into(),
@@ -358,13 +358,13 @@ impl Step for MdeOnboardingPolicy {
         let ours = edr_policy_name(&ctx.lab.lab_id);
         let mut edr = None;
         for p in policies.iter().filter(|p| windows_edr(p) && edr_targets_lab(p, &group_id)) {
-            if s(p, "name") == ours || matches!(edr_package(ctx.api, &s(p, "id")).await.as_deref(), Some("autofromconnector" | "onboard")) {
+            if field(p, "name") == ours || matches!(edr_package(ctx.api, &field(p, "id")).await.as_deref(), Some("autofromconnector" | "onboard")) {
                 edr = Some(p);
                 break;
             }
         }
         Ok(match edr {
-            Some(policy) => Inspection::Done { evidence: format!("EDR policy '{}' is assigned to the lab VM.", s(policy, "name")) },
+            Some(policy) => Inspection::Done { evidence: format!("EDR policy '{}' is assigned to the lab VM.", field(policy, "name")) },
             None => Inspection::Needed {
                 changes: vec![format!(
                     "Create an Endpoint detection and response policy (Windows), onboarding from connector, assigned to {}",
@@ -386,10 +386,10 @@ impl Step for MdeOnboardingPolicy {
         };
         // 0. A retry after a failed assignment: the lab's policy already exists.
         let existing = ctx.api.list(&format!("{GRAPH}/beta/deviceManagement/configurationPolicies?$select=id,name")).await?;
-        if let Some(p) = existing.iter().find(|p| s(p, "name") == name) {
+        if let Some(p) = existing.iter().find(|p| field(p, "name") == name) {
             // Made for this lab (on another computer, or before a failed
             // assignment): on this computer's record from now on.
-            ctx.adopt("Intune EDR onboarding policy", &format!("{GRAPH}/beta/deviceManagement/configurationPolicies/{}", s(p, "id")), None)?;
+            ctx.adopt("Intune EDR onboarding policy", &format!("{GRAPH}/beta/deviceManagement/configurationPolicies/{}", field(p, "id")), None)?;
             // Made in the portal after an earlier run asked for it: Dehydrate
             // now deletes it through this record, so the portal reminder goes.
             for entry in ctx.journal.open_entries(&ctx.lab.lab_id)? {
@@ -397,7 +397,7 @@ impl Step for MdeOnboardingPolicy {
                     ctx.journal.mark_undone(entry.id)?;
                 }
             }
-            assign(s(p, "id")).await?;
+            assign(field(p, "id")).await?;
             return Ok(format!("Assigned the existing EDR policy '{name}' to {}.", ctx.lab.group_name()));
         }
         // 1. Create it. Intune swaps the placeholder secret for the connector's
@@ -408,7 +408,7 @@ impl Step for MdeOnboardingPolicy {
         let entry = ctx.pending(label, &find, Some(("name", &name)), &delete_tpl, None)?;
         let first_error = match ctx.api.call(Method::Post, &format!("{GRAPH}/beta/deviceManagement/configurationPolicies"), Some(edr_policy_body(&name))).await {
             Ok(created) => {
-                let id = s(&created, "id");
+                let id = field(&created, "id");
                 ctx.created(entry, label, &id, &delete_tpl, None)?;
                 assign(id).await?;
                 return Ok(format!("Created EDR policy '{name}' (onboarding from the Defender connector) for {}.", ctx.lab.group_name()));
@@ -432,7 +432,7 @@ impl Step for MdeOnboardingPolicy {
             .await?;
         let mut source = None;
         for p in policies.iter().filter(|p| windows_edr(p)) {
-            if edr_package(ctx.api, &s(p, "id")).await.as_deref() == Some("autofromconnector") {
+            if edr_package(ctx.api, &field(p, "id")).await.as_deref() == Some("autofromconnector") {
                 source = Some(p);
                 break;
             }
@@ -441,7 +441,7 @@ impl Step for MdeOnboardingPolicy {
             let entry = ctx.pending(label, &find, Some(("name", &name)), &delete_tpl, None)?;
             let copy = ctx
                 .api
-                .call(Method::Post, &format!("{GRAPH}/beta/deviceManagement/configurationPolicies/{}/createCopy", s(source, "id")), Some(json!({
+                .call(Method::Post, &format!("{GRAPH}/beta/deviceManagement/configurationPolicies/{}/createCopy", field(source, "id")), Some(json!({
                     "displayName": name,
                     "description": crate::engine::naming::named(&ctx.lab.lab_id, format!("Onboards {} devices to Defender for Endpoint. Managed by Microsoft ME7 Lab Hydrator.", ctx.lab.group_name()))
                 })))
@@ -453,10 +453,10 @@ impl Step for MdeOnboardingPolicy {
                     return Err(e.to_string());
                 }
             };
-            let id = s(&copy, "id");
+            let id = field(&copy, "id");
             ctx.created(entry, label, &id, &delete_tpl, None)?;
             assign(id).await?;
-            return Ok(format!("Created EDR policy '{name}' (copied from '{}', onboarding from the Defender connector) for {}.", s(source, "name"), ctx.lab.group_name()));
+            return Ok(format!("Created EDR policy '{name}' (copied from '{}', onboarding from the Defender connector) for {}.", field(source, "name"), ctx.lab.group_name()));
         }
         // 3. Guide the portal step, with the reason the API refused.
         ctx.record(Change::Manual {

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { DnsRecords, RECORD_STATUS } from "./DnsRecords";
-import { juiceHostName, juiceProblems, juiceWafHostName, juiceWafProblems, optionProblems } from "../lab-view";
+import { juiceHostName, juiceProblems, juiceWafHostName, juiceWafProblems, optionProblems } from "../lab-options";
 import type { DnsRecord, LabOptions } from "../types";
 
 const record = (over: Partial<DnsRecord>): DnsRecord => ({ kind: "CNAME", name: "juice", fqdn: "juice.contoso.com", value: "app.azurecontainerapps.io", required: true, status: "missing", seen: [], note: "Not found yet.", ...over });

@@ -7,6 +7,37 @@ use std::fs::{File, OpenOptions, TryLockError};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+/// What an operation does with a lab: the window shows it on that work's
+/// page, and only a Hydrate stops part-way.
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "kebab-case")]
+pub enum Work {
+    /// The whole plan, or one scenario action, which runs one step of it.
+    Hydrate,
+    Dehydrate,
+    /// Save cost.
+    RemoveBillable,
+    /// Remove Active Directory.
+    IdentityRemove,
+    /// Leftovers, another lab's objects and the tenant setup.
+    Sweep,
+    /// A change in the Microsoft Defender portal.
+    Portal,
+    /// The app installs a newer version of itself.
+    Update,
+    /// A short look or change that only keeps the others off the lab, and
+    /// what a later version of the app may write.
+    #[serde(other)]
+    Other,
+}
+
+impl Work {
+    /// Only a Hydrate stops part-way; a cleanup finishes what it started.
+    pub fn stoppable(self) -> bool {
+        self == Work::Hydrate
+    }
+}
+
 /// Held for the length of one operation; dropping it frees the lab.
 pub struct LabLock {
     _file: File,
@@ -23,12 +54,38 @@ fn valid_lab(lab_id: &str) -> bool {
     !lab_id.is_empty() && lab_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
-/// Claims `lab_id` for `label` (for example "Hydrating lab abc123").
-pub fn acquire(lab_id: &str, label: &str) -> Result<LabLock, String> {
-    acquire_in(&crate::profiles::data_dir().join("locks"), lab_id, label)
+/// One operation on a lab, in the window or on the command line: it holds the
+/// lab, no stop request of an earlier run reaches it, and the lab's log says
+/// when it started and ended.
+pub struct LabWork {
+    lab_id: String,
+    label: String,
+    _lock: LabLock,
 }
 
-pub(crate) fn acquire_in(dir: &Path, lab_id: &str, label: &str) -> Result<LabLock, String> {
+impl LabWork {
+    pub fn start(lab_id: &str, work: Work, label: &str) -> Result<Self, String> {
+        let lock = acquire(lab_id, work, label)?;
+        // A stop request left by an earlier run must not stop this one; a Stop
+        // pressed from now on (also while it signs in) does.
+        crate::engine::stop::clear(lab_id);
+        crate::activitylog::write(lab_id, "operation", "", &format!("{label}: started (app {})", env!("CARGO_PKG_VERSION")));
+        Ok(Self { lab_id: lab_id.to_owned(), label: label.to_owned(), _lock: lock })
+    }
+}
+
+impl Drop for LabWork {
+    fn drop(&mut self) {
+        crate::activitylog::write(&self.lab_id, "operation", "", &format!("{}: ended", self.label));
+    }
+}
+
+/// Claims `lab_id` for `label` (for example "Hydrating lab abc123").
+pub fn acquire(lab_id: &str, work: Work, label: &str) -> Result<LabLock, String> {
+    acquire_in(&crate::profiles::data_dir().join("locks"), lab_id, work, label)
+}
+
+pub(crate) fn acquire_in(dir: &Path, lab_id: &str, work: Work, label: &str) -> Result<LabLock, String> {
     if !valid_lab(lab_id) {
         return Err(format!("'{lab_id}' is not a lab id."));
     }
@@ -60,7 +117,7 @@ pub(crate) fn acquire_in(dir: &Path, lab_id: &str, label: &str) -> Result<LabLoc
             if let Ok(mut f) = File::create(&info) {
                 let held = Held {
                     label: format!("{label} (started {})", chrono::Local::now().format("%H:%M")),
-                    kind: kind_of(label).into(),
+                    kind: work,
                     started_at: chrono::Utc::now().to_rfc3339(),
                     pid: std::process::id(),
                 };
@@ -84,33 +141,15 @@ pub(crate) fn acquire_in(dir: &Path, lab_id: &str, label: &str) -> Result<LabLoc
 pub struct Held {
     /// "Hydrating lab abc123 (started 10:24)".
     pub label: String,
-    /// hydrate, dehydrate, remove-billable, identity-remove, sweep or other.
-    pub kind: String,
+    pub kind: Work,
     pub started_at: String,
     pub pid: u32,
-}
-
-/// The kind the window knows an operation by, from the label it was taken with.
-fn kind_of(label: &str) -> &'static str {
-    if label.starts_with("Hydrating") {
-        "hydrate"
-    } else if label.starts_with("Dehydrating") {
-        "dehydrate"
-    } else if label.starts_with("Removing billable") {
-        "remove-billable"
-    } else if label.starts_with("Removing the Active Directory") {
-        "identity-remove"
-    } else if label.starts_with("Looking for leftovers") || label.starts_with("Removing leftovers") {
-        "sweep"
-    } else {
-        "other"
-    }
 }
 
 fn read_held(info: &Path) -> Option<Held> {
     let text = std::fs::read_to_string(info).ok()?;
     // Older versions wrote the label alone.
-    Some(serde_json::from_str(&text).unwrap_or(Held { label: text.trim().to_owned(), kind: "other".into(), started_at: String::new(), pid: 0 }))
+    Some(serde_json::from_str(&text).unwrap_or(Held { label: text.trim().to_owned(), kind: Work::Other, started_at: String::new(), pid: 0 }))
 }
 
 /// What holds the lab now, if anything ("Hydrating lab abc123 (started 10:24)").
@@ -126,7 +165,7 @@ pub(crate) fn held_in(dir: &Path, lab_id: &str) -> Option<Held> {
     match file.try_lock() {
         // Free: nothing runs (the lock is released when `file` drops).
         Ok(()) => None,
-        Err(_) => Some(read_held(&dir.join(format!("{lab_id}.running"))).unwrap_or(Held { label: "An operation".into(), kind: "other".into(), started_at: String::new(), pid: 0 })),
+        Err(_) => Some(read_held(&dir.join(format!("{lab_id}.running"))).unwrap_or(Held { label: "An operation".into(), kind: Work::Other, started_at: String::new(), pid: 0 })),
     }
 }
 
@@ -154,9 +193,9 @@ mod tests {
     #[test]
     fn a_held_lab_says_what_runs_and_its_kind() {
         let dir = std::env::temp_dir().join(format!("e7lab-held-test-{}", std::process::id()));
-        let lock = acquire_in(&dir, "abc123", "Hydrating lab abc123").unwrap();
+        let lock = acquire_in(&dir, "abc123", Work::Hydrate, "Hydrating lab abc123").unwrap();
         let held = held_in(&dir, "abc123").expect("held");
-        assert_eq!(held.kind, "hydrate");
+        assert_eq!(held.kind, Work::Hydrate);
         assert_eq!(held.pid, std::process::id());
         assert!(held.label.starts_with("Hydrating lab abc123 (started "));
         assert!(!held.started_at.is_empty());
@@ -174,34 +213,44 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         assert!(free, "the lab is free once its lock is dropped");
-        assert_eq!(kind_of("Removing billable resources of lab x"), "remove-billable");
-        assert_eq!(kind_of("Removing the Active Directory of lab x"), "identity-remove");
-        assert_eq!(kind_of("Checking a step of lab x"), "other");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The window knows the kinds by these names, and a kind of a later
+    /// version is one it does not know.
+    #[test]
+    fn a_kind_is_written_as_the_window_knows_it() {
+        let types = include_str!("../../src/types.ts");
+        for work in [Work::Hydrate, Work::Dehydrate, Work::RemoveBillable, Work::IdentityRemove, Work::Sweep, Work::Portal, Work::Update, Work::Other] {
+            let name = serde_json::to_string(&work).unwrap();
+            assert!(types.contains(&format!("| {name}")) || types.contains(&format!("kind: {name} |")), "{name}");
+            assert_eq!(serde_json::from_str::<Work>(&name).unwrap(), work);
+        }
+        assert_eq!(serde_json::from_str::<Work>("\"something-new\"").unwrap(), Work::Other);
     }
 
     #[test]
     fn a_second_operation_on_the_same_lab_is_refused_until_the_first_ends() {
         let dir = std::env::temp_dir().join(format!("e7lab-lock-test-{}", std::process::id()));
-        let first = acquire_in(&dir, "abc123", "Dehydrating lab abc123").unwrap();
-        let err = acquire_in(&dir, "abc123", "Hydrating lab abc123").err().unwrap();
+        let first = acquire_in(&dir, "abc123", Work::Dehydrate, "Dehydrating lab abc123").unwrap();
+        let err = acquire_in(&dir, "abc123", Work::Hydrate, "Hydrating lab abc123").err().unwrap();
         assert!(err.starts_with("Dehydrating lab abc123 (started "), "{err}");
         assert!(err.contains("another app window or command"), "{err}");
         // Other labs are not blocked.
-        let other = acquire_in(&dir, "xyz789", "Hydrating lab xyz789").unwrap();
+        let other = acquire_in(&dir, "xyz789", Work::Hydrate, "Hydrating lab xyz789").unwrap();
         drop(first);
-        assert!(acquire_in(&dir, "abc123", "Hydrating lab abc123").is_ok());
+        assert!(acquire_in(&dir, "abc123", Work::Hydrate, "Hydrating lab abc123").is_ok());
         drop(other);
-        assert!(acquire_in(&dir, "../x", "x").is_err());
+        assert!(acquire_in(&dir, "../x", Work::Other, "x").is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn a_momentary_probe_does_not_look_like_a_running_operation() {
         let dir = std::env::temp_dir().join(format!("e7lab-lock-probe-{}", std::process::id()));
-        let probe = acquire_in(&dir, "abc123", "probe").unwrap();
+        let probe = acquire_in(&dir, "abc123", Work::Other, "probe").unwrap();
         let released = std::thread::spawn(move || { std::thread::sleep(std::time::Duration::from_millis(30)); drop(probe); });
-        assert!(acquire_in(&dir, "abc123", "Hydrating lab abc123").is_ok(), "held only for an instant");
+        assert!(acquire_in(&dir, "abc123", Work::Hydrate, "Hydrating lab abc123").is_ok(), "held only for an instant");
         released.join().unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }

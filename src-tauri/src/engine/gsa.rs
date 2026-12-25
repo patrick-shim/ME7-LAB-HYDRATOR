@@ -2,6 +2,7 @@
 //! traffic forwarding profiles, and the Global Secure Access client on the lab
 //! VM, installed by an Intune platform script assigned to the lab group.
 
+use super::answers::field;
 use super::journal::Change;
 use super::vm_agents::VmAgents;
 use super::{Inspection, Reversibility, Step, StepCtx, StepInfo, StepMode, NEEDS_PORTAL};
@@ -11,10 +12,6 @@ use base64::Engine;
 use serde_json::{json, Value};
 
 const GSA_PORTAL: &str = "https://entra.microsoft.com/#view/Microsoft_Azure_Network_Access/Welcome.ReactView";
-
-fn s(value: &Value, key: &str) -> String {
-    value.get(key).and_then(Value::as_str).unwrap_or_default().to_owned()
-}
 
 /// The Global Secure Access client supports one interactive session per machine.
 pub const MULTI_SESSION_REASON: &str = "Not chosen: the lab desktop is Windows 11 Enterprise multi-session, which the Global Secure Access client does not support. Install the client on a single-session Windows device; see the follow-up guide.";
@@ -27,7 +24,7 @@ impl GsaTenant {
     /// Whether the tenant is activated, or Microsoft is at it.
     async fn requested(ctx: &StepCtx<'_>) -> Result<bool, String> {
         let status = ctx.api.get(&format!("{GRAPH}/beta/networkAccess/tenantStatus")).await?;
-        Ok(matches!(s(&status, "onboardingStatus").as_str(), "onboarded" | "onboardingInProgress"))
+        Ok(matches!(field(&status, "onboardingStatus").as_str(), "onboarded" | "onboardingInProgress"))
     }
 }
 
@@ -48,11 +45,11 @@ impl Step for GsaTenant {
 
     async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
         let status = ctx.api.get(&format!("{GRAPH}/beta/networkAccess/tenantStatus")).await?;
-        Ok(match s(&status, "onboardingStatus").as_str() {
+        Ok(match field(&status, "onboardingStatus").as_str() {
             "onboarded" => Inspection::Done { evidence: "Global Secure Access is active in the tenant.".into() },
             "onboardingInProgress" | "offboardingInProgress" => Inspection::Needed { changes: vec!["Wait for Global Secure Access activation to finish (a few minutes)".into()] },
             "onboardingErrorOccurred" | "offboardingErrorOccurred" => Inspection::Blocked {
-                reason: format!("Global Secure Access activation failed: {}. Check Entra admin center > Global Secure Access > Get started.", s(&status, "onboardingErrorMessage")),
+                reason: format!("Global Secure Access activation failed: {}. Check Entra admin center > Global Secure Access > Get started.", field(&status, "onboardingErrorMessage")),
             },
             other => Inspection::Needed { changes: vec![format!("Activate Global Secure Access (now: {})", if other.is_empty() { "not activated" } else { other })] },
         })
@@ -107,7 +104,7 @@ impl Step for GsaProfiles {
 
     async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
         let profiles = ctx.api.list(&format!("{GRAPH}/beta/networkAccess/forwardingProfiles?$select=id,name,state,trafficForwardingType")).await?;
-        let off: Vec<String> = disabled_lab_profiles(&profiles).iter().map(|p| s(p, "name")).collect();
+        let off: Vec<String> = disabled_lab_profiles(&profiles).iter().map(|p| field(p, "name")).collect();
         let absent = absent_lab_profiles(&profiles);
         if !absent.is_empty() {
             return Ok(Inspection::Needed { changes: absent.iter().map(|kind| not_listed_yet(kind)).chain(off.into_iter().map(|n| format!("Enable {n}"))).collect() });
@@ -123,13 +120,13 @@ impl Step for GsaProfiles {
         let profiles = ctx.api.list(&format!("{GRAPH}/beta/networkAccess/forwardingProfiles?$select=id,name,state,trafficForwardingType")).await?;
         let mut enabled = vec![];
         for profile in disabled_lab_profiles(&profiles) {
-            let url = format!("{GRAPH}/beta/networkAccess/forwardingProfiles/{}", s(profile, "id"));
+            let url = format!("{GRAPH}/beta/networkAccess/forwardingProfiles/{}", field(profile, "id"));
             let applied = json!({ "state": "enabled" });
             let entry = ctx.record_first(&Change::Patched {
-                label: s(profile, "name"),
+                label: field(profile, "name"),
                 url: url.clone(),
                 restore_method: "PATCH".into(),
-                prior: json!({ "state": s(profile, "state") }),
+                prior: json!({ "state": field(profile, "state") }),
                 applied: applied.clone(),
                 compare_keys: vec!["state".into()],
             })?;
@@ -137,7 +134,7 @@ impl Step for GsaProfiles {
                 ctx.abandon(entry, &e)?;
                 return Err(e.to_string());
             }
-            enabled.push(s(profile, "name"));
+            enabled.push(field(profile, "name"));
         }
         let absent = absent_lab_profiles(&profiles);
         if !absent.is_empty() {
@@ -152,7 +149,7 @@ impl Step for GsaProfiles {
 
 /// The lab's profile types Global Secure Access does not list (yet).
 pub fn absent_lab_profiles(profiles: &[Value]) -> Vec<&'static str> {
-    LAB_PROFILES.iter().copied().filter(|kind| !profiles.iter().any(|p| s(p, "trafficForwardingType") == *kind)).collect()
+    LAB_PROFILES.iter().copied().filter(|kind| !profiles.iter().any(|p| field(p, "trafficForwardingType") == *kind)).collect()
 }
 
 fn not_listed_yet(kind: &str) -> String {
@@ -165,7 +162,7 @@ fn not_listed_yet(kind: &str) -> String {
 pub fn disabled_lab_profiles(profiles: &[Value]) -> Vec<&Value> {
     profiles
         .iter()
-        .filter(|p| LAB_PROFILES.contains(&s(p, "trafficForwardingType").as_str()) && !s(p, "state").eq_ignore_ascii_case("enabled"))
+        .filter(|p| LAB_PROFILES.contains(&field(p, "trafficForwardingType").as_str()) && !field(p, "state").eq_ignore_ascii_case("enabled"))
         .collect()
 }
 
@@ -212,7 +209,7 @@ pub(super) async fn earlier_script(ctx: &StepCtx<'_>, name: &str) -> Result<Earl
         return Ok(Earlier::Unread);
     };
     let group_id = ctx.output("groupId")?.unwrap_or_default();
-    let assigned = scripts.iter().filter(|script| s(script, "displayName") == name).any(|script| {
+    let assigned = scripts.iter().filter(|script| field(script, "displayName") == name).any(|script| {
         script
             .get("assignments")
             .and_then(Value::as_array)
@@ -280,7 +277,7 @@ impl Step for GsaClient {
             }
             Err(e) => return Err(e.to_string()),
         };
-        let Some(script) = scripts.iter().find(|x| s(x, "displayName") == name) else {
+        let Some(script) = scripts.iter().find(|x| field(x, "displayName") == name) else {
             return Ok(Inspection::Needed { changes: vec![format!("Intune platform script '{name}' that installs the client, assigned to {}", ctx.lab.group_name())] });
         };
         let group_id = ctx.output("groupId")?.unwrap_or_default();
@@ -293,13 +290,13 @@ impl Step for GsaClient {
         }
         let states = ctx
             .api
-            .list(&format!("{GRAPH}/beta/deviceManagement/deviceManagementScripts/{}/deviceRunStates?$expand=managedDevice($select=deviceName)", s(script, "id")))
+            .list(&format!("{GRAPH}/beta/deviceManagement/deviceManagementScripts/{}/deviceRunStates?$expand=managedDevice($select=deviceName)", field(script, "id")))
             .await?;
         let vm = ctx.vm_name()?;
         let state = states
             .iter()
             .find(|r| r.pointer("/managedDevice/deviceName").and_then(Value::as_str).is_some_and(|d| d.eq_ignore_ascii_case(&vm)))
-            .map(|r| s(r, "runState"));
+            .map(|r| field(r, "runState"));
         Ok(match state.as_deref() {
             Some("success") => Inspection::Done { evidence: format!("Intune installed the client on {vm} (script run succeeded).") },
             Some("fail") | Some("scriptError") if ctx.output(BY_RUN_COMMAND)? == Some(vm_build(ctx, &vm)?) => Inspection::Done {
@@ -349,10 +346,10 @@ pub(super) async fn ensure_platform_script(ctx: &StepCtx<'_>, name: &str, descri
         )),
         Err(e) => return Err(e.to_string()),
     };
-    let id = match scripts.iter().find(|x| s(x, "displayName") == name) {
+    let id = match scripts.iter().find(|x| field(x, "displayName") == name) {
         Some(existing) => {
-            ctx.adopt(&format!("Intune script {name}"), &format!("{GRAPH}/beta/deviceManagement/deviceManagementScripts/{}", s(existing, "id")), None)?;
-            s(existing, "id")
+            ctx.adopt(&format!("Intune script {name}"), &format!("{GRAPH}/beta/deviceManagement/deviceManagementScripts/{}", field(existing, "id")), None)?;
+            field(existing, "id")
         }
         None => {
             let label = format!("Intune script {name}");
@@ -378,7 +375,7 @@ pub(super) async fn ensure_platform_script(ctx: &StepCtx<'_>, name: &str, descri
                     return Err(e.to_string());
                 }
             };
-            let id = s(&created, "id");
+            let id = field(&created, "id");
             ctx.created(entry, &label, &id, &delete_tpl, None)?;
             id
         }
@@ -407,7 +404,7 @@ mod tests {
         ];
         let off = disabled_lab_profiles(&profiles);
         assert_eq!(off.len(), 1);
-        assert_eq!(s(off[0], "id"), "2");
+        assert_eq!(field(off[0], "id"), "2");
         assert!(absent_lab_profiles(&profiles).is_empty());
         // Just after activation the list can still be short: never 'enabled'.
         assert_eq!(absent_lab_profiles(&profiles[..1]), ["internet"]);

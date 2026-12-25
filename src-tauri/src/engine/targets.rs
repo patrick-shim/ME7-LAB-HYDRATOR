@@ -16,11 +16,13 @@
 //!   the Juice Shop home with Juice Shop's address, so the next Hydrate asks
 //!   for nothing. Defender EASM starts from that name, not from the apps.
 
+use super::arm::{deleting, gone_within, id_of, location, needs_put, not_chosen, put_ready, register_provider, state, still_deleting, text, wait_ready, Group, GROUP_API, ROLE_API};
+use super::container_apps::{self, APP_API};
+use super::dns::{self, DnsRecord, RecordStatus};
+use super::juice::{self, Home};
+use super::probe::Dns;
 use super::journal::Change;
-use super::juice::{self, DnsRecord, Home, RecordStatus, APP_API};
-use super::mcp::{deleting, needs_put, not_chosen, state, text, wait_ready};
 use super::naming::{self, named};
-use super::secops::register_provider;
 use super::{Inspection, LabOptions, Reversibility, Step, StepCtx, StepInfo, StepMode};
 use crate::api::{Api, ApiError, Method, ARM};
 use async_trait::async_trait;
@@ -35,12 +37,10 @@ pub const NETWORK_USD: u32 = 31;
 /// Each app: 0.5 vCPU and 1 GiB, always on, while quiet.
 pub const APP_USD: u32 = 12;
 
-const RG_API: &str = "api-version=2021-04-01";
 const NET_API: &str = "api-version=2024-05-01";
 const DNS_API: &str = "api-version=2018-05-01";
 const REGISTRY_API: &str = "api-version=2023-07-01";
 const IDENTITY_API: &str = "api-version=2023-01-31";
-const ROLE_API: &str = "api-version=2022-04-01";
 /// The first version that can keep an identity from the app it pulls for.
 const TARGET_API: &str = "api-version=2025-01-01";
 /// Azure's built-in role AcrPull.
@@ -103,7 +103,7 @@ pub struct Target {
 pub static DVWA: Target = Target {
     id: "dvwa", name: "DVWA",
     step_title: "Run DVWA for Defender EASM and pen tests",
-    why: "DVWA (Damn Vulnerable Web Application) is a PHP app with the classic holes: SQL injection, command injection, file upload, cross-site scripting. It runs at security level low with its sign-in turned off, so a pen test reaches every page. It has no WAF, no Azure identity and no secrets, its database is made again by itself when a test breaks it, and the network around it lets nothing out.",
+    why: "DVWA (Damn Vulnerable Web Application) is a PHP app with the classic holes: SQL injection, command injection, file upload, cross-site scripting. It runs at security level low with its sign-in turned off, so a pen test reaches every page. It has no WAF, no Azure identity and no secrets, its database is made again by itself when a test breaks it, and the network around it blocks every connection out except to the Azure services that start it.",
     learn_url: juice::PEN_TEST_DOC,
     port: 80, images: &[&DVWA_IMAGE, &MARIADB_IMAGE],
     page: "/vulnerabilities/sqli/?id=1&Submit=Submit", shows: r"First name",
@@ -111,7 +111,7 @@ pub static DVWA: Target = Target {
 pub static WEBGOAT: Target = Target {
     id: "webgoat", name: "WebGoat",
     step_title: "Run WebGoat for Defender EASM and pen tests",
-    why: "WebGoat is OWASP's Java app of lessons on web security holes. Its lessons are behind a sign-in: anyone can register on its first page, so a pen test that is given no account sees only what is in front of it. It has no WAF, no Azure identity and no secrets, and the network around it lets nothing out.",
+    why: "WebGoat is OWASP's Java app of lessons on web security holes. Its lessons are behind a sign-in: anyone can register on its first page, so a pen test that is given no account sees only what is in front of it. It has no WAF, no Azure identity and no secrets, and the network around it blocks every connection out except to the Azure services that start it.",
     learn_url: juice::PEN_TEST_DOC,
     port: 8080, images: &[&WEBGOAT_IMAGE],
     page: "/login", shows: r"<span>Web</span>Goat",
@@ -126,6 +126,11 @@ const DVWA_START: &str = r"(while :; do curl -s 'http://127.0.0.1/vulnerabilitie
 const DVWA_DB: &str = "dvwa";
 
 impl Target {
+    /// Whether an answer is this app's page, not one of Azure's while it starts.
+    fn is_page(&self, success: bool, body: &str) -> bool {
+        success && body.contains(self.shows)
+    }
+
     pub fn all() -> [&'static Target; 2] {
         [&DVWA, &WEBGOAT]
     }
@@ -216,7 +221,13 @@ impl Target {
 
     /// Whether `app` runs this version, for this lab.
     fn current(&self, app: &Value, lab_id: &str) -> bool {
-        state(app) == "Succeeded" && naming::lab_of(app) == lab_id && text(app, "/properties/template/containers/0/image").ends_with(self.images[0].digest)
+        state(app) == "Succeeded" && naming::lab_of(app) == lab_id && self.runs_its_images(app)
+    }
+
+    /// Whether every container of `app` has the image of this version.
+    fn runs_its_images(&self, app: &Value) -> bool {
+        let running = app.pointer("/properties/template/containers").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+        running.len() == self.images.len() && running.iter().zip(self.images).all(|(container, image)| text(container, "/image").ends_with(image.digest))
     }
 }
 
@@ -283,7 +294,7 @@ pub fn check_options(options: &LabOptions) -> Result<(), String> {
         return Err("DVWA and WebGoat get their host names under Juice Shop's domain: turn Juice Shop on with your domain and host name, or turn both off.".into());
     }
     let label = label(options);
-    if !juice::valid_label(&label) {
+    if !dns::valid_label(&label) {
         return Err("Enter one name for the vulnerable web apps, such as lab: lowercase letters, digits and hyphens, no dots.".into());
     }
     let zone = zone_name(options);
@@ -314,7 +325,7 @@ fn group_base(subscription_id: &str, lab_id: &str) -> String {
 }
 
 pub fn group_url(subscription_id: &str, lab_id: &str) -> String {
-    format!("{}?{RG_API}", group_base(subscription_id, lab_id))
+    format!("{}?{GROUP_API}", group_base(subscription_id, lab_id))
 }
 
 pub fn group_label(lab_id: &str) -> String {
@@ -371,11 +382,6 @@ fn security_group_base(ctx: &StepCtx<'_>) -> String {
 
 fn identity_base(ctx: &StepCtx<'_>) -> String {
     in_group(ctx, &format!("Microsoft.ManagedIdentity/userAssignedIdentities/{}", identity_name(&ctx.lab.lab_id)))
-}
-
-/// A resource's id from its address.
-fn id_of(base: &str) -> String {
-    base.trim_start_matches(ARM).to_owned()
 }
 
 // ------------------------------------------------------------ the network's rules
@@ -443,6 +449,20 @@ fn rules_hold(group: &Value, wanted: &[Value]) -> bool {
         && (find(CALLBACK_RULE).is_none() || wanted.iter().any(|rule| text(rule, "/name") == CALLBACK_RULE))
 }
 
+/// Outbound rules somebody else added that let more out: they count before
+/// the app's own last rule, which denies the rest.
+fn other_ways_out(group: &Value, wanted: &[Value]) -> Vec<String> {
+    let last = wanted.iter().filter_map(|rule| rule.pointer("/properties/priority").and_then(Value::as_u64)).max().unwrap_or_default();
+    let rules = group.pointer("/properties/securityRules").and_then(Value::as_array).cloned().unwrap_or_default();
+    rules
+        .iter()
+        .filter(|rule| text(rule, "/properties/direction").eq_ignore_ascii_case("Outbound") && text(rule, "/properties/access").eq_ignore_ascii_case("Allow"))
+        .filter(|rule| rule.pointer("/properties/priority").and_then(Value::as_u64).is_some_and(|priority| priority < last))
+        .map(|rule| text(rule, "/name"))
+        .filter(|name| !wanted.iter().any(|ours| text(ours, "/name").eq_ignore_ascii_case(name)))
+        .collect()
+}
+
 // ------------------------------------------------------------ the DNS zone
 
 pub fn zone_label(zone: &str) -> String {
@@ -486,15 +506,44 @@ pub fn ns_reminder(zone: &str) -> super::Residual {
 /// Puts the zone and the records you add on this lab's record, once: also
 /// for a lab that finds them there from an earlier lab or another computer.
 fn note_zone(ctx: &StepCtx<'_>, zone: &str, url: &str) -> Result<(), String> {
-    if !ctx.recorded(url)? {
-        ctx.journal.record(&ctx.lab.lab_id, juice::HOME_STEP, &Change::Created { label: zone_label(zone), delete_url: url.to_owned(), purge_url: None })?;
-    }
+    record_zone(ctx, zone, url)?;
     ctx.record(Change::Manual {
         label: format!("{NS_LABEL}{zone}"),
         undo_hint: format!("The four NS records for {zone} at your DNS provider. Keep them while you keep the Juice Shop home; Dehydrate says when to remove them."),
         portal_url: DELEGATE_DOC.into(),
     })
 }
+
+/// The zone on the lab's record, with the Juice Shop home it stays in: the
+/// new entry, or None when it is there already.
+fn record_zone(ctx: &StepCtx<'_>, zone: &str, url: &str) -> Result<Option<i64>, String> {
+    if ctx.recorded(url)? {
+        return Ok(None);
+    }
+    ctx.journal.record(&ctx.lab.lab_id, juice::HOME_STEP, &Change::Created { label: zone_label(zone), delete_url: url.to_owned(), purge_url: None }).map(Some)
+}
+
+/// Whether `url` is a DNS zone in this Juice Shop home, not a record of one.
+pub fn is_zone_in(home: &Home, url: &str) -> bool {
+    let zones = home.zone_base("");
+    url.strip_prefix(zones.as_str()).is_some_and(|rest| rest.split('?').next().is_some_and(|zone| !zone.is_empty() && !zone.contains('/')))
+}
+
+/// The DNS zones the lab's options use that are in Azure now, by their
+/// label: they stay with the Juice Shop home and cost a little there.
+pub async fn zones_there(api: &dyn Api, lab: &super::LabContext) -> Result<Vec<String>, String> {
+    let Some(zone) = zone_name(&lab.options).filter(|_| chosen(&lab.options) && !lab.subscription_id.is_empty()) else { return Ok(vec![]) };
+    let mut found = vec![];
+    for home in Home::open_to(&lab.lab_id, &lab.subscription_id) {
+        if super::get_opt_registered(api, &format!("{}?{DNS_API}", home.zone_base(&zone))).await?.is_some() && !found.contains(&zone_label(&zone)) {
+            found.push(zone_label(&zone));
+        }
+    }
+    Ok(found)
+}
+
+/// Said of that zone when the bill is checked.
+pub const ZONE_STAYS: &str = "Left as is: it stays with your Juice Shop home, so the NS records at your DNS provider keep working. It costs about US$0.50 a month. To delete it, choose Dehydrate and Remove for the Juice Shop home.";
 
 /// The zone in the Juice Shop home, if it is there.
 async fn zone_there(ctx: &StepCtx<'_>, zone: &str) -> Result<(String, Option<Value>), String> {
@@ -517,7 +566,7 @@ async fn delegation(ctx: &StepCtx<'_>) -> Result<Vec<DnsRecord>, String> {
         .into_iter()
         .map(|server| DnsRecord { kind: "NS", name: label(options), fqdn: zone.clone(), value: server, required: true, status: RecordStatus::Waiting, seen: Vec::new(), note: String::new() })
         .collect();
-    juice::look_up(&mut rows).await;
+    dns::look_up(&mut rows).await;
     Ok(rows)
 }
 
@@ -561,7 +610,20 @@ impl Step for TargetsDns {
         let url = format!("{base}?{DNS_API}");
         let there = match there {
             Some(there) => there,
-            None => ctx.api.call(Method::Put, &url, Some(json!({ "location": "global", "tags": home.zone_tags(), "properties": { "zoneType": "Public" } }))).await.map_err(|e| e.to_string())?,
+            None => {
+                // On record before Azure is asked: an answer that gets lost
+                // leaves no zone nobody knows of.
+                let entry = record_zone(ctx, &zone, &url)?;
+                match ctx.api.call(Method::Put, &url, Some(json!({ "location": "global", "tags": home.zone_tags(), "properties": { "zoneType": "Public" } }))).await {
+                    Ok(made) => made,
+                    Err(e) => {
+                        if let (Some(entry), true) = (entry, e.definitely_refused()) {
+                            ctx.journal.discard(entry)?;
+                        }
+                        return Err(e.to_string());
+                    }
+                }
+            }
         };
         note_zone(ctx, &zone, &url)?;
         // Azure's free certificates come from DigiCert. The zone says so
@@ -613,31 +675,14 @@ impl Step for TargetsDns {
 
 pub struct TargetsNetwork;
 
-/// The group's own address, when it is this lab's to use.
-async fn own_group(ctx: &StepCtx<'_>) -> Result<(), String> {
+fn group(ctx: &StepCtx<'_>) -> Group {
     let id = &ctx.lab.lab_id;
-    let (name, url, label) = (rg_name(id), group_url(&ctx.lab.subscription_id, id), group_label(id));
-    match ctx.api.get_opt(&url).await? {
-        Some(group) if deleting(&group) => Err(format!("Resource group {name} is still being deleted. Choose Continue hydrating in a few minutes: the network is then built again.")),
-        Some(group) if !ctx.recorded(&url)? && naming::lab_of(&group) != id => {
-            Err(format!("Resource group {name} exists but was not made by lab {id}. Delete or rename it in the Azure portal, then choose Continue hydrating."))
-        }
-        Some(_) => ctx.adopt(&label, &url, None),
-        None => {
-            let entry = if ctx.recorded(&url)? { None } else { Some(ctx.record_first(&Change::Created { label, delete_url: url.clone(), purge_url: None })?) };
-            if let Err(e) = ctx.api.call(Method::Put, &url, Some(json!({ "location": ctx.lab.options.region, "tags": tags(id) }))).await {
-                if let Some(entry) = entry {
-                    ctx.abandon(entry, &e)?;
-                }
-                return Err(e.to_string());
-            }
-            Ok(())
-        }
-    }
+    Group { name: rg_name(id), url: group_url(&ctx.lab.subscription_id, id), label: group_label(id), tags: tags(id) }
 }
 
-fn location(resource: &Value) -> String {
-    text(resource, "/location").replace(' ', "").to_ascii_lowercase()
+async fn own_group(ctx: &StepCtx<'_>) -> Result<(), String> {
+    let group = group(ctx);
+    if group.found(ctx).await? { Ok(()) } else { group.make(ctx).await }
 }
 
 /// A network begun in a region that then had no room for the apps: once you
@@ -651,23 +696,10 @@ async fn start_over_elsewhere(ctx: &StepCtx<'_>) -> Result<(), String> {
     let (name, url) = (rg_name(&ctx.lab.lab_id), group_url(&ctx.lab.subscription_id, &ctx.lab.lab_id));
     ctx.note(format!("Deleting resource group {name}, begun in another region, to make it in {}…", ctx.lab.options.region));
     ctx.api.delete(&url).await.map_err(|e| e.to_string())?;
-    for _ in 0..90 {
-        if ctx.api.get_opt(&url).await?.is_none() {
-            return own_group(ctx).await;
-        }
-        super::stop::pause(&ctx.lab.lab_id, super::POLL).await?;
+    if !gone_within(ctx, &url, 15).await? {
+        return Err(still_deleting(&name));
     }
-    Err(format!("Resource group {name} is still being deleted. Choose Continue hydrating in a few minutes: the network is then built again."))
-}
-
-/// Makes `url` when it is not there (or ended badly), and waits for it.
-async fn make(ctx: &StepCtx<'_>, url: &str, what: &str, minutes: u64, body: Value) -> Result<Value, String> {
-    let there = super::get_opt_registered(ctx.api, url).await?;
-    if needs_put(there.as_ref()) {
-        ctx.note(format!("Making {what}…"));
-        ctx.api.call(Method::Put, url, Some(body)).await.map_err(|e| e.to_string())?;
-    }
-    wait_ready(ctx, url, what, minutes).await
+    own_group(ctx).await
 }
 
 #[async_trait]
@@ -696,12 +728,14 @@ impl Step for TargetsNetwork {
         let registry = if group.is_some() { ctx.get_opt_registered(&format!("{}?{REGISTRY_API}", registry_base(ctx))).await? } else { None };
         let ready = |resource: &Option<Value>| resource.as_ref().is_some_and(|r| state(r) == "Succeeded");
         if !ready(&environment) || !ready(&registry) {
-            return Ok(Inspection::Needed {
-                changes: vec![
-                    format!("Make resource group {} in {region} with a private network whose rules let nothing out but what Azure needs to start the apps", rg_name(id)),
+            let mut changes = vec![
+                    format!("Make resource group {} in {region} with a private network that blocks connections out, except to the Azure services that start the apps", rg_name(id)),
                     format!("Make the apps' environment {} and their registry, about US${NETWORK_USD} a month together", environment_name(id)),
-                ],
-            });
+                ];
+            if environment.is_none() {
+                changes.extend(super::plan::cost_again(ctx, NETWORK_USD)?);
+            }
+            return Ok(Inspection::Needed { changes });
         }
         let rules = rules(&location(environment.as_ref().expect("checked above")), ctx.lab.options.targets_callback.trim());
         let security = ctx.get_opt_registered(&format!("{}?{NET_API}", security_group_base(ctx))).await?;
@@ -709,13 +743,16 @@ impl Step for TargetsNetwork {
             return Ok(Inspection::Needed { changes: vec![format!("Set the rules of the network {} to what Lab options say", network_name(id))] });
         }
         let callback = ctx.lab.options.targets_callback.trim();
-        Ok(Inspection::Done {
-            evidence: if callback.is_empty() {
-                format!("The apps' network in {} lets nothing out but what Azure needs to start them.", rg_name(id))
-            } else {
-                format!("The apps' network in {} lets nothing out but what Azure needs to start them and connections to {callback}.", rg_name(id))
-            },
-        })
+        let mut evidence = if callback.is_empty() {
+            format!("The apps' network in {} blocks connections out, except to the Azure services that start them.", rg_name(id))
+        } else {
+            format!("The apps' network in {} blocks connections out, except to the Azure services that start them and to {callback}.", rg_name(id))
+        };
+        let extra = security.as_ref().map(|group| other_ways_out(group, &rules)).unwrap_or_default();
+        if !extra.is_empty() {
+            evidence.push_str(&format!(" Rules the app did not make open more ways out: {}. Check them in the Azure portal, on {}.", extra.join(", "), security_group_name(id)));
+        }
+        Ok(Inspection::Done { evidence })
     }
 
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
@@ -744,7 +781,7 @@ impl Step for TargetsNetwork {
         }
         wait_ready(ctx, &security_url, "The rules of the apps' network", 5).await?;
         let network = in_group(ctx, &format!("Microsoft.Network/virtualNetworks/{}", network_name(id)));
-        make(ctx, &format!("{network}?{NET_API}"), "The apps' network", 5, json!({
+        put_ready(ctx, &format!("{network}?{NET_API}"), json!({
             "location": region, "tags": tags(id),
             "properties": {
                 "addressSpace": { "addressPrefixes": ["10.90.0.0/24"] },
@@ -754,13 +791,13 @@ impl Step for TargetsNetwork {
                     "delegations": [{ "name": "container-apps", "properties": { "serviceName": "Microsoft.App/environments" } }]
                 }}]
             }
-        })).await?;
+        }), "The apps' network", false, 5).await?;
 
         // The registry, and an identity that can only download from it.
         let registry = registry_base(ctx);
-        make(ctx, &format!("{registry}?{REGISTRY_API}"), "The apps' registry", 5, json!({
+        put_ready(ctx, &format!("{registry}?{REGISTRY_API}"), json!({
             "location": region, "tags": tags(id), "sku": { "name": "Basic" }, "properties": { "adminUserEnabled": false }
-        })).await?;
+        }), "The apps' registry", false, 5).await?;
         let identity_url = format!("{}?{IDENTITY_API}", identity_base(ctx));
         let identity = match ctx.api.get_opt(&identity_url).await? {
             Some(identity) => identity,
@@ -786,14 +823,14 @@ impl Step for TargetsNetwork {
         }
 
         // The environment takes about five minutes.
-        make(ctx, &environment_url(ctx), "The apps' environment", 25, json!({
+        put_ready(ctx, &environment_url(ctx), json!({
             "location": region, "tags": tags(id),
             "properties": {
                 "infrastructureResourceGroup": infrastructure_group(id),
                 "vnetConfiguration": { "internal": false, "infrastructureSubnetId": format!("{}/subnets/apps", id_of(&network)) },
                 "workloadProfiles": [{ "name": "Consumption", "workloadProfileType": "Consumption" }]
             }
-        })).await?;
+        }), "The apps' environment", false, 25).await?;
         Ok(format!("The isolated network is ready in {}.", rg_name(id)))
     }
 }
@@ -824,7 +861,7 @@ async fn copy_from(ctx: &StepCtx<'_>, image: &Image, registry: &str, name: &str)
     let follow = match ctx.api.start(Method::Post, &url, Some(body)).await {
         Ok((_, None)) => return Ok(Ok(())),
         Ok((_, Some(follow))) => follow,
-        Err(ApiError::Failed(why)) => return Ok(Err(why)),
+        Err(ApiError::Failed(why)) => return Ok(Err(why.to_string())),
         Err(e) => return Err(e.to_string()),
     };
     for _ in 0..60 {
@@ -842,25 +879,15 @@ async fn copy_from(ctx: &StepCtx<'_>, image: &Image, registry: &str, name: &str)
     Err(format!("Azure is still copying the image {}. Choose Continue hydrating in a few minutes.", image.repository))
 }
 
-/// Whether `path` at `host` answers with a page that has `words` on it.
-/// `past_own_dns`: at the address public DNS gives, past what this
-/// computer's own DNS still remembers about a new name.
+/// Whether `target` shows its page at `host`.
 #[cfg(not(test))]
-async fn page_has(host: &str, path: &str, words: &str, past_own_dns: bool) -> Result<(), String> {
-    let mut client = reqwest::Client::builder().timeout(Duration::from_secs(30)).redirect(reqwest::redirect::Policy::none());
-    if past_own_dns {
-        let answer = juice::resolve(host, "A").await.ok_or("public DNS could not be asked")?;
-        let address: std::net::IpAddr = answer.addresses.iter().find_map(|a| a.parse().ok()).ok_or("public DNS has no address for it")?;
-        client = client.resolve(host, std::net::SocketAddr::new(address, 443));
-    }
-    let reply = client.build().map_err(|e| e.to_string())?.get(format!("https://{host}{path}")).send().await.map_err(|e| format!("could not reach it ({})", juice::chain(&e)))?;
-    let status = reply.status();
-    let body = reply.text().await.unwrap_or_default();
-    if status.is_success() && body.contains(words) { Ok(()) } else { Err(format!("answered {status}")) }
+async fn shows_its_page(target: &Target, host: &str, dns: Dns) -> Result<(), String> {
+    let (status, body) = super::probe::get(host, target.page, 30, dns).await?;
+    if target.is_page(status.is_success(), &body) { Ok(()) } else { Err(format!("answered {status} without the page the app expects")) }
 }
 
 #[cfg(test)]
-async fn page_has(_host: &str, _path: &str, _words: &str, _past_own_dns: bool) -> Result<(), String> {
+async fn shows_its_page(_target: &Target, _host: &str, _dns: Dns) -> Result<(), String> {
     Ok(())
 }
 
@@ -868,8 +895,8 @@ async fn page_has(_host: &str, _path: &str, _words: &str, _past_own_dns: bool) -
 async fn wait_for_page(ctx: &StepCtx<'_>, target: &Target, host: &str) -> Result<(), String> {
     let mut last = String::new();
     for attempt in 0..36 {
-        for past_own_dns in [false, true] {
-            match page_has(host, target.page, target.shows, past_own_dns).await {
+        for dns in [Dns::ThisComputer, Dns::Public] {
+            match shows_its_page(target, host, dns).await {
                 Ok(()) => return Ok(()),
                 Err(e) => last = e,
             }
@@ -887,9 +914,14 @@ async fn wait_for_page(ctx: &StepCtx<'_>, target: &Target, host: &str) -> Result
 fn app_records(target: &Target, fqdn: &str, verification_id: &str, token: &str) -> Vec<(&'static str, String, String)> {
     let mut records = vec![("CNAME", target.id.to_owned(), fqdn.to_owned()), ("TXT", format!("asuid.{}", target.id), verification_id.to_owned())];
     if !token.is_empty() {
-        records.push(("TXT", format!("_msft-verify.{}", target.id), token.to_owned()));
+        records.push(owner_record(target, token));
     }
     records
+}
+
+/// The record that shows Perception who owns the app's host name.
+fn owner_record(target: &Target, token: &str) -> (&'static str, String, String) {
+    ("TXT", format!("_msft-verify.{}", target.id), token.to_owned())
 }
 
 fn record_properties(kind: &str, value: &str) -> Value {
@@ -904,6 +936,26 @@ fn record_properties(kind: &str, value: &str) -> Value {
 fn record_value(record: &Value) -> String {
     let texts = || record.pointer("/properties/TXTRecords/0/value").and_then(Value::as_array).map(|parts| parts.iter().filter_map(Value::as_str).collect::<String>());
     Some(text(record, "/properties/CNAMERecord/cname")).filter(|v| !v.is_empty()).or_else(texts).unwrap_or_default()
+}
+
+async fn write_record(ctx: &StepCtx<'_>, url: String, properties: Value, label: String) -> Result<(), String> {
+    ctx.api.call(Method::Put, &url, Some(json!({ "properties": properties }))).await.map_err(|e| e.to_string())?;
+    if !ctx.recorded(&url)? {
+        ctx.record(Change::Created { label, delete_url: url, purge_url: None })?;
+    }
+    Ok(())
+}
+
+/// Writes Perception's record of one app alone, once you pasted its token:
+/// no Hydrate has to run for it.
+pub async fn write_owner_record(ctx: &StepCtx<'_>, target: &Target) -> Result<(), String> {
+    let zone = zone_name(&ctx.lab.options).unwrap_or_default();
+    let (base, there) = zone_there(ctx, &zone).await?;
+    if there.is_none() {
+        return Err(format!("The token is saved. The DNS zone {zone} is not there yet: choose Continue hydrating, and the app makes it and writes the record."));
+    }
+    let (kind, name, value) = owner_record(target, target.token(&ctx.lab.options));
+    write_record(ctx, format!("{base}/{kind}/{name}?{DNS_API}"), record_properties(kind, &value), format!("DNS record {kind} {name}.{zone}")).await
 }
 
 impl RunTarget {
@@ -935,7 +987,7 @@ impl RunTarget {
         let (_, url) = self.urls(ctx);
         let server = format!("{}.azurecr.io", registry_name(&ctx.lab.lab_id, &ctx.lab.tenant_id));
         let body = self.0.app_body(&ctx.lab.lab_id, &text(environment, "/location"), &text(environment, "/id"), &id_of(&identity_base(ctx)), &server, domains);
-        ctx.api.call(Method::Put, &url, Some(body)).await.map_err(|e| e.to_string())?;
+        ctx.put_recorded(&url, &format!("Vulnerable web app {}", self.0.app_name(&ctx.lab.lab_id)), body).await?;
         wait_ready(ctx, &url, self.0.name, 15).await
     }
 }
@@ -963,10 +1015,15 @@ impl Step for RunTarget {
             return not_chosen(ctx, &url, target.name);
         };
         let app = ctx.get_opt_registered(&url).await?;
+        let gone = app.is_none();
         let Some(app) = app.filter(|app| target.current(app, &ctx.lab.lab_id)) else {
-            return Ok(Inspection::Needed { changes: vec![format!("Run {} in the isolated network at https://{host}: public, without a WAF, always on, about US${APP_USD} a month", target.name)] });
+            let mut changes = vec![format!("Run {} in the isolated network at https://{host}: public, without a WAF, always on, about US${APP_USD} a month", target.name)];
+            if gone {
+                changes.extend(super::plan::cost_again(ctx, APP_USD)?);
+            }
+            return Ok(Inspection::Needed { changes });
         };
-        if !juice::host_bound(&app, &host) {
+        if !container_apps::host_bound(&app, &host) {
             return Ok(Inspection::Needed { changes: vec![format!("Connect {host} to {} and get Azure's free certificate (usually 5 to 15 minutes)", target.name)] });
         }
         if !self.records_to_write(ctx, &app).await?.is_empty() {
@@ -976,7 +1033,7 @@ impl Step for RunTarget {
             evidence: if stopped(&app) {
                 format!("{} is stopped and costs nothing now. Start it again on the Web app attack and defense page.", target.name)
             } else if target.token(&ctx.lab.options).is_empty() {
-                format!("https://{host} serves {}. For a pen test by Perception, add {host} in Perception > Approved targets, paste its token in Lab options, then choose Continue hydrating: the app writes the record.", target.name)
+                format!("https://{host} serves {}. For a pen test by Perception, add {host} in Perception > Approved targets and paste its token on Web app attack and defense: the app writes the record.", target.name)
             } else {
                 format!("https://{host} serves {}, with Perception's record in DNS. In Perception > Approved targets, use the Verify button on {host}, then start the pen test.", target.name)
             },
@@ -996,24 +1053,13 @@ impl Step for RunTarget {
                 for image in target.images {
                     copy_image(ctx, image).await?;
                 }
-                let label = format!("Vulnerable web app {}", target.app_name(&ctx.lab.lab_id));
-                let entry = if ctx.recorded(&url)? { None } else { Some(ctx.record_first(&Change::Created { label, delete_url: url.clone(), purge_url: None })?) };
                 // Writing it again keeps its host name.
-                let domains: Vec<Value> = there.iter().flat_map(juice::custom_domains).filter(|d| text(d, "/name").eq_ignore_ascii_case(&host)).collect();
+                let domains: Vec<Value> = there.iter().flat_map(container_apps::custom_domains).filter(|d| text(d, "/name").eq_ignore_ascii_case(&host)).collect();
                 ctx.note(format!("Starting {}…", target.name));
-                match self.put_app(ctx, &environment, &domains).await {
-                    Ok(app) => app,
-                    Err(e) => {
-                        // Refused before anything was made: nothing to remove later.
-                        if let (Some(entry), Ok(None)) = (entry, ctx.api.get_opt(&url).await) {
-                            ctx.journal.discard(entry)?;
-                        }
-                        return Err(e);
-                    }
-                }
+                self.put_app(ctx, &environment, &domains).await?
             }
         };
-        let bound = juice::host_bound(&app, &host);
+        let bound = container_apps::host_bound(&app, &host);
         if stopped(&app) && !bound {
             // The certificate and the check of the page need it running.
             set_running(ctx.api, &base, true).await?;
@@ -1024,25 +1070,22 @@ impl Step for RunTarget {
             return Err(format!("{} has no public address yet. Choose Continue hydrating in a minute.", target.name));
         }
         for (record, properties, label) in self.records_to_write(ctx, &app).await? {
-            ctx.api.call(Method::Put, &record, Some(json!({ "properties": properties }))).await.map_err(|e| e.to_string())?;
-            if !ctx.recorded(&record)? {
-                ctx.record(Change::Created { label, delete_url: record, purge_url: None })?;
-            }
+            write_record(ctx, record, properties, label).await?;
         }
         if bound {
             return Ok(format!("The DNS records of {host} are up to date."));
         }
         wait_for_page(ctx, target, &fqdn).await?;
         ctx.note(format!("Checking that Azure sees the DNS records for {host}…"));
-        juice::wait_accepted(ctx, &base, &host, NOT_ACCEPTED).await?;
+        container_apps::wait_accepted(ctx, &base, &host, NOT_ACCEPTED).await?;
         self.put_app(ctx, &environment, &[json!({ "name": host, "bindingType": "Disabled" })]).await?;
         let certificate = in_group(ctx, &format!("Microsoft.App/managedEnvironments/{}/managedCertificates/{}?{APP_API}", environment_name(&ctx.lab.lab_id), certificate_name(&ctx.lab.lab_id, &host)));
-        ctx.note(juice::issuing_note(&host));
+        ctx.note(container_apps::issuing_note(&host));
         if needs_put(ctx.api.get_opt(&certificate).await?.as_ref()) {
             let body = json!({ "location": text(&environment, "/location"), "tags": tags(&ctx.lab.lab_id), "properties": { "subjectName": host, "domainControlValidation": "CNAME" } });
             ctx.api.call(Method::Put, &certificate, Some(body)).await.map_err(|e| e.to_string())?;
         }
-        let issued = juice::wait_certificate(ctx, &certificate, &host, NOT_ISSUED).await?;
+        let issued = container_apps::wait_certificate(ctx, &certificate, &host, NOT_ISSUED).await?;
         self.put_app(ctx, &environment, &[json!({ "name": host, "bindingType": "SniEnabled", "certificateId": text(&issued, "/id") })]).await?;
         wait_for_page(ctx, target, &host).await?;
         super::easm::find_targets(ctx, target.name).await;
@@ -1111,7 +1154,7 @@ pub async fn built(api: &dyn Api, lab: &super::LabContext) -> Vec<Built> {
 pub async fn all_up(api: &dyn Api, lab: &super::LabContext) -> bool {
     for (target, host) in hosts(&lab.options) {
         let app = super::get_opt_registered(api, &target.app_url(&lab.subscription_id, &lab.lab_id)).await;
-        if !matches!(app, Ok(Some(app)) if naming::lab_of(&app) == lab.lab_id && !deleting(&app) && juice::host_bound(&app, &host)) {
+        if !matches!(app, Ok(Some(app)) if naming::lab_of(&app) == lab.lab_id && !deleting(&app) && container_apps::host_bound(&app, &host)) {
             return false;
         }
     }
@@ -1143,6 +1186,15 @@ pub async fn records_there(api: &dyn Api, lab: &super::LabContext, home: &Home) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_the_apps_own_page_counts() {
+        assert!(WEBGOAT.is_page(true, "<h1><span>Web</span>Goat</h1>"));
+        assert!(!WEBGOAT.is_page(true, "<h1>Azure Container App - Unavailable</h1>"));
+        assert!(!DVWA.is_page(false, "First name: admin"));
+        assert!([&DVWA, &WEBGOAT].iter().all(|t| t.page.starts_with('/')));
+    }
+
 
     fn options() -> LabOptions {
         LabOptions { juice_shop: true, juice_domain: "contoso.com".into(), juice_host: "juice".into(), dvwa: true, webgoat: true, ..crate::initial_options() }

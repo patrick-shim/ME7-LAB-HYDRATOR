@@ -491,7 +491,7 @@ pub(crate) async fn ensure_access(state: &AppState, lab_id: &str, resource: Reso
         (session.auth.refresher()?, session.auth.browser_sign_in(resource), session.auth.config.clone())
     };
     let name = auth::resource_name(resource);
-    let refreshed = match refresher.refresh(resource, lab_id).await {
+    let refreshed = match refresher.refresh(resource, lab_id, auth::REFRESH_WAITS).await {
         Ok(refreshed) => refreshed,
         Err(auth::RefreshError::Refused(reason)) if auth::browser_can_fix(resource, &reason) && !ask.browser => {
             // Three texts joined: the request, what Microsoft said, the next step.

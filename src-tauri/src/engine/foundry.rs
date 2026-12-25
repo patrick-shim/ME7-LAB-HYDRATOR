@@ -4,6 +4,8 @@
 //! Foundry agents get an Entra Agent ID and appear in Agent 365 once Agent 365
 //! is activated in the tenant.
 
+use super::answers::field;
+use super::arm::{state, wait_ready};
 use super::journal::Change;
 use super::{Inspection, Reversibility, Step, StepCtx, StepInfo, StepMode};
 use crate::api::{ApiError, Method, ARM, GRAPH};
@@ -18,14 +20,6 @@ pub const READER: &str = "acdd72a7-3385-48ef-bd42-f606fba81ae7";
 pub const MODEL: &str = "gpt-5.4-mini";
 pub const MODEL_VERSION: &str = "2026-03-17";
 const FOUNDRY_PORTAL: &str = "https://ai.azure.com/";
-
-fn s(value: &Value, key: &str) -> String {
-    value.get(key).and_then(Value::as_str).unwrap_or_default().to_owned()
-}
-
-fn state(value: &Value) -> String {
-    value.get("properties").map(|p| s(p, "provisioningState")).unwrap_or_default()
-}
 
 /// The Foundry resource: its name is also its address
 /// (`<name>.services.ai.azure.com`), unique in all of Azure, so a dated
@@ -80,32 +74,6 @@ pub fn account_body(lab_id: &str, tenant_id: &str, region: &str) -> Value {
     })
 }
 
-/// Waits for an ARM resource to reach a final provisioning state.
-async fn wait_succeeded(ctx: &StepCtx<'_>, url: &str, what: &str) -> Result<(), String> {
-    // A new Foundry resource can take 10 to 15 minutes to provision.
-    for attempt in 0..120 {
-        let Some(current) = ctx.api.get_opt(url).await? else {
-            return Err(format!("{what} was deleted by Azure while the app waited for it. Choose Continue hydrating in a few minutes: the app then makes it again."));
-        };
-        match state(&current).as_str() {
-            "Succeeded" => return Ok(()),
-            "Failed" | "Canceled" => {
-                return Err(format!(
-                    "{what} ended as {} in Azure. Choose Continue hydrating to create it again; if it fails again, open the lab resource group in the Azure portal (Activity log) to read why.",
-                    state(&current)
-                ))
-            }
-            other => {
-                if attempt % 6 == 5 {
-                    ctx.note(format!("{what} is still provisioning ({other}); this can take up to 15 minutes."));
-                }
-                super::stop::pause(&ctx.lab.lab_id, std::time::Duration::from_secs(10)).await?;
-            }
-        }
-    }
-    Err(format!("{what} is still provisioning. Choose Continue hydrating in a few minutes."))
-}
-
 async fn inspect_resource(ctx: &StepCtx<'_>, url: &str, done: &str, create: String) -> Result<Inspection, String> {
     let found = match ctx.api.get_opt(&format!("{url}?{API}")).await {
         Ok(found) => found,
@@ -116,7 +84,7 @@ async fn inspect_resource(ctx: &StepCtx<'_>, url: &str, done: &str, create: Stri
     Ok(match found {
         Some(r) if state(&r) == "Succeeded" => Inspection::Done { evidence: done.into() },
         Some(r) if matches!(state(&r).as_str(), "Failed" | "Canceled") => Inspection::Needed { changes: vec![format!("{create} again (the last try ended as {})", state(&r))] },
-        Some(r) if super::mcp::deleting(&r) => Inspection::Needed { changes: vec![format!("Wait for Azure to finish deleting it, then: {create}")] },
+        Some(r) if super::arm::deleting(&r) => Inspection::Needed { changes: vec![format!("Wait for Azure to finish deleting it, then: {create}")] },
         Some(r) => Inspection::Needed { changes: vec![format!("Wait for Azure to finish creating it ({})", state(&r))] },
         None => Inspection::Needed { changes: vec![create] },
     })
@@ -127,7 +95,7 @@ async fn inspect_resource(ctx: &StepCtx<'_>, url: &str, done: &str, create: Stri
 /// (Azure refuses a second write while the first is running).
 async fn create_and_wait(ctx: &StepCtx<'_>, url: &str, body: Value, label: String, purge_url: Option<String>, what: &str) -> Result<(), String> {
     let existing = ctx.api.get_opt(url).await?;
-    if super::mcp::needs_put(existing.as_ref()) {
+    if super::arm::needs_put(existing.as_ref()) {
         let entry = if ctx.recorded(url)? { None } else { Some(ctx.record_first(&Change::Created { label, delete_url: url.to_owned(), purge_url })?) };
         if let Err(e) = ctx.api.call(Method::Put, url, Some(body)).await {
             if let Some(entry) = entry {
@@ -141,7 +109,8 @@ async fn create_and_wait(ctx: &StepCtx<'_>, url: &str, body: Value, label: Strin
             ctx.note(format!("{what} is still being built by an earlier run; waiting for it instead of starting again."));
         }
     }
-    wait_succeeded(ctx, url, what).await
+    // A new Foundry resource can take 10 to 15 minutes.
+    wait_ready(ctx, url, what, 20).await.map(|_| ())
 }
 
 // ------------------------------------------------------------ resource
@@ -171,7 +140,7 @@ impl Step for FoundryAccount {
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
         let url = format!("{}?{API}", account_url(ctx));
         // Off on a subscription that never used Foundry (409 MissingSubscriptionRegistration).
-        super::secops::register_provider(ctx, "Microsoft.CognitiveServices").await?;
+        super::arm::register_provider(ctx, "Microsoft.CognitiveServices").await?;
         // A Foundry resource deleted earlier stays soft-deleted for 48 hours
         // and blocks the name (409 FlagMustBeSetForRestore): purge it first.
         let deleted = deleted_account_url(ctx);
@@ -284,7 +253,7 @@ fn model_refusal(error: &str) -> String {
     } else if names(&["ServiceModelDeprecated", "ModelDeprecated"]) {
         vec![
             format!("Microsoft no longer deploys {MODEL} version {MODEL_VERSION}."),
-            "Update the app (Check for updates): a newer version deploys a current model.".to_owned(),
+            "Update the app (App settings > Check for updates): a newer version deploys a current model.".to_owned(),
             "Then choose Continue hydrating.".to_owned(),
         ]
     } else if names(&["DeploymentModelNotSupported", "ModelNotSupported"]) {
@@ -473,7 +442,7 @@ fn project_not_ready_message(ctx: &StepCtx<'_>) -> String {
 /// 401 means the token lacks the Foundry consent; 403 means the Foundry User
 /// role on the project has not reached the data plane yet.
 pub(crate) fn is_unauthorized(e: &ApiError) -> bool {
-    matches!(e, ApiError::Permission(m) if m.contains(" 401"))
+    matches!(e, ApiError::Permission(_)) && e.status() == Some(401)
 }
 
 pub struct FoundryAgent;
@@ -587,7 +556,7 @@ impl FoundryAgent {
     /// The agent's Entra agent identity, if Foundry has created it.
     async fn identity(ctx: &StepCtx<'_>, agent: &Value) -> Result<Option<String>, String> {
         let Some(id) = agent.pointer("/instance_identity/principal_id").and_then(Value::as_str) else { return Ok(None) };
-        Ok(ctx.api.get_opt(&format!("{GRAPH}/beta/servicePrincipals/{id}?$select=id,displayName")).await?.map(|sp| s(&sp, "displayName")))
+        Ok(ctx.api.get_opt(&format!("{GRAPH}/beta/servicePrincipals/{id}?$select=id,displayName")).await?.map(|sp| field(&sp, "displayName")))
     }
 
     /// GET the agent, retrying while the data-plane role propagates.
@@ -599,7 +568,7 @@ impl FoundryAgent {
             match ctx.api.get_opt(&url).await {
                 Ok(agent) => return Ok(agent),
                 // Renewing access was refused: nothing reached Foundry, so no role is propagating.
-                Err(ApiError::Permission(m)) if crate::auth::renewal_refused(&m) => return Err(m),
+                Err(ApiError::Permission(m)) if crate::auth::renewal_refused(&m) => return Err(m.to_string()),
                 Err(e) if is_unauthorized(&e) => return Err(NEEDS_FOUNDRY_CONSENT.into()),
                 Err(e) if host_not_ready(&e) => {
                     host_waits += 1;
@@ -667,7 +636,7 @@ impl Step for FoundryAgent {
                 None => Inspection::Needed { changes: vec!["Wait for the agent's Entra agent identity".into()] },
             }),
             Ok(None) => Ok(Inspection::Needed { changes: vec![format!("Create agent {name} on {MODEL}, with an Entra agent identity")] }),
-            Err(ApiError::Permission(m)) if crate::auth::renewal_refused(&m) => Err(m),
+            Err(ApiError::Permission(m)) if crate::auth::renewal_refused(&m) => Err(m.to_string()),
             Err(e) if is_unauthorized(&e) => Ok(Inspection::Blocked { reason: NEEDS_FOUNDRY_CONSENT.into() }),
             // 403: the role is still propagating; apply waits for it.
             Err(ApiError::Permission(_)) => Ok(Inspection::Needed { changes: vec![ROLE_PROPAGATING.into()] }),
@@ -735,7 +704,7 @@ impl Step for FoundryAgent {
                         }
                     }
                     // Renewing access was refused: nothing reached Foundry, so no role is propagating.
-                    Err(ApiError::Permission(m)) if crate::auth::renewal_refused(&m) => return Err(m),
+                    Err(ApiError::Permission(m)) if crate::auth::renewal_refused(&m) => return Err(m.to_string()),
                     Err(e) if is_unauthorized(&e) => return Err(NEEDS_FOUNDRY_CONSENT.into()),
                     Err(e) if host_not_ready(&e) => return Err(host_not_ready_message(ctx)),
                     // A project made seconds ago can answer "Project not found"

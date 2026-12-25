@@ -5,6 +5,7 @@ use super::output::print;
 use super::sign_in::{auth_config, connect, first_error, forget_refresh, load_refresh, resume, save_rotated};
 use crate::auth::{self, Resource};
 use crate::engine;
+use crate::lablock::{self, LabWork, Work};
 use crate::{bootstrap, readiness, AppState};
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
@@ -179,7 +180,7 @@ pub(super) async fn subscription(state: &AppState, args: &Args, id: String) -> R
 
 /// `cli forget-lab`.
 pub(super) async fn forget_lab(state: &AppState, id: String) -> Result<(), String> {
-    let _lock = crate::lablock::acquire(&id, &format!("Forgetting lab {id} on this computer"))?;
+    let _lock = lablock::acquire(&id, Work::Other, &format!("Forgetting lab {id} on this computer"))?;
     let message = crate::forget_here(state, &id).await?;
     println!("FORGOTTEN {id}");
     println!("NOTE {message}");
@@ -212,7 +213,7 @@ pub(super) async fn remove_setup(state: &AppState, args: &Args, id: String) -> R
     if !args.flag("yes") {
         return Err(REMOVE_SETUP_NEEDS_YES.into());
     }
-    let _lock = crate::lablock::acquire(&id, &format!("Removing the tenant setup of lab {id}"))?;
+    let _work = LabWork::start(&id, Work::Sweep, &format!("Removing the tenant setup of lab {id}"))?;
     if let Some(why) = engine::setup_removal_blocker(&state.journal, &id)? {
         return Err(why);
     }

@@ -1,20 +1,22 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
 import pkg from "../package.json";
 import { useEvent } from "./events";
 import { SignInDialog, useSignInWait } from "./components/SignInDialog";
 import { HydratePage, type CachedPlan } from "./HydratePage";
 import { ReadinessPanel } from "./ReadinessPanel";
 import { ComputerCheckDialog, ComputerPanel, useComputerCheck } from "./ComputerCheck";
-import { appMissing, blockedReason, gapsUnread, keepUnchanged, landingPage, labLabel, notificationTitle, operationOutcome, operationTarget, reachablePages, stepsUnderWay, type CommandResult, type EndNotice, type LabGaps, type Page, type RunningStep } from "./lab-view";
+import { appMissing, gapsUnread, keepUnchanged, landingPage, labLabel, operationTarget, reachablePages, type LabGaps, type Page } from "./lab-view";
 import { Icon, desktop, engineError, openLink } from "./ui";
 import { LABS_PAGE, menuGroup, menuItem } from "./menu";
 import { Sidebar } from "./components/Sidebar";
-import { AUTHOR, CLOSING_LINE, PRODUCT_NAME } from "./copy/taglines";
+import { OperationBanner, StatusPill } from "./components/RunStatus";
+import { useLabRun } from "./lab-run";
+import { askToNotify, notify } from "./notify";
+import { CLOSING_LINE, PRODUCT_NAME } from "./copy/taglines";
 import { recall, remember } from "./remembered";
-import { T, english, sentences, t, tx, useLang } from "./i18n";
-import type { CleanupKind, LogLine, Operation, ActiveSession, DehydrateReport, LabProfile, PlaybookRun, SignedIn, StepUpdate, TenantLabNotice, ThreatArticleLook, UpdateStatus } from "./types";
+import { T, sentences, t, tx, useLang } from "./i18n";
+import type { ActiveSession, LabProfile, PlaybookRun, SignedIn, TenantLabNotice, ThreatArticleLook, UpdateStatus } from "./types";
 import { Heading, NeedSignIn } from "./components/PageParts";
 import { Markdown } from "./components/Markdown";
 import { LabsPage } from "./LabsPage";
@@ -39,14 +41,6 @@ import { sessionPage, useThreatArticles } from "./threat-articles";
 
 const VERSION: string = pkg.version;
 
-
-async function notifyAllowed(): Promise<boolean> {
-  if (!desktop) return false;
-  let granted = await isPermissionGranted();
-  if (!granted) granted = (await requestPermission()) === "granted";
-  return granted;
-}
-
 export default function App() {
   // The window's language: every page re-renders when it changes.
   const lang = useLang();
@@ -58,6 +52,7 @@ export default function App() {
   const [playbookFocus, setPlaybookFocus] = useState<string | null>(null);
   const clearPlaybookFocus = useCallback(() => setPlaybookFocus(null), []);
   const [error, setError] = useState<string | null>(null);
+  const clearError = useCallback(() => setError(null), []);
   const [theme, setTheme] = useState<Theme>(() => document.documentElement.dataset.theme === "light" ? "light" : "dark");
   useEffect(() => { document.documentElement.dataset.theme = theme; remember("theme", theme); }, [theme]);
 
@@ -94,40 +89,27 @@ export default function App() {
   // Kept with the lab they were read for: a late answer for a lab you left never shows on another.
   const [gapsFor, setGapsFor] = useState<LabGaps>({ labId: "", gaps: [] });
   const computer = useComputerCheck(fail);
-  const [operation, setOperation] = useState<Operation | null>(null);
+  // The run under way, its log and how the last one ended, whichever page is open.
+  const { operation, titles, step, waits, needYou, stepStarted, log, addLog, ended, setEnded, cleanupReport, runOperation, labRenamed } = useLabRun({ onAsk: clearError, onError: fail, onRefused: noteAppGone });
   const [updates, setUpdates] = useState<UpdateStatus | null>(null);
   const [updateSeen, setUpdateSeen] = useState(false);
   useEffect(() => { if (desktop) invoke<UpdateStatus>("update_status").then(setUpdates).catch(() => {}); }, []);
   // The check at start reports here when it could not install (a run going on, no network).
   useEvent<UpdateStatus>("update-status", useCallback(next => setUpdates(next), []));
-  useEvent<Operation | null>("operation", useCallback(next => setOperation(next), []));
   const agentChat = useAgentChats();
   // Lab option New threat articles: the last run it started by itself.
   const [articleRun, setArticleRun] = useState<{ labId: string; look: ThreatArticleLook } | null>(null);
   useThreatArticles(signedIn && lab.options?.threatArticles ? lab.labId : null, useCallback((forLab: string, look: ThreatArticleLook) => {
     setArticleRun({ labId: forLab, look });
-    isPermissionGranted().then(granted => {
-      if (granted && look.sessionId) sendNotification({ title: PRODUCT_NAME, body: t("Perception started Protect against a threat on a new article: {title}", { title: look.article.title }) });
-    }).catch(() => {});
+    if (look.sessionId) notify(t("Perception started Protect against a threat on a new article: {title}", { title: look.article.title }));
   }, []));
   const playbookRuns = usePlaybookRuns(signedIn ? lab.labId : null, page === "playbooks", useCallback((run: PlaybookRun) => {
-    isPermissionGranted().then(granted => {
-      if (granted) sendNotification({ title: PRODUCT_NAME, body: run.status === "succeeded" ? t("{playbook} is done. See the result in Perception.", { playbook: run.playbook }) : t("{playbook} stopped before it was done. See why in Perception.", { playbook: run.playbook }) });
-    }).catch(() => {});
+    notify(run.status === "succeeded" ? t("{playbook} is done. See the result in Perception.", { playbook: run.playbook }) : t("{playbook} stopped before it was done. See why in Perception.", { playbook: run.playbook }));
   }, []));
   const [closing, setClosing] = useState<string | null>(null);
   useEvent<string>("closing-after-run", useCallback(label => setClosing(label), []));
   const signInWait = useSignInWait();
   const [resuming, setResuming] = useState(false);
-  // Events can be missed (a window reload, a run started from the command line): re-read every 5 s.
-  useEffect(() => {
-    if (!desktop) return;
-    const read = () => invoke<Operation | null>("current_operation").then(next => setOperation(previous =>
-      previous?.labId === next?.labId && previous?.kind === next?.kind && previous?.startedAt === next?.startedAt ? previous : next)).catch(() => {});
-    read();
-    const timer = window.setInterval(read, 5000);
-    return () => window.clearInterval(timer);
-  }, []);
 
   // The plan each lab last read, so returning to Hydrate does not re-read the tenant.
   const [plans, setPlans] = useState<Record<string, CachedPlan>>({});
@@ -144,29 +126,6 @@ export default function App() {
     if (readFrom >= plansFrom.current) setPlans(previous => ({ ...previous, [id]: plan }));
   }, []);
 
-  // The live log and when each step started, kept here so they survive page changes.
-  const [log, setLog] = useState<LogLine[]>([]);
-  const [stepStarted, setStepStarted] = useState<Record<string, number>>({});
-  const [titles, setTitles] = useState<Record<string, string>>({});
-  // Which steps only wait for Microsoft: the pill and the banner say so instead of "Now".
-  const [waitSteps, setWaitSteps] = useState<Set<string>>(new Set());
-  useEffect(() => {
-    if (!desktop) return;
-    invoke<{ id: string; title: string; mode: string }[]>("step_catalog").then(list => {
-      setTitles(Object.fromEntries(list.map(item => [item.id, item.title])));
-      setWaitSteps(new Set(list.filter(item => item.mode === "wait").map(item => item.id)));
-    }).catch(() => {});
-  }, []);
-  // Steps of the run under way that wait for you: shown on every page, since the run goes on meanwhile.
-  const [needYou, setNeedYou] = useState<string[]>([]);
-  const addLog = useCallback((level: LogLine["level"], text: string, step?: string) => setLog(previous => [...previous.slice(-499), { at: Date.now(), level, text, ...(step ? { step } : {}) }]), []);
-  const outcomes = useRef<Record<string, StepUpdate>>({});
-  // The steps the run works on now, oldest first: two while a step waits on
-  // Microsoft and the run builds what became ready meanwhile. The pill and the
-  // banner name the newest, and go back to the waiting one when it ends.
-  const [underWay, setUnderWay] = useState<RunningStep[]>([]);
-  const currentStep = underWay[underWay.length - 1] ?? null;
-  const [ended, setEnded] = useState<{ say: () => EndNotice; labId: string; kind: Operation["kind"]; outside?: boolean } | null>(null);
   // Said when it is drawn, so the notice follows a change of language.
   const endNotice = ended?.say() ?? null;
   // A failure or the end of a run is said at the top of the page: bring it into
@@ -186,103 +145,11 @@ export default function App() {
   const endedRef = useRef<HTMLDivElement>(null);
   useEffect(() => { if (error) showNotice(errorRef.current); }, [error]);
   useEffect(() => { if (ended) showNotice(endedRef.current); }, [ended]);
-  const command = useRef<{ labId: string; kind: Operation["kind"]; started: boolean; result: CommandResult | null } | null>(null);
-  const pendingEnd = useRef<Operation | null>(null);
-  const [settled, setSettled] = useState(0);
-  const [cleanupReport, setCleanupReport] = useState<{ labId: string; kind: CleanupKind; report: DehydrateReport } | null>(null);
-
-  const runOperation = useCallback(async (labId: string, kind: Operation["kind"], call: () => Promise<unknown>): Promise<CommandResult> => {
-    const tracked = { labId, kind, started: false, result: null as CommandResult | null };
-    command.current = tracked;
-    // Ask for notifications when a long run starts, not when it ends and nobody is looking.
-    if (kind === "hydrate" || isCleanup(kind)) notifyAllowed().catch(() => {});
-    if (isCleanup(kind)) setCleanupReport(null);
-    let result: CommandResult;
-    // The engine's own English: operationOutcome reads it for what happened, and it is translated where it is shown.
-    try { result = { ok: true, value: await call() }; } catch (value) { result = { ok: false, error: engineError(value) }; noteAppGone(labId, value); }
-    if (result.ok && isCleanup(kind)) setCleanupReport({ labId, kind, report: result.value as DehydrateReport });
-    if (command.current === tracked) {
-      tracked.result = result;
-      if (tracked.started) setSettled(count => count + 1);
-      else {
-        command.current = null;
-        if (!result.ok) fail(result.error);
-      }
-    } else if (!result.ok) fail(result.error);
-    return result;
-  }, [fail]);
-  useEvent<StepUpdate>("lab-progress", useCallback(update => {
-    const title = titles[update.stepId] ?? update.stepId;
-    outcomes.current[update.stepId] = update;
-    // Under way, or no longer: "Now: X" must not stay on a step that ended or went to Your turn.
-    const now = Date.now();
-    setUnderWay(previous => stepsUnderWay(previous, update, now));
-    setNeedYou(previous => {
-      const waits = update.state === "waiting_for_user";
-      return waits === previous.includes(update.stepId) ? previous : waits ? [...previous, update.stepId] : previous.filter(id => id !== update.stepId);
-    });
-    if (update.state === "running") setStepStarted(previous => previous[update.stepId] && Date.now() - previous[update.stepId] < 3600_000 ? previous : { ...previous, [update.stepId]: Date.now() });
-    const blocked = blockedReason(update);
-    const level: LogLine["level"] = update.state === "done" ? "done" : update.state === "failed" ? "error" : update.state === "waiting_for_user" || blocked !== null ? "turn" : "info";
-    if (blocked !== null) addLog(level, english("{0} needs you first: {1}", title, blocked));
-    else addLog(level, update.message, title);
-  }, [titles, addLog]));
-  useEvent<{ stepId: string; message: string }>("lab-activity", useCallback(note => addLog("wait", note.message), [addLog]));
-  // Dehydrate and tenant setup report progress as plain lines: keep them in the same log.
-  useEvent<string>("dehydrate-progress", useCallback(message => addLog("info", message), [addLog]));
-  useEvent<string>("setup-progress", useCallback(message => addLog("info", message), [addLog]));
   // Setup gave the lab a new app registration: the sign-in made with the old one ends.
   useEvent<{ labId: string; reason: string }>("session-ended", useCallback(ended => {
     setSession(current => current?.labId === ended.labId ? null : current);
     addLog("turn", ended.reason);
   }, [addLog]));
-  const lastOperation = useRef<Operation | null>(null);
-  useEffect(() => {
-    if (operation && !lastOperation.current && operation.kind === "update") addLog("info", english("{0}. The app restarts by itself.", operation.label));
-    else if (operation && !lastOperation.current) {
-      addLog("info", english("{0} started.", operation.label)); setStepStarted({}); outcomes.current = {}; setUnderWay([]); setNeedYou([]); setEnded(null);
-      const tracked = command.current;
-      if (tracked && tracked.labId === operation.labId && tracked.kind === operation.kind) tracked.started = true;
-    }
-    if (!operation && lastOperation.current) {
-      const was = lastOperation.current;
-      addLog("info", english("{0} ended.", was.label));
-      pendingEnd.current = was;
-      setUnderWay([]);
-      setNeedYou([]);
-      setSettled(count => count + 1);
-    }
-    lastOperation.current = operation;
-  }, [operation, addLog]);
-
-  useEffect(() => {
-    const was = pendingEnd.current;
-    if (!was || operation) return;
-    const tracked = command.current;
-    const mine = tracked && tracked.started && tracked.labId === was.labId && tracked.kind === was.kind ? tracked : null;
-    const finish = () => {
-      if (pendingEnd.current !== was) return;
-      pendingEnd.current = null;
-      if (command.current === mine) command.current = null;
-      // A leftover search reports on its own page; no end notice or notification for it,
-      // but a refusal (another computer runs the lab, for example) is shown.
-      // An update restarts the app; if it fails, the Updates line says why.
-      if (was.kind === "sweep") { if (mine?.result && !mine.result.ok) fail(mine.result.error); return; }
-      if (was.kind === "update") return;
-      const steps = Object.values(outcomes.current);
-      const say = () => operationOutcome(was.label, steps, mine?.result ?? null, id => titles[id] ?? id, !!mine);
-      const next = say();
-      setEnded({ say, labId: was.labId, kind: was.kind, outside: !mine });
-      // A run started elsewhere reports there; only failures and turns are worth a notification here.
-      if (desktop && (mine || next.tone !== "done")) isPermissionGranted().then(granted => {
-        const body = next.items.length ? `${next.text} ${next.items.join("; ")}` : next.text;
-        if (granted) sendNotification({ title: `${PRODUCT_NAME}: ${notificationTitle(next.tone)}`, body });
-      }).catch(() => {});
-    };
-    if (!mine || mine.result) { finish(); return; }
-    const timer = window.setTimeout(finish, 10000);
-    return () => window.clearTimeout(timer);
-  }, [settled, operation, titles, fail]);
 
   const refreshLabs = useCallback(async () => {
     const list = await invoke<LabProfile[]>("list_labs");
@@ -336,15 +203,15 @@ export default function App() {
   const continueLab = useCallback(async (notice: TenantLabNotice) => {
     setLabNotice(notice);
     if (!notice.continued) return;
-    // A run this window started goes on under the lab's new id: still its
-    // own, with its result and its notification, not one "started elsewhere".
-    if (command.current?.labId === notice.fromLab) command.current.labId = notice.tenantLab;
+    // A run this window started is still its own, with its result and its
+    // notification, not one "started elsewhere".
+    labRenamed(notice.fromLab, notice.tenantLab);
     await refreshLabs();
     // Another lab chosen meanwhile stays open: only a window on this lab follows it.
     if (openLab.current === notice.fromLab) setLabId(notice.tenantLab);
     const active = await invoke<ActiveSession | null>("get_session");
     if (active) setSession(current => current?.labId === active.labId ? current : active);
-  }, [refreshLabs, setLabId]);
+  }, [refreshLabs, setLabId, labRenamed]);
   // Hydrate after a Dehydrate that removed the whole lab builds a new lab,
   // named for the time it starts (here or from the command line): the window
   // follows the lab to its new id.
@@ -447,7 +314,7 @@ export default function App() {
       <header className="topbar">
         <div className="breadcrumb">{lab && <>{labLabel(lab)}<Icon name="chevron" size={11} /></>}{group && <><span>{t(group)}</span><Icon name="chevron" size={11} /></>}<strong>{pageName}</strong></div>
         <span className="version-pill" title={`${PRODUCT_NAME} ${VERSION}`}>v{VERSION}</span>
-        <StatusPill operation={operation} titles={titles} step={currentStep} waits={!!currentStep && waitSteps.has(currentStep.id)} needYou={needYou.length} onOpen={openOperation} />
+        <StatusPill operation={operation} titles={titles} step={step} waits={waits} needYou={needYou.length} onOpen={openOperation} />
         <div className="tenant-pill"><i className={`status-dot ${signedIn ? "connected" : ""}`} /><span>{signedIn ? session!.info.userPrincipalName : t("Not signed in")}</span>
           {signedIn && <button className="button small ghost" onClick={signOut} disabled={!!operation || !!connecting} title={operation ? t("{operation} is running", { operation: tx(operation.label) }) : undefined}><Icon name="logout" size={13} />{t("Sign out")}</button>}</div>
       </header>
@@ -457,7 +324,7 @@ export default function App() {
           <strong>{t("Updated to {version}", { version: updates.justUpdated.to })}</strong> {sentences(t("(from {version}).", { version: updates.justUpdated.from }), t("Your labs, sign-ins and logs are as they were."))}
           {updates.justUpdated.notes && <details className="update-notes"><summary>{t("What changed")}</summary><Markdown text={updates.justUpdated.notes} /></details>}
         </div><button className="dismiss" onClick={() => setUpdateSeen(true)} aria-label={t("Dismiss")}><Icon name="cross" size={15} /></button></div>}
-        {operation && (page !== "hydrate" || operation.kind === "update") && <OperationBanner operation={operation} step={currentStep} titles={titles} waits={!!currentStep && waitSteps.has(currentStep.id)} needYou={operation.kind === "hydrate" && page !== "hydrate" ? needYou : []} onOpen={openOperation} />}
+        {operation && (page !== "hydrate" || operation.kind === "update") && <OperationBanner operation={operation} step={step} titles={titles} waits={waits} needYou={operation.kind === "hydrate" && page !== "hydrate" ? needYou : []} onOpen={openOperation} />}
         {!operation && ended && endNotice && <div ref={endedRef} tabIndex={-1} className={`notice ${endNotice.tone === "error" ? "error" : endNotice.tone === "done" ? "success" : "turn"}`} role="status">
           <Icon name={endNotice.tone === "done" ? "check" : endNotice.tone === "turn" ? "hand" : endNotice.tone === "error" ? "warning" : "info"} size={17} />
           <div>{endNotice.text}
@@ -508,14 +375,14 @@ export default function App() {
           {page === "desktop" && lab && <DesktopPage {...practice} key={lab.labId} lab={lab} operator={signedIn ? session!.info.userPrincipalName : null} />}
           {page === "agent" && lab && <AgentPage {...practice} key={lab.labId} lab={lab} chat={agentChat(lab.labId)} />}
           {page === "signals" && lab && <SignalsPage {...practice} key={lab.labId} lab={lab} runOperation={runOperation} />}
-          {page === "webapp" && lab && <WebAppPage {...practice} key={lab.labId} lab={lab} runOperation={runOperation} />}
+          {page === "webapp" && lab && <WebAppPage {...practice} key={lab.labId} lab={lab} runOperation={runOperation} onLab={acceptLab} />}
           {page === "identity" && lab && <IdentityPage {...practice} key={lab.labId} lab={lab} runOperation={runOperation} />}
-          {page === "playbooks" && lab && <PlaybooksPage {...practice} key={lab.labId} lab={lab} runs={{ ...playbookRuns, started: run => { void notifyAllowed(); playbookRuns.started(run); } }} focus={playbookFocus} onFocused={clearPlaybookFocus} />}
+          {page === "playbooks" && lab && <PlaybooksPage {...practice} key={lab.labId} lab={lab} runs={{ ...playbookRuns, started: run => { void askToNotify(); playbookRuns.started(run); } }} focus={playbookFocus} onFocused={clearPlaybookFocus} />}
           {page === "settings" && <SettingsPage lang={lang} theme={theme} version={VERSION} updates={updates} busy={!!operation} onTheme={setTheme} onUpdates={setUpdates} />}
           {page === "dehydrate" && lab && <DehydratePage key={lab.labId} lab={lab} signedIn={signedIn} operation={operation} otherLabRunning={otherLabRunning} log={log} runOperation={runOperation} report={cleanupReport?.labId === lab.labId ? cleanupReport.report : null} reportKind={cleanupReport?.labId === lab.labId ? cleanupReport.kind : null} onRemoved={async kept => { const removed = lab.labId; setSession(null); setLabId(null); await refreshLabs(); go("labs"); setEnded({ say: () => ({ tone: "done", text: sentences(t("Removed the tenant setup and forgot lab {lab}.", { lab: removed }), kept && tx(kept)), items: [] }), labId: removed, kind: "dehydrate" }); }} onError={fail} onGo={() => go("connect")} />}
         </Boundary>
 
-        <footer className="scope-footer"><span>{t(CLOSING_LINE)}</span><span>{t("Created by {author}", { author: AUTHOR })}</span></footer>
+        <footer className="scope-footer"><span>{t(CLOSING_LINE)}</span></footer>
       </main>
     </div>
   </div>;
@@ -530,43 +397,4 @@ function showNotice(element: HTMLElement | null) {
   const active = document.activeElement;
   if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement || active instanceof HTMLSelectElement) return;
   element.focus({ preventScroll: true });
-}
-
-/** Working, waiting on Microsoft, or idle, and whether a step of the run waits for you. */
-function StatusPill({ operation, step, titles, waits, needYou, onOpen }: { operation: Operation | null; step: { id: string; since: number } | null; titles: Record<string, string>; waits: boolean; needYou: number; onOpen: () => void }) {
-  if (!operation) return <div className="status-pill idle" role="status"><i />{t("Idle")}</div>;
-  const now = step && titles[step.id] ? tx(titles[step.id]) : null;
-  const label = tx(operation.label);
-  const doing = now ? (waits ? t("Waiting on Microsoft: {step}", { step: now }) : t("Now: {step}", { step: now })) : null;
-  const yours = needYou > 0 ? t("{count} step(s) need you", { count: needYou }) : null;
-  return <button className="status-pill working" onClick={onOpen} title={t("Open the running operation")} aria-label={sentences([label, doing, yours].filter(Boolean).join(". ") + ".", t("Open it"))}>
-    <i />{label}{doing && <span>{doing}</span>}{yours && <b className="pill-turn">{yours}</b>}
-  </button>;
-}
-
-/** The steps behind the run's long wait: the VM build and its Intune enrollment. */
-const VM_WAIT_STEPS = ["session-host", "intune-enrollment"];
-
-/** Shown on every page but Hydrate while a long lab operation runs, with its elapsed time. */
-function OperationBanner({ operation, step, titles, waits, needYou, onOpen }: { operation: Operation; step: { id: string; since: number } | null; titles: Record<string, string>; waits: boolean; needYou: string[]; onOpen: () => void }) {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => { const timer = window.setInterval(() => setNow(Date.now()), 1000); return () => window.clearInterval(timer); }, []);
-  const seconds = Math.max(0, Math.floor((now - Date.parse(operation.startedAt)) / 1000));
-  const clock = (value: number) => `${Math.floor(value / 60)}:${String(value % 60).padStart(2, "0")}`;
-  // The long wait is named only while it is the step under way: a run that
-  // only sends signals or publishes the agent is a matter of minutes.
-  const hint = operation.kind === "update" ? t("The app closes and opens again by itself in a moment. Lab runs wait until it is back.")
-    : operation.kind === "hydrate" && step && VM_WAIT_STEPS.includes(step.id) ? t("Building the VM and waiting for Intune can take 30 to 40 minutes. You can switch pages; it keeps running.")
-    : operation.kind === "portal" ? t("Sign in to the Defender window if it asks; the app then makes this change.") : t("You can switch pages; it keeps running.");
-  const stepSeconds = step ? Math.max(0, Math.floor((now - step.since) / 1000)) : 0;
-  const label = tx(operation.label);
-  const stepTitle = step && titles[step.id] ? tx(titles[step.id]) : null;
-  // The clocks tick every second: only the operation and its step are spoken.
-  return <div className="notice running"><span className="orb-mini" aria-hidden="true" /><div>
-    <span className="sr-only" role="status">{stepTitle ? (waits ? t("{operation}. Waiting on Microsoft: {step}", { operation: label, step: stepTitle }) : t("{operation}. Now: {step}", { operation: label, step: stepTitle })) : label}</span>
-    <span aria-hidden="true"><T text="{operation}, {time} so far." operation={<strong>{label}</strong>} time={clock(seconds)} />{stepTitle && <> {waits
-      ? <T text="Waiting on Microsoft: {step} ({time})." step={<strong>{stepTitle}</strong>} time={clock(stepSeconds)} />
-      : <T text="Now: {step} ({time})." step={<strong>{stepTitle}</strong>} time={clock(stepSeconds)} />}</>}</span> {hint}
-    {needYou.length > 0 && <div className="banner-turn" role="status"><Icon name="hand" size={14} /><span>{t("{count} step(s) wait for you while the run goes on: {names}.", { count: needYou.length, names: needYou.map(id => titles[id] ? tx(titles[id]) : id).join(", ") })}</span> <button className="button small ghost" onClick={onOpen}>{t("Open Hydrate")}</button></div>}
-  </div></div>;
 }

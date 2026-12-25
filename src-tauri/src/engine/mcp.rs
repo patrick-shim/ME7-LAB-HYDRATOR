@@ -16,16 +16,17 @@
 //!
 //! Everything Azure lives in the lab resource group, so Dehydrate removes it.
 
+use super::arm::{finish_or_again, needs_put, not_chosen, register_provider, state, text, wait_ready, NOT_CHOSEN};
+use super::container_apps::APP_API;
+use super::secops::{attested, attested_key};
 use super::agentchat::MODEL_SETTLING;
 use super::foundry::{account_name, project_name, MODEL};
 use super::journal::Change;
-use super::secops::{attested, attested_key, register_provider};
 use super::{Inspection, Reversibility, Step, StepCtx, StepInfo, StepMode};
 use crate::api::{ApiError, Method};
 use async_trait::async_trait;
 use serde_json::{json, Value};
 
-const APP_API: &str = "api-version=2024-03-01";
 const GATEWAY_API: &str = "api-version=2026-11-01";
 const CONNECTION_API: &str = "api-version=2025-04-01-preview";
 
@@ -60,8 +61,6 @@ pub const GATEWAY_REGIONS: &[&str] = &[
     "eastus", "eastus2", "westus", "westus2", "centralus", "northcentralus", "southcentralus", "canadaeast", "westeurope",
     "northeurope", "uksouth", "francecentral", "swedencentral", "australiaeast", "japaneast", "southeastasia",
 ];
-
-pub(super) const NOT_CHOSEN: &str = "Not chosen in Lab options.";
 
 /// A short fingerprint of the server (its source and image): a new server
 /// is written to a lab built earlier, and checked again.
@@ -200,14 +199,6 @@ fn role_url(ctx: &StepCtx<'_>, principal: &str) -> String {
         tool_server_scope(ctx),
         super::steps::role_assignment_name(&ctx.lab.lab_id, principal, TOOLS_USER)
     )
-}
-
-pub(super) fn text(value: &Value, pointer: &str) -> String {
-    value.pointer(pointer).and_then(Value::as_str).unwrap_or_default().to_owned()
-}
-
-pub(super) fn state(value: &Value) -> String {
-    text(value, "/properties/provisioningState")
 }
 
 fn chosen(ctx: &StepCtx<'_>) -> bool {
@@ -354,104 +345,8 @@ pub fn mcp_endpoint(gateway: &Value, tool_server: &Value) -> Option<String> {
     Some(format!("{}/default/toolservers/{TOOL_SERVER}/mcp", base.trim_end_matches('/')))
 }
 
-/// Polls an ARM resource until it is ready.
-/// Azure is deleting it, or will shortly: Container Apps marks an
-/// environment ScheduledForDelete before Deleting.
-pub(super) fn deleting(resource: &Value) -> bool {
-    matches!(state(resource).as_str(), "Deleting" | "ScheduledForDelete")
-}
-
-pub(super) async fn wait_ready(ctx: &StepCtx<'_>, url: &str, what: &str, minutes: u64) -> Result<Value, String> {
-    let polls = minutes * 6;
-    for attempt in 0..polls {
-        let current = match ctx.api.get_opt(url).await? {
-            Some(current) => current,
-            // Gone while waiting: Azure was deleting it (Container Apps first
-            // marks an environment ScheduledForDelete).
-            None => return Err(format!("{what} was deleted by Azure while the app waited for it. Choose Continue hydrating in a few minutes: the app then makes it again.")),
-        };
-        match state(&current).as_str() {
-            "Succeeded" | "Active" => return Ok(current),
-            "Deleting" | "ScheduledForDelete" => {
-                return Err(format!("{what} is being deleted. Choose Continue hydrating in a few minutes: the app then makes it again."));
-            }
-            "Failed" | "Canceled" => {
-                // Only a reason Azure gave is known not to clear by itself.
-                return Err(match failure_reason(ctx, url, &current).await {
-                    Some(reason) => format!(
-                        "{what} ended as {}: {reason}. Choose Continue hydrating to create it again; if the same reason comes back, it will not clear by itself.",
-                        state(&current)
-                    ),
-                    None => format!("{what} ended as {} and Azure gave no reason. Choose Continue hydrating to create it again.", state(&current)),
-                });
-            }
-            other => {
-                if attempt % 6 == 5 {
-                    ctx.note(format!("{what} is still being created ({other})."));
-                }
-                super::stop::pause(&ctx.lab.lab_id, super::POLL).await?;
-            }
-        }
-    }
-    Err(format!("{what} is still being created. Choose Continue hydrating in a few minutes."))
-}
-
-/// Why Azure could not build a resource, where it says: a container app's
-/// latest revision (image pull, crash on start), or the resource's own error.
-async fn failure_reason(ctx: &StepCtx<'_>, url: &str, current: &Value) -> Option<String> {
-    let mut parts = Vec::new();
-    for key in ["/properties/provisioningError", "/properties/error/message", "/properties/statusMessage"] {
-        if let Some(text) = current.pointer(key).and_then(Value::as_str).filter(|t| !t.trim().is_empty()) {
-            parts.push(text.trim().to_owned());
-        }
-    }
-    let revision = text(current, "/properties/latestRevisionName");
-    if url.contains("/containerApps/") && !revision.is_empty() {
-        let (path, query) = url.split_once('?').unwrap_or((url, ""));
-        if let Ok(Some(rev)) = ctx.api.get_opt(&format!("{path}/revisions/{revision}?{query}")).await {
-            for key in ["/properties/provisioningError", "/properties/runningStateDetails"] {
-                if let Some(text) = rev.pointer(key).and_then(Value::as_str).filter(|t| !t.trim().is_empty()) {
-                    parts.push(text.trim().to_owned());
-                }
-            }
-        }
-    }
-    parts.dedup();
-    (!parts.is_empty()).then(|| parts.join(" "))
-}
-
-/// The plan line for a resource that exists but is not built.
-pub(super) fn finish_or_again(what: &str, resource: &Value) -> String {
-    match state(resource).as_str() {
-        failed @ ("Failed" | "Canceled") => format!("Create {what} again (the last try ended as {failed})"),
-        other => format!("Wait for Azure to finish {what} (now {other})"),
-    }
-}
-
-/// Whether an ARM resource must be written: it is missing, or its last
-/// create ended as Failed or Canceled (writing it again retries).
-pub(super) fn needs_put(existing: Option<&Value>) -> bool {
-    match existing {
-        None => true,
-        Some(v) => matches!(state(v).as_str(), "Failed" | "Canceled"),
-    }
-}
-
 fn same_url(a: &str, b: &str) -> bool {
     a.trim_end_matches('/').eq_ignore_ascii_case(b.trim_end_matches('/'))
-}
-
-/// Inspection while the option is off: nothing to do, but say so when an
-/// earlier run built this part and it is still there.
-pub(super) fn not_chosen(ctx: &StepCtx<'_>, url: &str, what: &str) -> Result<Inspection, String> {
-    Ok(Inspection::Done {
-        evidence: if ctx.recorded(url)? {
-            // Written out in full (not after NOT_CHOSEN) so the window finds it to translate.
-            format!("Not chosen in Lab options. {what} from an earlier run is still in the lab: Dehydrate removes it, or choose the option again to use it.")
-        } else {
-            NOT_CHOSEN.into()
-        },
-    })
 }
 
 async fn read_key(ctx: &StepCtx<'_>) -> Result<String, String> {
@@ -590,12 +485,14 @@ impl Step for McpServer {
                 evidence: format!("Weather MCP server {name} runs at https://{}/mcp.", text(&app, "/properties/configuration/ingress/fqdn")),
             },
             Some(app) => Inspection::Needed { changes: vec![finish_or_again(&format!("weather MCP server {name}"), &app)] },
-            None => Inspection::Needed {
-                changes: vec![
+            None => {
+                let mut changes = vec![
                     format!("Create Container Apps environment {} in {}", environment_name(&ctx.lab.lab_id), ctx.lab.options.region),
                     format!("Run weather MCP server {name} there (always on, about US${MONTHLY_USD} a month)"),
-                ],
-            },
+                ];
+                changes.extend(super::plan::cost_again(ctx, MONTHLY_USD)?);
+                Inspection::Needed { changes }
+            }
         })
     }
 
@@ -609,17 +506,7 @@ impl Step for McpServer {
             Some(env) if state(&env) == "Succeeded" => env,
             existing => {
                 if needs_put(existing.as_ref()) {
-                    let entry = if existing.is_none() && !ctx.recorded(&env_url)? {
-                        Some(ctx.record_first(&Change::Created { label: format!("Container Apps environment {}", environment_name(&id)), delete_url: env_url.clone(), purge_url: None })?)
-                    } else {
-                        None
-                    };
-                    if let Err(e) = ctx.api.call(Method::Put, &env_url, Some(environment_body(&id, &region))).await {
-                        if let Some(entry) = entry {
-                            ctx.abandon(entry, &e)?;
-                        }
-                        return Err(e.to_string());
-                    }
+                    ctx.put_recorded(&env_url, &format!("Container Apps environment {}", environment_name(&id)), environment_body(&id, &region)).await?;
                 }
                 wait_ready(ctx, &env_url, "The Container Apps environment", 20).await?
             }
@@ -636,11 +523,6 @@ impl Step for McpServer {
                     ctx.note(format!("Updating weather MCP server {} to this version's server…", app_name(&id)));
                 }
                 if needs_put(existing.as_ref()) || outdated {
-                    let entry = if existing.is_none() && !ctx.recorded(&url)? {
-                        Some(ctx.record_first(&Change::Created { label: format!("Weather MCP server {}", app_name(&id)), delete_url: url.clone(), purge_url: None })?)
-                    } else {
-                        None
-                    };
                     // A server written again keeps its key, so the gateway's copy stays valid.
                     let held = match existing {
                         Some(_) if outdated => held_key(ctx).await?,
@@ -656,12 +538,7 @@ impl Step for McpServer {
                     let key = held.unwrap_or_else(new_key);
                     // Never in a log line, even when Microsoft quotes the request back.
                     crate::activitylog::hide(&key);
-                    if let Err(e) = ctx.api.call(Method::Put, &url, Some(app_body(&id, &region, &env_id, &key))).await {
-                        if let Some(entry) = entry {
-                            ctx.abandon(entry, &e)?;
-                        }
-                        return Err(e.to_string());
-                    }
+                    ctx.put_recorded(&url, &format!("Weather MCP server {}", app_name(&id)), app_body(&id, &region, &env_id, &key)).await?;
                 }
                 wait_ready(ctx, &url, "The weather MCP server", 15).await?
             }
@@ -786,17 +663,7 @@ impl Step for McpGateway {
                             ctx.note(shared);
                         }
                     }
-                    let entry = if existing.is_none() && !ctx.recorded(&url)? {
-                        Some(ctx.record_first(&Change::Created { label: format!("Azure AI Gateway {}", gateway_name(&id, &ctx.lab.tenant_id)), delete_url: url.clone(), purge_url: None })?)
-                    } else {
-                        None
-                    };
-                    if let Err(e) = ctx.api.call(Method::Put, &url, Some(gateway_body(&id, region))).await {
-                        if let Some(entry) = entry {
-                            ctx.abandon(entry, &e)?;
-                        }
-                        return Err(e.to_string());
-                    }
+                    ctx.put_recorded(&url, &format!("Azure AI Gateway {}", gateway_name(&id, &ctx.lab.tenant_id)), gateway_body(&id, region)).await?;
                 }
                 ctx.note(format!("Creating Azure AI Gateway {} in {region}; this usually takes a few minutes.", gateway_name(&id, &ctx.lab.tenant_id)));
                 wait_ready(ctx, &url, "The AI Gateway", 30).await?
@@ -831,11 +698,11 @@ impl Step for McpGateway {
                 let written = match ctx.api.call(Method::Put, &server_url, Some(tool_server_body(&id, &server, &key, false))).await {
                     Ok(v) => Ok(v),
                     // An older gateway API spells the rate limit differently.
-                    Err(ApiError::Failed(first)) if first.contains(" 400") => ctx
+                    Err(first) if first.status() == Some(400) => ctx
                         .api
                         .call(Method::Put, &server_url, Some(tool_server_body(&id, &server, &key, true)))
                         .await
-                        .map_err(|e| (e, Some(first))),
+                        .map_err(|e| (e, Some(first.to_string()))),
                     Err(e) => Err((e, None)),
                 };
                 let written = match written {
@@ -963,17 +830,7 @@ impl Step for McpAgentTool {
         let connection = connection_url(ctx);
         let existing = ctx.api.get_opt(&connection).await?;
         if existing.as_ref().is_none_or(|c| !same_url(&text(c, "/properties/target"), &endpoint)) {
-            let entry = if existing.is_none() && !ctx.recorded(&connection)? {
-                Some(ctx.record_first(&Change::Created { label: format!("Foundry connection {}", connection_name(&id)), delete_url: connection.clone(), purge_url: None })?)
-            } else {
-                None
-            };
-            if let Err(e) = ctx.api.call(Method::Put, &connection, Some(connection_body(&endpoint))).await {
-                if let Some(entry) = entry {
-                    ctx.abandon(entry, &e)?;
-                }
-                return Err(e.to_string());
-            }
+            ctx.put_recorded(&connection, &format!("Foundry connection {}", connection_name(&id)), connection_body(&endpoint)).await?;
         }
 
         let agent_name = ctx.agent_name()?;

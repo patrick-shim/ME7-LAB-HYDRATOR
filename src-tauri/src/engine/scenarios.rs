@@ -18,6 +18,8 @@
 //!   and Defender for Cloud's sample alerts. Sent once by Hydrate; Send the
 //!   signals again sends a new set.
 
+use super::arm::{deleting, text, Group, GROUP_API};
+use super::deployment::{self, no_room, said_by_azure};
 use super::journal::{Change, Journal, StepState};
 use super::errors::summarize_error;
 use super::scenario_findings::{self as findings, FindingView, Names};
@@ -62,7 +64,6 @@ pub const RESET: &str = "scenarioReset";
 pub(super) const STORAGE_KEY: &str = "scenarioStorage";
 pub(super) const VAULT_KEY: &str = "scenarioVault";
 pub(super) const IP_KEY: &str = "scenarioPublicIp";
-const DEPLOY_API: &str = "api-version=2021-04-01";
 const PRICING_API: &str = "api-version=2024-01-01";
 const DEPLOYMENT: &str = "me7lab-scenario";
 /// The web server's sizes, cheapest first, with what the server costs a
@@ -112,8 +113,6 @@ const SSH_KEY: &str = "scenarioSshKey";
 const PRIVATE_CONTAINER_KEY: &str = "scenarioPrivateContainer";
 /// Azure's answer when a policy keeps storage containers private.
 const PUBLIC_ACCESS_REFUSED: &str = "PublicAccessNotPermitted";
-/// Azure's answers that mean no room for this size: another may still fit.
-const NO_ROOM: &[&str] = &["SkuNotAvailable", "AllocationFailed", "ZonalAllocationFailed", "OverconstrainedAllocationRequest", "OverconstrainedZonalAllocationRequest", "QuotaExceeded", "OperationNotAllowed"];
 /// Defender CSPM, a month, for each server, storage account and database of the subscription.
 pub const CSPM_USD: f64 = 5.11;
 const ATTACK_PATHS_LEARN: &str = "https://learn.microsoft.com/en-us/azure/defender-for-cloud/concept-attack-path";
@@ -133,7 +132,7 @@ fn rg_url(ctx: &StepCtx<'_>) -> String {
 
 /// The scenario's resource group's address, as its journal entry records it.
 pub fn group_url(subscription_id: &str, lab_id: &str) -> String {
-    format!("{ARM}/subscriptions/{subscription_id}/resourceGroups/{}?{DEPLOY_API}", rg_name(lab_id))
+    format!("{ARM}/subscriptions/{subscription_id}/resourceGroups/{}?{GROUP_API}", rg_name(lab_id))
 }
 
 /// The scenario's resource group's name on the lab's record.
@@ -147,7 +146,8 @@ pub(super) fn in_rg(ctx: &StepCtx<'_>, path: &str) -> String {
 }
 
 fn deployment_url(ctx: &StepCtx<'_>) -> String {
-    in_rg(ctx, &format!("Microsoft.Resources/deployments/{}?{DEPLOY_API}", super::naming::named(&ctx.lab.lab_id, DEPLOYMENT)))
+    let group = format!("{ARM}/subscriptions/{}/resourceGroups/{}", ctx.lab.subscription_id, rg_name(&ctx.lab.lab_id));
+    deployment::url(&group, &ctx.lab.lab_id, DEPLOYMENT)
 }
 
 pub fn vm_name(lab_id: &str) -> String {
@@ -191,15 +191,6 @@ pub fn unusable_ssh_key() -> String {
     format!("ssh-ed25519 {} me7lab-no-private-key", base64::engine::general_purpose::STANDARD.encode(blob))
 }
 
-fn text(value: &Value, pointer: &str) -> String {
-    value.pointer(pointer).and_then(Value::as_str).unwrap_or_default().to_owned()
-}
-
-/// Azure is deleting the resource group.
-fn deleting(group: &Value) -> bool {
-    text(group, "/properties/provisioningState").eq_ignore_ascii_case("Deleting")
-}
-
 // ---------------------------------------------------------------- cloud resources
 
 /// What the scenario costs a month with the web server as this size.
@@ -211,11 +202,6 @@ pub fn monthly_usd(size: &str) -> u32 {
 /// What the scenario costs a month at most: with the last size of the list.
 pub fn most_usd() -> u32 {
     SIZES.last().map_or(MONTHLY_USD, |(name, ..)| monthly_usd(name))
-}
-
-/// Azure refused the size for want of room or quota.
-pub fn no_room(answer: &str) -> bool {
-    NO_ROOM.iter().any(|code| answer.contains(code))
 }
 
 /// The sizes to try, in order. The web server's own size first when it is
@@ -364,49 +350,38 @@ impl ScenarioCloud {
     /// The scenario's resource group, the lab's and on its record from here
     /// on. False when it was not there and is new.
     async fn own_group(ctx: &StepCtx<'_>) -> Result<bool, String> {
-        let rg = rg_url(ctx);
         let id = &ctx.lab.lab_id;
-        let label = group_label(id);
-        let existing = ctx.api.get_opt(&rg).await?;
+        let group = Group {
+            name: rg_name(id), url: rg_url(ctx), label: group_label(id),
+            tags: json!({ (super::naming::tag(id)): id, (super::naming::named(id, "me7lab-scenario")): "cloud", "managed-by": super::naming::named(id, "Microsoft ME7 Lab Hydrator") }),
+        };
         // Decided by what Azure has, not by the record: a group the record
         // still lists may be gone (a run cut off before Azure made it, a
         // delete in the portal, or a delete Azure finished later).
-        match &existing {
-            Some(group) if deleting(group) => {
-                // Going away: the findings of the build before it, a reset
-                // asked for it and a set-up left to do on its web server no
-                // longer say that the scenario is there (`still_there`).
-                // Kept, they would leave Reset the scenario open, and once
-                // Azure has finished the delete that reset would build a new
-                // scenario without Hydrate's cost dialog. The web server's
-                // SSH key and what Azure refused at the build stay: they
-                // still hold if Azure ends the delete with the group there.
-                for key in [findings::SERVER_KEY, findings::FINDINGS_KEY, RESET] {
-                    ctx.journal.delete_output(id, key)?;
-                }
-                return Err(format!("Resource group {} is still being deleted. Choose Continue hydrating in a few minutes: the scenario is then built again.", rg_name(id)));
-            }
-            Some(group) if !ctx.recorded(&rg)? && super::naming::lab_of(group) != id => {
-                return Err(format!("Resource group {} exists but was not made by lab {id}. Delete or rename it in the Azure portal, then choose Continue hydrating.", rg_name(id)));
-            }
-            // A group left by an earlier run of this lab is the lab's: Dehydrate removes it too.
-            Some(_) => ctx.adopt(&label, &rg, None)?,
-            None => {
-                // A new group: nothing of an earlier one is kept, and there is
-                // nothing in it to reset.
-                for key in [SSH_KEY, findings::SERVER_KEY, findings::BLOCKED_KEY, findings::FINDINGS_KEY, RESET] {
-                    ctx.journal.delete_output(id, key)?;
-                }
-                let entry = if ctx.recorded(&rg)? { None } else { Some(ctx.record_first(&Change::Created { label, delete_url: rg.clone(), purge_url: None })?) };
-                if let Err(e) = ctx.api.call(Method::Put, &rg, Some(json!({ "location": ctx.lab.options.region, "tags": { (super::naming::tag(id)): id, (super::naming::named(id, "me7lab-scenario")): "cloud", "managed-by": super::naming::named(id, "Microsoft ME7 Lab Hydrator") } }))).await {
-                    if let Some(entry) = entry {
-                        ctx.abandon(entry, &e)?;
-                    }
-                    return Err(e.to_string());
-                }
+        let existing = ctx.api.get_opt(&group.url).await?;
+        if existing.as_ref().is_some_and(deleting) {
+            // Going away: the findings of the build before it, a reset
+            // asked for it and a set-up left to do on its web server no
+            // longer say that the scenario is there (`still_there`).
+            // Kept, they would leave Reset the scenario open, and once
+            // Azure has finished the delete that reset would build a new
+            // scenario without Hydrate's cost dialog. The web server's
+            // SSH key and what Azure refused at the build stay: they
+            // still hold if Azure ends the delete with the group there.
+            for key in [findings::SERVER_KEY, findings::FINDINGS_KEY, RESET] {
+                ctx.journal.delete_output(id, key)?;
             }
         }
-        Ok(existing.is_some())
+        let there = group.claim(ctx, existing.as_ref())?;
+        if !there {
+            // A new group: nothing of an earlier one is kept, and there is
+            // nothing in it to reset.
+            for key in [SSH_KEY, findings::SERVER_KEY, findings::BLOCKED_KEY, findings::FINDINGS_KEY, RESET] {
+                ctx.journal.delete_output(id, key)?;
+            }
+            group.make(ctx).await?;
+        }
+        Ok(there)
     }
 
     /// The names of the storage account and the key vault to build with.
@@ -424,7 +399,7 @@ impl ScenarioCloud {
         // A key vault deleted by hand keeps its name for 7 days in Azure's
         // recycle bin, so a vault made again takes a new name. One that is not
         // there yet, while Azure still builds the scenario, keeps its name.
-        if had_group && ctx.api.get_opt(&in_rg(ctx, &format!("Microsoft.KeyVault/vaults/{vault}?api-version=2023-07-01"))).await?.is_none() && !Self::being_built(ctx).await? {
+        if had_group && ctx.api.get_opt(&in_rg(ctx, &format!("Microsoft.KeyVault/vaults/{vault}?api-version=2023-07-01"))).await?.is_none() && !deployment::is_running(ctx, &deployment_url(ctx)).await? {
             vault = new_names(id).1;
         }
         Ok((storage, vault))
@@ -454,11 +429,6 @@ impl ScenarioCloud {
         Ok(said.join(" "))
     }
 
-    /// Whether Azure still works on the scenario's deployment.
-    async fn being_built(ctx: &StepCtx<'_>) -> Result<bool, String> {
-        Ok(ctx.api.get_opt(&deployment_url(ctx)).await?.is_some_and(|d| matches!(text(&d, "/properties/provisioningState").as_str(), "Running" | "Accepted" | "Creating")))
-    }
-
     /// Keeps what the deployment made known: the server's address and its
     /// identity's ids.
     fn keep_outputs(ctx: &StepCtx<'_>, deployment: &Value) -> Result<(), String> {
@@ -469,35 +439,6 @@ impl ScenarioCloud {
             }
         }
         Ok(())
-    }
-
-    /// How the deployment ended: Ok when built, else Azure's code and message.
-    async fn finish(ctx: &StepCtx<'_>, url: &str) -> Result<Result<Value, (String, String)>, String> {
-        let started = tokio::time::Instant::now();
-        loop {
-            super::stop::pause(&ctx.lab.lab_id, timing::POLL).await?;
-            let deployment = ctx.api.get(url).await?;
-            match text(&deployment, "/properties/provisioningState").as_str() {
-                "Succeeded" => return Ok(Ok(deployment)),
-                "Failed" | "Canceled" => return Ok(Err(Self::reasons(&deployment))),
-                _ if started.elapsed() > Duration::from_secs(30 * 60) => {
-                    return Err("The scenario's deployment is still running after 30 minutes. Choose Continue hydrating later to check again.".into());
-                }
-                _ => ctx.note(format!("Azure is building the scenario ({} min so far)…", started.elapsed().as_secs() / 60)),
-            }
-        }
-    }
-
-    /// Why the deployment failed: the first code, and every resource's reason.
-    fn reasons(deployment: &Value) -> (String, String) {
-        let errors = deployment.pointer("/properties/error").map(super::steps::deployment_errors).unwrap_or_default();
-        let code = errors.first().map(|(c, _)| c.clone()).unwrap_or_default();
-        let message = match errors.as_slice() {
-            [] => String::new(),
-            [(_, one)] => one.clone(),
-            many => many.iter().map(|(c, m)| format!("{c}: {m}")).collect::<Vec<_>>().join(" Also "),
-        };
-        (code, message)
     }
 
     /// What to tell when Azure refused the deployment for a reason other than room.
@@ -521,11 +462,11 @@ impl ScenarioCloud {
     async fn deploy(ctx: &StepCtx<'_>, storage: &str, vault: &str) -> Result<Value, String> {
         let id = &ctx.lab.lab_id;
         let region = &ctx.lab.options.region;
-        let template: Value = serde_json::from_str(&super::naming::named(&ctx.lab.lab_id, TEMPLATE)).map_err(|e| format!("Bad embedded template: {e}"))?;
+        let template = deployment::template(id, TEMPLATE)?;
         let url = deployment_url(ctx);
         // A deployment an earlier run started: see how it ends first.
-        if Self::being_built(ctx).await? {
-            match Self::finish(ctx, &url).await? {
+        if deployment::is_running(ctx, &deployment_url(ctx)).await? {
+            match deployment::ended(ctx, &url, &vm_name(id)).await? {
                 Ok(deployment) => return Ok(deployment),
                 Err((code, message)) if !no_room(&format!("{code} {message}")) && !message.contains(PUBLIC_ACCESS_REFUSED) => return Err(Self::failure(ctx, &code, &message)),
                 Err(_) => {}
@@ -543,15 +484,11 @@ impl ScenarioCloud {
         while let Some(size) = sizes.get(n) {
             let build = Build { size, storage, vault, ssh_key: &ssh_key, public_container };
             ctx.note(format!("Starting the Azure deployment of the Perception scenario ({}).", size.name));
-            let body = json!({ "properties": { "mode": "Incremental", "template": template, "parameters": parameters(id, region, &build) } });
-            let ended = match ctx.api.call(Method::Put, &url, Some(body)).await {
-                // Azure checks the size before it builds anything: a 400 names it.
-                Err(e) => Err((String::new(), e.to_string())),
-                Ok(_) => Self::finish(ctx, &url).await?,
-            };
-            match ended {
+            // The size decides the price, so it is noted before Azure is
+            // asked: a deployment that fails later leaves its server.
+            ctx.set_output(SIZE_KEY, &size.name)?;
+            match deployment::run(ctx, &url, &template, parameters(id, region, &build), &vm_name(id)).await? {
                 Ok(deployment) => {
-                    ctx.set_output(SIZE_KEY, &size.name)?;
                     let cost = monthly_usd(&size.name);
                     if cost > MONTHLY_USD {
                         ctx.note(format!("The web server runs as {}, the smallest size Azure had for this subscription in {region}: the scenario costs about US${cost} a month instead of US${MONTHLY_USD}.", size.name));
@@ -575,6 +512,7 @@ impl ScenarioCloud {
                 Err((code, message)) => return Err(Self::failure(ctx, &code, &message)),
             }
         }
+        ctx.journal.delete_output(id, SIZE_KEY)?;
         Err([
             format!("Azure had no room for any of the {} server sizes the scenario tries in {region} right now.", sizes.len()),
             "Azure said last:".to_owned(),
@@ -626,7 +564,7 @@ impl Step for ScenarioCloud {
 
     async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
         if !chosen(ctx) {
-            return super::mcp::not_chosen(ctx, &rg_url(ctx), "The Perception scenario");
+            return super::arm::not_chosen(ctx, &rg_url(ctx), "The Perception scenario");
         }
         let id = &ctx.lab.lab_id;
         match ctx.api.get_opt(&rg_url(ctx)).await? {
@@ -672,7 +610,7 @@ impl Step for ScenarioCloud {
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
         let id = ctx.lab.lab_id.clone();
         for namespace in ["Microsoft.Compute", "Microsoft.Network", "Microsoft.Storage", "Microsoft.KeyVault", "Microsoft.ManagedIdentity", "Microsoft.Security"] {
-            super::secops::register_provider(ctx, namespace).await?;
+            super::arm::register_provider(ctx, namespace).await?;
         }
         let had_group = Self::own_group(ctx).await?;
         let (storage, vault) = Self::names_to_use(ctx, had_group).await?;
@@ -824,7 +762,7 @@ impl Step for ScenarioDefender {
                 evidence: if still_on {
                     "Not chosen in Lab options. The Defender plans an earlier run turned on are still on for the subscription and bill every server, storage account and database in it: Save cost or Dehydrate turns them off, or choose the option again to use them.".into()
                 } else {
-                    super::mcp::NOT_CHOSEN.into()
+                    super::arm::NOT_CHOSEN.into()
                 },
             });
         }
@@ -858,7 +796,7 @@ impl Step for ScenarioDefender {
     }
 
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
-        super::secops::register_provider(ctx, "Microsoft.Security").await?;
+        super::arm::register_provider(ctx, "Microsoft.Security").await?;
         let sub = ctx.lab.subscription_id.clone();
         let mut turned = Vec::new();
         for (plan, name, body) in plans() {
@@ -970,14 +908,6 @@ fn area(region: &str) -> &'static str {
     } else {
         "other"
     }
-}
-
-/// What Azure answered, as the window shows it and closed as a sentence, to
-/// stand between the app's own sentences. An answer to a refused request is
-/// the API client's wording ("PUT /… returned 400 (…): …"): left as that
-/// before the advice, the advice would be cut off with it where it is shown.
-pub(crate) fn said_by_azure(message: &str) -> String {
-    super::closed(&super::readable_message(message))
 }
 
 /// The mark a reset leaves until it has finished, by the step it runs again.
@@ -1261,7 +1191,7 @@ impl Step for ScenarioSignals {
 
     async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
         if !chosen(ctx) {
-            return Ok(Inspection::Done { evidence: super::mcp::NOT_CHOSEN.into() });
+            return Ok(Inspection::Done { evidence: super::arm::NOT_CHOSEN.into() });
         }
         if let Some(at) = ctx.output(SIGNALS_AT)?.filter(|_| ctx.output(SEND_AGAIN).ok().flatten().is_none()) {
             let sent = ctx.output(SIGNALS_SENT)?.unwrap_or_default();

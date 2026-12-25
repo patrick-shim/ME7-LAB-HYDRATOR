@@ -1,7 +1,7 @@
 //! The Azure landing zone: the lab's resource group, its Log Analytics
 //! workspace, Entra logs sent there, and the budget alert.
 
-use super::s;
+use super::field;
 use crate::api::{Method, ARM};
 use crate::engine::journal::Change;
 use crate::engine::naming::{lab_of, named, tag};
@@ -36,7 +36,7 @@ impl Step for ResourceGroup {
                 if owned && !ctx.recorded(&url)? {
                     Inspection::Needed { changes: vec![format!("Continue with {}, already made for this lab (by an earlier run that was cut off, or on another computer)", ctx.lab.resource_group())] }
                 } else if owned {
-                    Inspection::Done { evidence: format!("{} exists in {}.", ctx.lab.resource_group(), s(&rg, "location")) }
+                    Inspection::Done { evidence: format!("{} exists in {}.", ctx.lab.resource_group(), field(&rg, "location")) }
                 } else {
                     Inspection::Blocked { reason: format!("{} exists but is not tagged for this lab.", ctx.lab.resource_group()) }
                 }
@@ -107,12 +107,16 @@ impl Step for LogAnalytics {
 
     async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
         Ok(match ctx.get_opt_registered(&Self::url(ctx)).await? {
-            Some(ws) if s(ws.get("properties").unwrap_or(&Value::Null), "provisioningState") == "Succeeded" => {
-                ctx.set_output("workspaceId", &s(&ws, "id"))?;
+            Some(ws) if field(ws.get("properties").unwrap_or(&Value::Null), "provisioningState") == "Succeeded" => {
+                ctx.set_output("workspaceId", &field(&ws, "id"))?;
                 Inspection::Done { evidence: "Workspace is provisioned.".into() }
             }
             Some(_) => Inspection::Needed { changes: vec!["Wait for the workspace to finish provisioning".into()] },
-            None => Inspection::Needed { changes: vec![format!("Create workspace {} (30-day retention)", ctx.lab.workspace_name())] },
+            None => {
+                let mut changes = vec![format!("Create workspace {} (30-day retention)", ctx.lab.workspace_name())];
+                changes.extend(crate::engine::plan::cost_again(ctx, self.info().est_monthly_usd)?);
+                Inspection::Needed { changes }
+            }
         })
     }
 
@@ -125,12 +129,12 @@ impl Step for LogAnalytics {
         let ws = match ctx.api.call(Method::Put, &Self::url(ctx), Some(body.clone())).await {
             // A subscription that never had a workspace: register, then again.
             Err(e) if e.to_string().contains("MissingSubscriptionRegistration") => {
-                crate::engine::secops::register_provider(ctx, "Microsoft.OperationalInsights").await?;
+                crate::engine::arm::register_provider(ctx, "Microsoft.OperationalInsights").await?;
                 ctx.api.call(Method::Put, &Self::url(ctx), Some(body)).await?
             }
             other => other?,
         };
-        ctx.set_output("workspaceId", &s(&ws, "id"))?;
+        ctx.set_output("workspaceId", &field(&ws, "id"))?;
         ctx.record(Change::Created {
             label: format!("Log Analytics workspace {}", ctx.lab.workspace_name()),
             // force=true skips the 14-day soft-delete so the name is reusable.

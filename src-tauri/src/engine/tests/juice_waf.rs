@@ -37,7 +37,7 @@ fn running_app() -> serde_json::Value {
     json!({ "location": "eastus2", "tags": { "e7lab": "abc123" }, "properties": {
         "provisioningState": "Succeeded",
         "configuration": { "ingress": { "fqdn": "e7lab-juice-waf.happy-sky.eastus2.azurecontainerapps.io" } },
-        "template": { "containers": [{ "image": crate::engine::juice::IMAGE }] }
+        "template": { "containers": [{ "image": crate::engine::juice::first_image() }] }
     } })
 }
 
@@ -195,7 +195,7 @@ impl crate::api::Api for ScriptedReads {
                 };
                 let mut body = body;
                 body["id"] = json!(crate::engine::juice_waf::arm_id(url));
-                return Ok(if written { crate::api::ApiResponse { status: 200, body, follow: None } } else { crate::api::ApiResponse { status: 404, body: serde_json::Value::Null, follow: None } });
+                return Ok(if written { crate::api::ApiResponse { status: 200, body, ..Default::default() } } else { crate::api::ApiResponse { status: 404, body: serde_json::Value::Null, ..Default::default() } });
             }
         }
         self.inner.send(method, url, body).await
@@ -788,4 +788,58 @@ async fn the_chosen_tiers_price_is_asked_about_before_the_first_run() {
     assert!(matches!(&step.inspection, Inspection::Needed { changes } if changes[0].starts_with("Runs after") && changes[1].starts_with("Cost: about US$342")), "{:?}", step.inspection);
     assert_eq!(step.info.est_monthly_usd, 342);
     assert!(remaining_cost(&planned, &[]).contains(&(step.info.title.to_owned(), 342)), "{:?}", remaining_cost(&planned, &[]));
+}
+
+/// The record says built, Azure has it no more: the window's reset does not
+/// build it all again without its price; it says to continue, and the step
+/// is to do again.
+#[tokio::test]
+async fn a_reset_of_what_azure_no_longer_has_asks_to_continue_hydrating() {
+    let reset = crate::commands::scenarios::reset_target_there;
+    let front_door = |tier: &str| json!({ "sku": { "name": format!("{tier}_AzureFrontDoor") } });
+    let answers = |found: &[(&str, serde_json::Value)]| {
+        let api = FakeApi::lenient();
+        for (part, body) in found {
+            api.expect(Method::Get, part, 200, body.clone());
+        }
+        api
+    };
+    let whole = [(PROFILE, front_door("Standard")), (POLICY, front_door("Standard")), (APP, running_app())];
+    for (action, step, there, gone) in [
+        ("waf-reset", juice_waf::STEP, answers(&whole), vec![answers(&whole[1..]), answers(&whole[..2])]),
+        ("reset", scenarios::CLOUD_STEP, answers(&[("resourceGroups/rg-", json!({ "id": "/x" }))]), vec![answers(&[])]),
+    ] {
+        let journal = Journal::in_memory().unwrap();
+        journal.set_step("abc123", step, StepState::Done, "Verified.").unwrap();
+        reset(&there, &journal, &waf_lab(), action).await.unwrap();
+        for api in gone {
+            journal.set_step("abc123", step, StepState::Done, "Verified.").unwrap();
+            let said = reset(&api, &journal, &waf_lab(), action).await.unwrap_err();
+            assert!(said.contains("Choose Continue hydrating") && said.contains("monthly cost first"), "{said}");
+            assert_eq!(journal.step_state("abc123", step).unwrap(), StepState::Pending, "{action}");
+        }
+    }
+    // The other tier chosen since, not hydrated yet: a reset would make
+    // Front Door again. The step stays built, and still bills as it did.
+    let journal = Journal::in_memory().unwrap();
+    journal.set_step("abc123", juice_waf::STEP, StepState::Done, "Verified.").unwrap();
+    let mut premium = waf_lab();
+    premium.options.juice_waf_tier = "premium".into();
+    let said = reset(&answers(&whole), &journal, &premium, "waf-reset").await.unwrap_err();
+    assert!(said.starts_with("Lab options asks for the other Azure Front Door tier"), "{said}");
+    assert_eq!(journal.step_state("abc123", juice_waf::STEP).unwrap(), StepState::Done);
+}
+
+/// The tier of a Front Door this computer finds is noted, so its price is
+/// the right one; one that cannot be read leaves what was noted.
+#[tokio::test]
+async fn the_tier_of_a_front_door_found_in_azure_is_noted() {
+    let journal = Journal::in_memory().unwrap();
+    let door = juice_waf::FrontDoor::of(&FakeApi::lenient(), &waf_lab()).await.unwrap();
+    let api = FakeApi::lenient();
+    api.expect(Method::Get, "profiles/", 200, json!({ "sku": { "name": "Premium_AzureFrontDoor" } }));
+    juice_waf::note_tier(&api, &journal, "abc123", &door).await.unwrap();
+    assert_eq!(journal.output("abc123", juice_waf::TIER_KEY).unwrap().as_deref(), Some("premium"));
+    juice_waf::note_tier(&FakeApi::lenient(), &journal, "abc123", &door).await.unwrap();
+    assert_eq!(journal.output("abc123", juice_waf::TIER_KEY).unwrap().as_deref(), Some("premium"));
 }

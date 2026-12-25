@@ -1,11 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { isPermissionGranted, sendNotification } from "@tauri-apps/plugin-notification";
+import { notify } from "../notify";
 import { useEvent } from "../events";
 import { t, tx } from "../i18n";
 import type { SignInNow, WaitingSignIn } from "../types";
 import { Icon, desktop, engineError } from "../ui";
-import { PRODUCT_NAME } from "../copy/taglines";
 
 /** Still not signed in by then: Windows or the Mac says so too, for a person in another app. */
 const REMIND_AFTER_MS = 30_000;
@@ -78,9 +77,7 @@ export function SignInDialog({ waiting }: { waiting: WaitingSignIn }) {
   }, []);
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      isPermissionGranted().then(granted => {
-        if (granted) sendNotification({ title: PRODUCT_NAME, body: t("Your Microsoft sign-in is waiting. Sign in in the browser window to go on.") });
-      }).catch(() => {});
+      notify(t("Your Microsoft sign-in is waiting. Sign in in the browser window to go on."));
     }, REMIND_AFTER_MS);
     return () => window.clearTimeout(timer);
   }, [waiting.endsAt]);

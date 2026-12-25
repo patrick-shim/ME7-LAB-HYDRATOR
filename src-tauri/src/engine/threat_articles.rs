@@ -17,7 +17,7 @@
 //! well, and what cannot be read starts nothing.
 
 use super::journal::Journal;
-use super::mcp::text;
+use super::arm::text;
 use super::perception_mcp::{Perception, SESSIONS_AT_ONCE};
 use super::scenario_view::PROTECT_THREAT;
 use crate::api::Api;

@@ -6,6 +6,7 @@
 //! agent or any lab's own user, nor a license a group gives (removing it
 //! from the user would free nothing).
 
+use super::answers::field;
 use super::journal::{Change, Entry, Journal};
 use super::steps::{self, Persona, PERSONAS};
 use super::{StepCtx, UndoOutcome};
@@ -35,10 +36,6 @@ pub(super) const SEAT_WAITS: [u64; 3] = [10, 20, 30];
 #[cfg(test)]
 pub(super) const SEAT_WAITS: [u64; 3] = [0; 3];
 
-fn s(value: &Value, key: &str) -> String {
-    value.get(key).and_then(Value::as_str).unwrap_or_default().to_owned()
-}
-
 /// A readable name for a license's part number.
 pub fn license_name(part: &str) -> String {
     let name = match part {
@@ -56,7 +53,7 @@ pub fn license_name(part: &str) -> String {
 /// The readable name of a license of this tenant, by its id.
 pub async fn name_of(api: &dyn Api, sku: &str) -> String {
     let part = match api.list(&format!("{GRAPH}/v1.0/subscribedSkus?$select=skuId,skuPartNumber")).await {
-        Ok(skus) => skus.iter().find(|x| s(x, "skuId").eq_ignore_ascii_case(sku)).map(|x| s(x, "skuPartNumber")).unwrap_or_default(),
+        Ok(skus) => skus.iter().find(|x| field(x, "skuId").eq_ignore_ascii_case(sku)).map(|x| field(x, "skuPartNumber")).unwrap_or_default(),
         Err(_) => String::new(),
     };
     license_name(&part)
@@ -149,12 +146,12 @@ pub const FROM_GROUP: &str = "Left as is: a group in the tenant gives this user 
 /// known, and the license counts as assigned to the user.
 pub fn only_from_group(user: &Value, sku: &str) -> bool {
     let Some(states) = user.get("licenseAssignmentStates").and_then(Value::as_array) else { return false };
-    let mut of_sku = states.iter().filter(|state| s(state, "skuId").eq_ignore_ascii_case(sku)).peekable();
+    let mut of_sku = states.iter().filter(|state| field(state, "skuId").eq_ignore_ascii_case(sku)).peekable();
     of_sku.peek().is_some() && of_sku.all(|state| state.get("assignedByGroup").is_some_and(|group| !group.is_null()))
 }
 
 pub fn holds(user: &Value, sku: &str) -> bool {
-    user.get("assignedLicenses").and_then(Value::as_array).is_some_and(|l| l.iter().any(|x| s(x, "skuId").eq_ignore_ascii_case(sku)))
+    user.get("assignedLicenses").and_then(Value::as_array).is_some_and(|l| l.iter().any(|x| field(x, "skuId").eq_ignore_ascii_case(sku)))
 }
 
 /// Whether the persona already holds the license. A persona not made yet
@@ -180,12 +177,12 @@ pub async fn plan(ctx: &StepCtx<'_>) -> Result<LicensePlan, String> {
     match ctx.api.list(&format!("{GRAPH}/v1.0/subscribedSkus?$select=skuId,skuPartNumber,prepaidUnits,consumedUnits,capabilityStatus")).await {
         Ok(skus) => match skus.iter().find(|s| s.get("skuId").and_then(Value::as_str).is_some_and(|id| id.eq_ignore_ascii_case(&sku))) {
             Some(found) => {
-                plan.sku_part_number = s(found, "skuPartNumber");
+                plan.sku_part_number = field(found, "skuPartNumber");
                 plan.name = license_name(&plan.sku_part_number);
                 let enabled = found.pointer("/prepaidUnits/enabled").and_then(Value::as_i64).unwrap_or(0);
                 let consumed = found.get("consumedUnits").and_then(Value::as_i64).unwrap_or(0);
                 plan.free = Some((enabled - consumed).max(0));
-                let status = s(found, "capabilityStatus");
+                let status = field(found, "capabilityStatus");
                 if ["Suspended", "Deleted", "LockedOut"].contains(&status.as_str()) {
                     plan.problem = format!("The {} licenses in this tenant are {} (their subscription ended or was not paid), so they cannot be given to lab users. Renew them in the Microsoft 365 admin center (Billing > Your products), or choose another license in Lab options, then choose Re-check.", plan.name, status.to_ascii_lowercase());
                 }
@@ -229,10 +226,10 @@ async fn admins(api: &dyn Api) -> Result<HashSet<String>, String> {
         .await
         .map_err(|e| format!("could not read who holds admin roles ({e})"))?
         .iter()
-        .map(|a| s(a, "principalId").to_ascii_lowercase())
+        .map(|a| field(a, "principalId").to_ascii_lowercase())
         .collect();
     match api.list(&format!("{GRAPH}/v1.0/roleManagement/directory/roleEligibilitySchedules")).await {
-        Ok(eligible) => ids.extend(eligible.iter().map(|a| s(a, "principalId").to_ascii_lowercase())),
+        Ok(eligible) => ids.extend(eligible.iter().map(|a| field(a, "principalId").to_ascii_lowercase())),
         // Eligible roles need Entra ID P2 to be read at all: a tenant without it has none.
         Err(e) if e.to_string().contains("AadPremiumLicenseRequired") => {}
         Err(e) => return Err(format!("could not read who can turn on an admin role ({e})")),
@@ -242,13 +239,13 @@ async fn admins(api: &dyn Api) -> Result<HashSet<String>, String> {
         Err(ApiError::NotFound(_)) => vec![],
         Err(e) => return Err(format!("could not read the groups that hold admin roles ({e})")),
     };
-    let admin_groups: Vec<String> = groups.iter().map(|g| s(g, "id").to_ascii_lowercase()).filter(|g| ids.contains(g)).collect();
+    let admin_groups: Vec<String> = groups.iter().map(|g| field(g, "id").to_ascii_lowercase()).filter(|g| ids.contains(g)).collect();
     for group in admin_groups {
         let members = api
             .list(&format!("{GRAPH}/v1.0/groups/{group}/transitiveMembers/microsoft.graph.user?$select=id"))
             .await
             .map_err(|e| format!("could not read the members of a group that holds an admin role ({e})"))?;
-        ids.extend(members.iter().map(|m| s(m, "id").to_ascii_lowercase()));
+        ids.extend(members.iter().map(|m| field(m, "id").to_ascii_lowercase()));
     }
     Ok(ids)
 }
@@ -265,7 +262,7 @@ pub async fn lenders(ctx: &StepCtx<'_>, sku: &str) -> Result<Vec<Lender>, String
     let admins = admins(api).await?;
     // An agent's user is listed with the people; its own list names them all.
     let agents: HashSet<String> = match api.list(&format!("{GRAPH}/v1.0/users/microsoft.graph.agentUser?$select=id")).await {
-        Ok(list) => list.iter().map(|u| s(u, "id").to_ascii_lowercase()).collect(),
+        Ok(list) => list.iter().map(|u| field(u, "id").to_ascii_lowercase()).collect(),
         // A tenant that does not know agent users yet has none.
         Err(e) if matches!(e.status(), Some(400 | 404)) => HashSet::new(),
         Err(e) => return Err(format!("could not list the tenant's agents ({e})")),
@@ -274,17 +271,17 @@ pub async fn lenders(ctx: &StepCtx<'_>, sku: &str) -> Result<Vec<Lender>, String
     let my_upn = ctx.lab.operator_upn.to_ascii_lowercase();
     let mut found = vec![];
     for user in &users {
-        let id = s(user, "id");
-        let upn = s(user, "userPrincipalName");
+        let id = field(user, "id");
+        let upn = field(user, "userPrincipalName");
         let key = id.to_ascii_lowercase();
         if id.is_empty()
             || key == me
             || upn.to_ascii_lowercase() == my_upn
             || admins.contains(&key)
             || agents.contains(&key)
-            || s(user, "@odata.type").contains("agentUser")
-            || s(user, "userType").eq_ignore_ascii_case("Guest")
-            || super::naming::id_after(&s(user, "employeeType"), "ME7 Lab ").is_some()
+            || field(user, "@odata.type").contains("agentUser")
+            || field(user, "userType").eq_ignore_ascii_case("Guest")
+            || super::naming::id_after(&field(user, "employeeType"), "ME7 Lab ").is_some()
             || upn.to_ascii_lowercase().starts_with("lab-")
         {
             continue;
@@ -292,19 +289,19 @@ pub async fn lenders(ctx: &StepCtx<'_>, sku: &str) -> Result<Vec<Lender>, String
         let disabled_plans = |value: &Value| -> Vec<String> { value.get("disabledPlans").and_then(Value::as_array).map(|p| p.iter().filter_map(Value::as_str).map(str::to_owned).collect()).unwrap_or_default() };
         let disabled = match user.get("licenseAssignmentStates").and_then(Value::as_array) {
             Some(states) => {
-                let states: Vec<&Value> = states.iter().filter(|st| s(st, "skuId").eq_ignore_ascii_case(sku)).collect();
+                let states: Vec<&Value> = states.iter().filter(|st| field(st, "skuId").eq_ignore_ascii_case(sku)).collect();
                 // Only a license given to the user alone frees a seat when removed.
                 if states.is_empty() || states.iter().any(|st| st.get("assignedByGroup").is_some_and(|g| !g.is_null())) {
                     continue;
                 }
                 disabled_plans(states[0])
             }
-            None => match user.get("assignedLicenses").and_then(Value::as_array).and_then(|l| l.iter().find(|x| s(x, "skuId").eq_ignore_ascii_case(sku))) {
+            None => match user.get("assignedLicenses").and_then(Value::as_array).and_then(|l| l.iter().find(|x| field(x, "skuId").eq_ignore_ascii_case(sku))) {
                 Some(assigned) => disabled_plans(assigned),
                 None => continue,
             },
         };
-        found.push(Lender { id, display_name: s(user, "displayName"), upn, enabled: user.get("accountEnabled").and_then(Value::as_bool).unwrap_or(true), disabled_plans: disabled });
+        found.push(Lender { id, display_name: field(user, "displayName"), upn, enabled: user.get("accountEnabled").and_then(Value::as_bool).unwrap_or(true), disabled_plans: disabled });
     }
     found.sort_by(|a, b| a.enabled.cmp(&b.enabled).then_with(|| a.display_name.to_lowercase().cmp(&b.display_name.to_lowercase())));
     Ok(found)

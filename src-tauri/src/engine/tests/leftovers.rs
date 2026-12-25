@@ -445,3 +445,26 @@ fn a_leftover_s_label_is_the_one_the_window_looks_for() {
     // Front Door's own label is the one the fixture's last row is written after.
     assert!(crate::engine::juice_waf::FrontDoor::open_to("abc123", "")[0].label().starts_with(crate::engine::sweep::FRONT_DOOR));
 }
+
+/// Azure keeps the network of DVWA and WebGoat in a group of its own, which
+/// carries the lab's tag: while their group is on record it is part of the
+/// lab, and Find leftovers must not offer to delete it.
+#[tokio::test]
+async fn azures_own_group_of_the_apps_is_a_leftover_only_without_theirs() {
+    let id = "261226-0930";
+    let mut lab = lab();
+    lab.lab_id = id.into();
+    let group = format!("rg-me7lab-{id}-targets-azure");
+    let found = |journal: Journal| {
+        let (lab, group) = (lab.clone(), group.clone());
+        async move {
+            let api = FakeApi::lenient();
+            api.expect(Method::Post, "Microsoft.ResourceGraph", 200, json!({ "data": [{ "id": format!("/subscriptions/{SUB}/resourceGroups/{group}"), "name": group, "type": "microsoft.resources/subscriptions/resourcegroups", "resourceGroup": group, "state": "Succeeded", "lab": id }] }));
+            super::sweep::find(&lab, &api, &journal).await.unwrap().leftovers.iter().any(|l| l.name == group)
+        }
+    };
+    assert!(found(Journal::in_memory().unwrap()).await, "left behind: found");
+    let journal = Journal::in_memory().unwrap();
+    journal.record(id, "targets-network", &Change::Created { label: "Resource group".into(), delete_url: crate::engine::targets::group_url(&lab.subscription_id, id), purge_url: None }).unwrap();
+    assert!(!found(journal).await, "part of a running lab: not named");
+}

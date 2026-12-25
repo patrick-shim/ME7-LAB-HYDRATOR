@@ -105,7 +105,7 @@ fn api_version_retired(code: &str, message: &str) -> bool {
         }
 }
 
-const RETIRED_API: &str = "Azure no longer takes the API version this version of the app uses for it: choose Check for updates, then try again.";
+const RETIRED_API: &str = "Azure no longer takes the API version this version of the app uses for it: on App settings, choose Check for updates, then try again.";
 
 /// One readable sentence from an API error, without URLs, paths or JSON,
 /// and with the next action for a refused sign-in, a missing permission or
@@ -207,7 +207,8 @@ pub fn summarize_error(error: &str) -> String {
 /// address (Azure behind a proxy the app cannot use, Exchange, a lab
 /// resource's new name still reaching DNS) stops just its step; a real loss
 /// shows at the next Graph call. The same for the sign-in: only Microsoft
-/// Graph's ends everything. A sign-in that ended for Foundry, Azure or
+/// Graph's ends everything, whether it ended, is blocked (Conditional
+/// Access), or its app registration is gone. A sign-in that ended for Foundry, Azure or
 /// Exchange fails just what needs it, so a Dehydrate still removes the rest
 /// (the billable resource group among it).
 pub(crate) fn access_lost(error: &str) -> bool {
@@ -220,4 +221,6 @@ pub(crate) fn access_lost(error: &str) -> bool {
         || error.contains("You were signed out")
         || error.contains(r"Microsoft refused the sign-in token for https://graph.microsoft.com")
         || error.contains(&format!("{} for Microsoft Graph", crate::auth::SIGN_IN_AGAIN))
+        || crate::auth::graph_blocked(error)
+        || crate::auth::is_app_missing(error)
 }

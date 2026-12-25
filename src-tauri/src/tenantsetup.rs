@@ -341,8 +341,13 @@ where
     let mut deleted = Vec::new();
     let kept_here = |a: &Value| keep.iter().any(|k| k.eq_ignore_ascii_case(&text(a, "appId")));
     for app in tagged.iter().filter(|a| text(a, "appId") != app_id && !kept_here(a)) {
-        if !matches!(earlier_refusal(api, app, me).await, Ok("")) {
-            continue;
+        match earlier_refusal(api, app, me).await {
+            Ok("") => {}
+            Ok(_) => continue,
+            Err(e) => {
+                progress(format!("Could not check whether the earlier lab app registration {} is still used ({e}), so it was left in place. If nobody uses it, delete it under App registrations in the Entra admin center.", text(app, "appId")));
+                continue;
+            }
         }
         let id = text(app, "id");
         match api.delete(&url(&format!("applications/{id}"))).await {
@@ -406,7 +411,7 @@ fn graph_service<F: FnMut(String)>(sp: &Value, graph_scopes: &[&str], progress: 
     }
     if service.permissions.is_empty() {
         let known = array(sp, "oauth2PermissionScopes").iter().filter(|s| !text(s, "value").is_empty()).count();
-        return Err(ApiError::Failed(format!("None of the requested Microsoft Graph permissions were found ({known} known in this tenant).")));
+        return Err(ApiError::failed(format!("None of the requested Microsoft Graph permissions were found ({known} known in this tenant).")));
     }
     Ok(service)
 }
@@ -421,21 +426,23 @@ where
     // Microsoft Foundry agents (data plane https://ai.azure.com), and
     // Microsoft Defender EASM's data plane, for the lab's EASM option: added
     // to the tenant when they are not there.
-    let addable: [(&'static str, &[&str], &str, &str); 2] = [
+    let addable: [(&'static str, &str, &[&str], &str, &str); 2] = [
         (
             FOUNDRY_APP,
+            "Microsoft Foundry",
             &["user_impersonation"],
             "Microsoft Foundry is not available in this tenant; skipping its permission.",
             "Microsoft Foundry was just added to this tenant and its permission cannot be read yet. Choose Set up this tenant again in a minute, so the lab can create its Foundry agent.",
         ),
         (
             EASM_APP,
+            "Microsoft Defender EASM",
             &EASM_SCOPES,
             "Microsoft Defender EASM is not available in this tenant; skipping its permission.",
             "Microsoft Defender EASM was just added to this tenant and its permissions cannot be read yet. Choose Set up this tenant again in a minute, so the lab can run EASM discovery.",
         ),
     ];
-    for (app, names, not_available, not_readable_yet) in addable {
+    for (app, name, names, not_available, not_readable_yet) in addable {
         let sp = match get_sp(api, app).await? {
             Some(sp) => Ok(sp),
             None => add_sp(api, app, pause).await,
@@ -443,7 +450,9 @@ where
         match sp.map(|sp| Service::of(app, &sp, names)) {
             Ok(service) if service.permissions.is_empty() => progress(not_readable_yet.into()),
             Ok(service) => services.push(service),
-            Err(_) => progress(not_available.into()),
+            // Microsoft knows no such application: its service is not offered here.
+            Err(e) if matches!(e.status(), Some(400 | 404)) => progress(not_available.into()),
+            Err(e) => progress(format!("Could not add the permissions for {name}: {} Choose Set up this tenant again to try once more.", crate::engine::closed(&e.to_string()))),
         }
     }
     // Perception's MCP server, to start pen tests from the app: the tenant
@@ -483,7 +492,7 @@ where
     if tagged && why != "you are not an owner" {
         // The lab's own registration, changed since: a second one would
         // leave this one (and your consent to it) behind.
-        return Err(ApiError::Failed(format!(
+        return Err(ApiError::failed(format!(
             "The lab's app registration {} ({}) was changed after tenant setup made it: {why}. Undo that change under App registrations in the Entra admin center, or delete the registration there, then choose Set up this tenant again.",
             text(&app, "appId"),
             text(&app, "displayName")

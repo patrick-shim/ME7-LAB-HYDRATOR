@@ -1,17 +1,18 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { dateLocale, sentences, t, tx } from "../i18n";
-import { HuntingQueries } from "../HydratePage";
-import { Icon, desktop, engineError, openLink } from "../ui";
+import { HuntingQueries } from "../components/HuntingQueries";
+import { Icon, engineError, openLink } from "../ui";
 import type { RunOperation } from "../lab-view";
 import { useScenario } from "../lab-reads";
 import { ALERTS_URL, groupUrl } from "../lab-links";
 import { MissingPermissions } from "../components/MissingPermissions";
 import { NeedSignIn, ReadProblem } from "../components/PageParts";
 import { Confirm, OptionOff, Part, PracticeHeading, Row, StateChip, type PracticeProps } from "../components/Practice";
+import { ProductChip, SignalItems } from "../components/SignalItems";
 import { ALERT_KINDS } from "../components/scenario-states";
 import { practiceState } from "./states";
-import type { SignalAlerts } from "../types";
+import type { SignalAlerts, SignalItem } from "../types";
 
 /** Try the lab > Threat signals: send test alerts, find them in Defender, and set the scenario up again. */
 export function SignalsPage({ lab, signedIn, operation, locked, why, runOperation, onConnect, onOptions, onError }: PracticeProps & { runOperation: RunOperation }) {
@@ -38,9 +39,9 @@ export function SignalsPage({ lab, signedIn, operation, locked, why, runOperatio
     {view && <>
       <Part name="ready">
         <Row title={t("Scenario resources")} text={view.resourceGroup}><StateChip state={practiceState("signals", lab, null, view)} /></Row>
-        <Row title={t("Last set of signals")} text={sentences(view.signalsAt
+        <Row title={t("Last set of signals")} text={view.signalsAt
           ? t("Last sent {time}.", { time: view.signalsAt })
-          : t("Not sent yet. Hydrate sends them once the scenario is built."), view.signals && tx(view.signals))} />
+          : t("Not sent yet. Hydrate sends them once the scenario is built.")} />
         {view.signalProblems && <div className="notice turn" role="status"><Icon name="warning" size={17} /><div>{sentences(t("Not everything in the last set went out."), tx(view.signalProblems))}</div></div>}
         {view.resetUnfinished && <div className="notice turn" role="status"><Icon name="warning" size={17} /><div>{t("The last reset of the scenario did not finish, so some findings may not be set up again yet. Choose Reset the scenario again, or Continue hydrating on Hydrate, to finish it.")}</div></div>}
         {view.setUpUnfinished && <div className="notice turn" role="status"><Icon name="warning" size={17} /><div>{t("The scenario is built, but the set-up of its web server did not run through, so the findings on the server are not there yet. Choose Continue hydrating on Hydrate to run the set-up again.")}</div></div>}
@@ -48,7 +49,11 @@ export function SignalsPage({ lab, signedIn, operation, locked, why, runOperatio
       </Part>
 
       <Part name="try">
-        <p className="panel-copy">{t("Each set raises a test alert on the lab VM, asks Defender for Cloud for sample alerts and mails you a harmless test phish to report in Outlook (Report > Report phishing). Alerts reach the Defender portal in about 10 minutes. Send a new set before each demo.")}</p>
+        <p className="panel-copy">{t("Each set sends the signals below, each for a different Defender product. All their alerts come together in the Defender portal. Send a new set before each demo.")}</p>
+        <SignalItems items={view.signalItems} sentAt={view.signalsAt} />
+        <p className="panel-copy">{view.identity
+          ? t("Defender for Identity (MDI) has signals of its own: send them on Active Directory.")
+          : t("Signals for Defender for Identity (MDI) need the lab's Active Directory, which is off in Lab options.")}</p>
         <Confirm open={asking === "signals"} label={t("Send the signals again")} disabled={locked} onStart={() => void run("signals")} onCancel={() => setAsking(null)}>
           {t("This runs the detection test on the lab VM again (starting it if it is stopped), asks Defender for Cloud for new sample alerts and mails you a new test phish. It takes 2 to 5 minutes.")}
         </Confirm>
@@ -58,7 +63,7 @@ export function SignalsPage({ lab, signedIn, operation, locked, why, runOperatio
       </Part>
 
       <Part name="results">
-        {view.signalsAt ? <AlertsCheck key={view.signalsAt} labId={lab.labId} disabled={locked} why={why} /> : <p className="panel-copy">{t("Once a set was sent, check here which of its alerts Defender shows.")}</p>}
+        {view.signalsAt ? <AlertsCheck key={view.signalsAt} items={view.signalItems} labId={lab.labId} disabled={locked} why={why} /> : <p className="panel-copy">{t("Once a set was sent, check here which of its alerts Defender shows.")}</p>}
         {view.queries.length > 0 && <HuntingQueries queries={view.queries} open={false} onError={onError} />}
         <Confirm open={asking === "reset"} label={t("Reset the scenario")} icon="undo" disabled={locked} onStart={() => void run("reset")} onCancel={() => setAsking(null)}>
           {t("Reset sets the scenario's findings up again, undoing any fix you or Perception made. What this subscription's Azure Policy does not allow stays not set up. It takes 5 to 15 minutes and costs nothing extra: the scenario's resources stay the ones you already pay for.")}
@@ -74,7 +79,7 @@ export function SignalsPage({ lab, signedIn, operation, locked, why, runOperatio
 }
 
 /** Threat signals > Check the alerts: which of the last set's alerts Defender shows yet. */
-export function AlertsCheck({ labId, disabled, why }: { labId: string; disabled: boolean; why?: string }) {
+export function AlertsCheck({ items, labId, disabled, why }: { items: SignalItem[]; labId: string; disabled: boolean; why?: string }) {
   const [alerts, setAlerts] = useState<SignalAlerts | null>(null);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
@@ -82,6 +87,7 @@ export function AlertsCheck({ labId, disabled, why }: { labId: string; disabled:
     setBusy(true); setProblem(null);
     try { setAlerts(await invoke<SignalAlerts>("scenario_alerts", { labId })); } catch (value) { setProblem(engineError(value)); } finally { setBusy(false); }
   }
+  const product = (kind: string) => items.find(item => item.id === kind);
   const time = (value: string) => new Date(value).toLocaleString(dateLocale(), { dateStyle: "medium", timeStyle: "short" });
   return <div className="alerts-check">
     <div className="form-actions">
@@ -89,7 +95,7 @@ export function AlertsCheck({ labId, disabled, why }: { labId: string; disabled:
     </div>
     {problem && <div className="notice turn" role="status"><Icon name="warning" size={17} /><div>{tx(problem)}</div></div>}
     {alerts && <ul className="alerts-list" role="status">{alerts.kinds.map(item => <li key={item.kind}>
-      <Icon name={item.count > 0 || item.earlier > 0 ? "check" : "hourglass"} size={13} /> <strong>{t(ALERT_KINDS[item.kind].name)}</strong>{": "}
+      <Icon name={item.count > 0 || item.earlier > 0 ? "check" : "hourglass"} size={13} /> {product(item.kind) && <ProductChip {...product(item.kind)!} />} <strong>{t(ALERT_KINDS[item.kind].name)}</strong>{": "}
       {item.count > 0
         ? (item.count === 1 ? t("1 alert") : t("{count} alerts", { count: item.count })) + (item.last ? " " + t("(newest {time})", { time: time(item.last) }) : "")
         : item.earlier > 0 && item.last

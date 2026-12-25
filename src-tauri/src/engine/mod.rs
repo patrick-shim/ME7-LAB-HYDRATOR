@@ -28,12 +28,18 @@ pub mod activity {
 }
 pub mod journal;
 pub mod ledger;
+pub mod answers;
+pub mod arm;
 pub mod agentchat;
 pub mod ai_agents;
+pub mod container_apps;
+mod deployment;
+pub mod dns;
 pub mod foundry;
 pub mod governance;
 pub mod easm;
 pub mod exposure;
+pub mod ownership;
 pub mod perception_mcp;
 pub mod juice;
 pub mod juice_waf;
@@ -41,11 +47,13 @@ pub mod targets;
 pub mod licenses;
 pub mod playbooks;
 pub mod preflight;
+mod probe;
 pub mod mcp;
 pub mod naming;
 pub mod perception;
 pub mod perception_cost;
 pub mod perception_evidence;
+pub mod perception_ready;
 pub mod published;
 pub mod scenarios;
 pub mod scenario_alerts;
@@ -55,6 +63,7 @@ pub mod scenario_view;
 pub mod gsa;
 pub mod identity;
 pub mod secops;
+pub mod signal_items;
 pub mod steps;
 pub mod stop;
 pub mod sweep;
@@ -62,10 +71,12 @@ pub mod vm_agents;
 
 // The engine's own parts, one file each. What the app, the command line and
 // the steps use from them is named here.
+mod adoption;
 mod billable;
 mod errors;
 mod plan;
 mod removal;
+mod report;
 mod runner;
 mod teardown;
 mod tenant_wide;
@@ -80,16 +91,18 @@ pub use runner::{blocked_steps, confirm_guided, hydrate, mark_interrupted, StepU
 use teardown::halt_reason;
 #[cfg(test)]
 pub use teardown::dehydrate;
-pub use teardown::{
-    adopt_lab_grants, unread_group, Adoption, dehydrate_preview, not_clean, not_removed, not_searched, only_kept_left, record_not_removed, setup_removal_blocker, unchecked_billing, unchecked_grants, DehydrateReport, Pass, Residual,
-    kept_and_billing, kept_by_choice, perception_kept, ResidualKind, Teardown, KEPT_BILLING, LEFT_ON, NOT_REMOVED_KEY, NOT_SEARCHED_KEY, STILL_DELETING_KEY, PERCEPTION_OUT_OF_VIEW_START, UNCHECKED,
+pub use adoption::{adopt_lab_grants, unchecked_billing, unchecked_grants, unread_group, Adoption};
+pub use report::{
+    kept_and_billing, kept_by_choice, not_removed, not_searched, perception_kept, record_not_removed, DehydrateReport, Residual, ResidualKind, KEPT_BILLING, LEFT_ON, NOT_REMOVED_KEY,
+    NOT_SEARCHED_KEY, PERCEPTION_OUT_OF_VIEW_START, STILL_DELETING_KEY, UNCHECKED,
 };
+pub use teardown::{dehydrate_preview, not_clean, only_kept_left, setup_removal_blocker, Pass, Teardown};
 pub use tenant_wide::{is_tenant_wide, is_tenant_wide_step, kept_steps, not_shown, subscription_switch_blocker, tenant_wide_entries, tenant_wide_items, unasked, TenantWideItem};
 use removal::{leftover_still_deleting, wait_for_leftovers};
 use undo::{remove_object, UndoOutcome, POLL};
 pub use undo::{DEVICE_DELETE_REFUSED, ENTRA_DEVICES, STILL_DELETING};
 
-use crate::api::{Api, ApiError};
+use crate::api::{Api, ApiError, Method};
 use async_trait::async_trait;
 use journal::{Change, Journal};
 use serde::{Deserialize, Serialize};
@@ -365,6 +378,21 @@ impl StepCtx<'_> {
         Ok(())
     }
 
+    /// Writes an ARM resource, on the lab's record before Azure is asked, so
+    /// Dehydrate removes it whatever happens next; off the record again only
+    /// when Azure refused to make it.
+    pub async fn put_recorded(&self, url: &str, label: &str, body: serde_json::Value) -> Result<serde_json::Value, ApiError> {
+        let entry = match self.recorded(url).map_err(ApiError::failed)? {
+            true => None,
+            false => Some(self.record_first(&Change::Created { label: label.to_owned(), delete_url: url.to_owned(), purge_url: None }).map_err(ApiError::failed)?),
+        };
+        let written = self.api.call(Method::Put, url, Some(body)).await;
+        if let (Some(entry), Err(e)) = (entry, &written) {
+            self.abandon(entry, e).map_err(ApiError::failed)?;
+        }
+        written
+    }
+
     /// Records an object about to be created under a name that finds it
     /// again (see `Change::Pending`). Call `created` with its id afterwards.
     pub fn pending(&self, label: &str, find_url: &str, name: Option<(&str, &str)>, delete_url: &str, purge_url: Option<&str>) -> Result<i64, String> {
@@ -505,8 +533,22 @@ pub trait Step: Send + Sync {
     fn block_ends_run(&self, _reason: &str) -> bool {
         false
     }
+    /// A step the run works through that changes nothing itself: once what it
+    /// found is put right, Check now is all it takes.
+    fn only_checks(&self) -> bool {
+        false
+    }
+    /// What a step that only checks asks for now, given what the plan's read
+    /// found: the last run's words may name what has been put right since.
+    fn asks(&self, _found: &Inspection) -> Option<String> {
+        None
+    }
+    /// The portal clicks for this step, given what the plan's read found.
+    fn guide(&self, _found: &Inspection) -> Vec<guides::GuideItem> {
+        guides::for_step(self.info().id)
+    }
     /// DNS records the user adds for this step, with what public DNS shows now.
-    async fn records(&self, _ctx: &StepCtx<'_>) -> Result<Vec<juice::DnsRecord>, String> {
+    async fn records(&self, _ctx: &StepCtx<'_>) -> Result<Vec<dns::DnsRecord>, String> {
         Ok(Vec::new())
     }
     /// What the step asks while it waits for the user, when not a portal task.

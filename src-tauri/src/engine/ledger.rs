@@ -6,6 +6,7 @@
 //! it can offer to undo them too. The list is a pointer, never proof: each
 //! grant is checked before it is recorded.
 
+use super::answers::field;
 use super::errors::{closed, readable_message};
 use super::journal::{Change, Entry, Journal, GRANTS_TO_CHECK};
 use super::licenses::{self, Lender};
@@ -24,10 +25,6 @@ const MAX_LEN: usize = 1800;
 
 /// Kept with the grants to check when the list itself could not be read.
 const LIST_UNREAD: &str = "list-unread";
-
-fn s(value: &Value, key: &str) -> String {
-    value.get(key).and_then(Value::as_str).unwrap_or_default().to_owned()
-}
 
 /// The list entry for a recorded change, if it is a grant without a mark:
 /// `o:<role>:<principal>` for your directory role, `a:<id>` for an agent's
@@ -77,7 +74,7 @@ async fn read(api: &dyn Api, group: &str) -> Result<Vec<String>, String> {
 /// The list, or nothing when the group has no list yet (a new or rebuilt group).
 async fn read_list(api: &dyn Api, group: &str) -> Result<Option<Vec<String>>, String> {
     let found = api.get_opt(&extension_url(group)).await.map_err(|e| format!("Could not read the lab's list of grants: {e}"))?;
-    Ok(found.map(|e| s(&e, "made").split_whitespace().map(str::to_owned).collect()))
+    Ok(found.map(|e| field(&e, "made").split_whitespace().map(str::to_owned).collect()))
 }
 
 /// The keys that fit in one extension, in order, and how many did not.
@@ -299,7 +296,7 @@ impl Adopting<'_> {
                     if name.is_none() {
                         name = Some(licenses::name_of(self.api, sku).await);
                     }
-                    let lender = Lender { id: user.to_owned(), display_name: s(&found_user, "displayName"), upn: s(&found_user, "userPrincipalName"), enabled: true, disabled_plans: vec![] };
+                    let lender = Lender { id: user.to_owned(), display_name: field(&found_user, "displayName"), upn: field(&found_user, "userPrincipalName"), enabled: true, disabled_plans: vec![] };
                     let change = licenses::borrow_change(&lender, sku, name.as_deref().unwrap_or_default());
                     crate::engine::activity::note(&self.lab.lab_id, "licenses", &format!("{} was borrowed by this lab on another computer: recorded here too, so Dehydrate gives it back.", change.label()));
                     self.journal.record(&self.lab.lab_id, "licenses", &change)?;
@@ -416,13 +413,13 @@ impl Adopting<'_> {
                     Grant::GraphPermission(permission) => {
                         let Some((graph_id, roles)) = &graph else { continue };
                         let Some(app_role) = roles.iter().find(|(name, _)| name == permission).map(|(_, id)| id.clone()) else { continue };
-                        (assignments.iter().filter(|a| s(a, "appRoleId") == app_role && s(a, "resourceId") == *graph_id).collect::<Vec<_>>(), format!("{GRAPH}/v1.0/servicePrincipals/{holder_id}/appRoleAssignments/"))
+                        (assignments.iter().filter(|a| field(a, "appRoleId") == app_role && field(a, "resourceId") == *graph_id).collect::<Vec<_>>(), format!("{GRAPH}/v1.0/servicePrincipals/{holder_id}/appRoleAssignments/"))
                     }
-                    Grant::Directory { role, .. } => (assignments.iter().filter(|a| s(a, "roleDefinitionId") == role).collect(), format!("{GRAPH}/v1.0/roleManagement/directory/roleAssignments/")),
+                    Grant::Directory { role, .. } => (assignments.iter().filter(|a| field(a, "roleDefinitionId") == role).collect(), format!("{GRAPH}/v1.0/roleManagement/directory/roleAssignments/")),
                     Grant::Azure { .. } | Grant::Workspace { .. } => continue,
                 };
                 for a in wanted {
-                    let id = s(a, "id");
+                    let id = field(a, "id");
                     let key = format!("{kind}{id}");
                     if !agent_keys.iter().any(|k| **k == key) {
                         continue;
@@ -456,7 +453,7 @@ async fn operator_role(lab: &LabContext, api: &dyn Api, role: &str, principal: &
     let Some(definition) = api.get_opt(&format!("{GRAPH}/v1.0/roleManagement/directory/roleDefinitions/{role}?$select=displayName")).await.map_err(|e| e.to_string())? else {
         return Ok(Check::NotLab);
     };
-    let name = s(&definition, "displayName");
+    let name = field(&definition, "displayName");
     if !steps::OPERATOR_ROLES.contains(&name.as_str()) {
         return Ok(Check::NotLab);
     }
@@ -489,13 +486,13 @@ pub(super) async fn given_by(api: &dyn Api, principal: &str, role: &str) -> Resu
         .map_err(|e| e.to_string())?;
     let mut notes = Vec::new();
     for schedule in &schedules {
-        let request = s(schedule, "createdUsing");
+        let request = field(schedule, "createdUsing");
         if request.is_empty() || !is_id(&request) {
             notes.push(None);
             continue;
         }
         let made = api.get_opt(&format!("{GRAPH}/v1.0/roleManagement/directory/roleAssignmentScheduleRequests/{request}")).await.map_err(|e| e.to_string())?;
-        notes.push(made.map(|r| s(&r, "justification")));
+        notes.push(made.map(|r| field(&r, "justification")));
     }
     Ok(notes)
 }
@@ -505,8 +502,8 @@ async fn display_name(api: &dyn Api, principal: &str) -> String {
         .await
         .ok()
         .flatten()
-        .map(|d| match s(&d, "userPrincipalName") {
-            upn if upn.is_empty() => s(&d, "displayName"),
+        .map(|d| match field(&d, "userPrincipalName") {
+            upn if upn.is_empty() => field(&d, "displayName"),
             upn => upn,
         })
         .filter(|n| !n.is_empty())

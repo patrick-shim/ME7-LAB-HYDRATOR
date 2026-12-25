@@ -1,9 +1,9 @@
 import type { KeyboardEvent } from "react";
 import { labLabel, type Page } from "../lab-view";
 import { Icon } from "../ui";
-import { T, mark, sentences, t } from "../i18n";
+import { mark, sentences, t } from "../i18n";
 import { LABS_PAGE, MENU } from "../menu";
-import { AUTHOR, PRODUCT_NAME, PRODUCT_TAGLINE } from "../copy/taglines";
+import { AUTHOR, PRODUCT_NAME, PRODUCT_TAGLINE, TEAM } from "../copy/taglines";
 import { Logo } from "./Logo";
 import type { LabProfile } from "../types";
 
@@ -14,7 +14,7 @@ export function nextNeed(reachable: Set<Page>): string | null {
   return reachable.has("overview") ? null : mark("Save lab options first.");
 }
 
-/** The left menu: the lab picker on top, then the pages in their groups. */
+/** The left menu: the lab picker on top, then the pages in their groups. The credit stays in view below them, in English in every language. */
 export function Sidebar({ labs, lab, page, reachable, building, attention, version, onLab, onGo }: {
   labs: LabProfile[]; lab: LabProfile | null; page: Page; reachable: Set<Page>;
   /** Hydrate runs now. */
@@ -42,7 +42,7 @@ export function Sidebar({ labs, lab, page, reachable, building, attention, versi
         })}
       </div>)}
     </nav>
-    <div className="credit"><T text="Designed and built by {author}" author={<strong>{AUTHOR}</strong>} /><span>{t("Version {version}", { version })}</span></div>
+    <div className="credit">Designed and built by <strong>{AUTHOR}</strong><span>{TEAM}</span><span>Version {version}</span></div>
   </aside>;
 }
 

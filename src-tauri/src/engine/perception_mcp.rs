@@ -7,7 +7,7 @@
 //! Perception.Operate.All.
 
 use super::exposure;
-use super::mcp::text;
+use super::arm::text;
 use crate::api::{Api, ApiError, Method, MCP_VERSION, PERCEPTION_MCP};
 use serde_json::{json, Value};
 
@@ -43,7 +43,7 @@ impl<'a> Perception<'a> {
         self.asked += 1;
         let answer = self.api.call(Method::Post, PERCEPTION_MCP, Some(json!({ "jsonrpc": "2.0", "id": self.asked, "method": method, "params": params }))).await?;
         if let Some(error) = answer.get("error") {
-            return Err(ApiError::Failed(format!("Perception answered: {}", crate::api::clip(&text(error, "/message"), 400))));
+            return Err(ApiError::failed(format!("Perception answered: {}", crate::api::clip(&plain(&text(error, "/message")), 400))));
         }
         answer.get("result").cloned().ok_or_else(|| ApiError::Failed("Perception's answer held no result.".into()))
     }
@@ -52,7 +52,7 @@ impl<'a> Perception<'a> {
         let result = self.request("tools/call", json!({ "name": name, "arguments": arguments })).await?;
         let said = text(&result, "/content/0/text");
         if result.get("isError").and_then(Value::as_bool) == Some(true) {
-            return Err(ApiError::Failed(format!("Perception answered: {}", crate::api::clip(&said, 400))));
+            return Err(ApiError::failed(format!("Perception answered: {}", crate::api::clip(&plain(&said), 400))));
         }
         match result.get("structuredContent").filter(|v| v.is_object()) {
             Some(body) => Ok(body.clone()),
@@ -90,6 +90,13 @@ impl<'a> Perception<'a> {
         }
         Ok(session)
     }
+}
+
+/// Perception's sentence out of an answer that wraps it in JSON, such as
+/// `HTTP request failed with status code BadRequest: {"ErrorMessage":"…"}`.
+fn plain(said: &str) -> String {
+    let inner = said.find('{').and_then(|at| serde_json::from_str::<Value>(&said[at..]).ok()).unwrap_or_default();
+    ["/ErrorMessage", "/error/message", "/message"].iter().map(|at| text(&inner, at)).find(|text| !text.is_empty()).unwrap_or_else(|| said.to_owned())
 }
 
 /// Said when a playbook needs an input the app does not know.

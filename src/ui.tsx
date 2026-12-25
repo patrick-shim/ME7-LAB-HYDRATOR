@@ -67,7 +67,7 @@ export function useCopy(write: (text: string) => Promise<boolean> = copyText): {
  * translated with tx() where it is drawn, so it follows a change of language.
  */
 export function errorText(value: unknown): string {
-  return value instanceof Error ? tx(value.message) : typeof value === "string" ? tx(value) : t("The request could not be completed. Please try again.");
+  return value instanceof Error ? tx(value.message) : typeof value === "string" ? tx(value) : t("This did not work, and the app got no reason for it. Try again. If it happens again, choose Save diagnostics on Hydrate and send the file to whoever helps you.");
 }
 
 /**
@@ -77,7 +77,7 @@ export function errorText(value: unknown): string {
  * that carries no text gets the window's own sentence.
  */
 export function engineError(value: unknown): string {
-  return value instanceof Error ? value.message : typeof value === "string" ? value : t("The request could not be completed. Please try again.");
+  return value instanceof Error ? value.message : typeof value === "string" ? value : t("This did not work, and the app got no reason for it. Try again. If it happens again, choose Save diagnostics on Hydrate and send the file to whoever helps you.");
 }
 
 export function readableDate(value: string): string {

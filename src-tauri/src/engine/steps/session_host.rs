@@ -3,8 +3,9 @@
 //! deployment means.
 
 use super::personas::random_password;
-use super::{enc, s};
+use super::{enc, field};
 use crate::api::{ApiError, Method, ARM, GRAPH};
+use crate::engine::deployment;
 use crate::engine::naming::named;
 use crate::engine::{Inspection, Reversibility, Step, StepCtx, StepInfo, StepMode};
 use async_trait::async_trait;
@@ -29,6 +30,9 @@ fn describe_resource(name: &str) -> String {
 }
 
 pub const AVD_TEMPLATE: &str = include_str!("../../../templates/avd-session-host.json");
+
+/// The VM, its disk and its network, by US list price.
+const MONTHLY_USD: u32 = 60;
 
 const AVD_AGENT_SCRIPT: &str = include_str!("../../../templates/install-avd-agent.ps1");
 
@@ -105,31 +109,31 @@ pub fn usable_size(name: &str, skus: &[Value], usages: &[Value]) -> Option<VmSiz
             number("limit") - number("currentValue")
         })
     };
-    let sku = skus.iter().find(|k| s(k, "resourceType") == "virtualMachines" && s(k, "name").eq_ignore_ascii_case(name))?;
-    let blocked = sku.get("restrictions").and_then(Value::as_array).is_some_and(|r| r.iter().any(|x| s(x, "type") == "Location"));
+    let sku = skus.iter().find(|k| field(k, "resourceType") == "virtualMachines" && field(k, "name").eq_ignore_ascii_case(name))?;
+    let blocked = sku.get("restrictions").and_then(Value::as_array).is_some_and(|r| r.iter().any(|x| field(x, "type") == "Location"));
     if blocked {
         return None;
     }
     let capability = |key: &str| {
         sku.get("capabilities")
             .and_then(Value::as_array)
-            .and_then(|caps| caps.iter().find(|c| s(c, "name") == key))
-            .map(|c| s(c, "value"))
+            .and_then(|caps| caps.iter().find(|c| field(c, "name") == key))
+            .map(|c| field(c, "value"))
             .unwrap_or_default()
     };
     let cores = capability("vCPUs").parse::<f64>().unwrap_or(4.0);
-    let family = s(sku, "family");
+    let family = field(sku, "family");
     if ["cores", family.as_str()].into_iter().filter(|n| !n.is_empty()).any(|n| free(n).is_some_and(|left| left < cores)) {
         return None;
     }
     let controllers = capability("DiskControllerTypes");
     let nvme_only = controllers.contains("NVMe") && !controllers.contains("SCSI");
-    Some(VmSize { name: s(sku, "name"), disk_controller: if nvme_only { "NVMe" } else { "SCSI" } })
+    Some(VmSize { name: field(sku, "name"), disk_controller: if nvme_only { "NVMe" } else { "SCSI" } })
 }
 
 impl SessionHost {
     fn deployment_url(ctx: &StepCtx<'_>) -> String {
-        format!("{}/providers/Microsoft.Resources/deployments/{}?api-version=2021-04-01", ctx.lab.rg_url(), named(&ctx.lab.lab_id, "me7lab-session-host"))
+        deployment::url(&ctx.lab.rg_url(), &ctx.lab.lab_id, "me7lab-session-host")
     }
 
     fn host_pool_url(ctx: &StepCtx<'_>) -> String {
@@ -367,13 +371,13 @@ impl SessionHost {
     /// first 4 vCPU / 16 GiB equivalent it may (SCSI sizes first). Lab
     /// subscriptions often have older sizes blocked with SkuNotAvailable.
     fn to_build(ctx: &StepCtx<'_>) -> Result<Inspection, String> {
-        Ok(Inspection::Needed {
-            changes: vec![
-                format!("Deploy an AVD desktop (host pool, workspace) and a {} VM {} ({})", ctx.lab.options.desktop_kind(), ctx.vm_name()?, ctx.lab.options.vm_size),
-                "Entra join with Intune auto-enrollment, no public IP".into(),
-                format!("Auto-shutdown at {} ({})", clock(&ctx.lab.options.shutdown_time), ctx.lab.options.time_zone),
-            ],
-        })
+        let mut changes = vec![
+            format!("Deploy an AVD desktop (host pool, workspace) and a {} VM {} ({})", ctx.lab.options.desktop_kind(), ctx.vm_name()?, ctx.lab.options.vm_size),
+            "Entra join with Intune auto-enrollment, no public IP".into(),
+            format!("Auto-shutdown at {} ({})", clock(&ctx.lab.options.shutdown_time), ctx.lab.options.time_zone),
+        ];
+        changes.extend(crate::engine::plan::cost_again(ctx, MONTHLY_USD)?);
+        Ok(Inspection::Needed { changes })
     }
 
     /// Before the first build: why Azure would refuse the VM (no 4-core size
@@ -496,8 +500,7 @@ impl SessionHost {
     /// Whether Azure still works on the VM's deployment.
     async fn being_deployed(ctx: &StepCtx<'_>) -> Result<bool, String> {
         let deployment = ctx.api.get_opt(&Self::deployment_url(ctx)).await?;
-        let state = deployment.as_ref().and_then(|d| d.pointer("/properties/provisioningState")).and_then(Value::as_str);
-        Ok(matches!(state, Some("Running" | "Accepted" | "Creating")))
+        Ok(deployment.as_ref().is_some_and(deployment::in_progress))
     }
 
     /// The size to build the VM as now: the one it has, else the first one
@@ -593,7 +596,7 @@ impl SessionHost {
                     if all.contains("hostname is already used") {
                         return Err("The VM could not join Entra: Entra still holds a device with its name from an earlier build. Choose Continue hydrating: the app replaces the VM under a new name.".into());
                     }
-                    let Some((code, message)) = deployment.pointer("/properties/error").and_then(deployment_error) else {
+                    let Some((code, message)) = deployment.pointer("/properties/error").and_then(deployment::cause) else {
                         return Err(format!("VM deployment failed and Azure gave no reason. Open the lab resource group > Deployments > {} in the Azure portal to read it, then choose Continue hydrating.", named(&ctx.lab.lab_id, "me7lab-session-host")));
                     };
                     // Two texts joined: what Azure said, closed as a sentence, and the next step.
@@ -630,7 +633,7 @@ impl Step for SessionHost {
             mode: StepMode::Wait, reversibility: Reversibility::Partial,
             learn_url: "https://learn.microsoft.com/en-us/azure/virtual-desktop/azure-ad-joined-session-hosts",
             portal_url: Some("https://portal.azure.com/#view/Microsoft_Azure_WVD/WvdManagerMenuBlade/~/hostpools"),
-            depends_on: &["resource-group", "mdm-scope", "azure-roles"], est_monthly_usd: 60,
+            depends_on: &["resource-group", "mdm-scope", "azure-roles"], est_monthly_usd: MONTHLY_USD,
         }
     }
 
@@ -707,10 +710,6 @@ impl Step for SessionHost {
     }
 }
 
-/// The innermost code and message of an ARM deployment error: Azure wraps
-/// the cause in layers of details, sometimes as JSON inside a message.
-/// Every failure a deployment's error holds, deepest first: a deployment
-/// that failed for two resources names both.
 /// From a failed VM's instance view: Azure never got it running (no room
 /// for its size, or it never booted), so nothing of it reached Entra.
 pub fn never_ran(view: &Value) -> bool {
@@ -719,43 +718,6 @@ pub fn never_ran(view: &Value) -> bool {
     let no_room = ["allocationfailed", "zonalallocationfailed", "skunotavailable", "overconstrained"].iter().any(|c| codes.iter().any(|code| code.contains(c)));
     let booted = codes.iter().any(|c| c == "powerstate/running" || c == "powerstate/stopped") || !list("/vmAgent/statuses").is_empty() || !list("/extensions").is_empty();
     no_room || !booted
-}
-
-pub fn deployment_errors(error: &Value) -> Vec<(String, String)> {
-    let details = error.get("details").and_then(Value::as_array).cloned().unwrap_or_default();
-    let mut found: Vec<(String, String)> = details.iter().filter_map(deployment_error).collect();
-    found.dedup();
-    if found.is_empty() {
-        found.extend(deployment_error(error));
-    }
-    found
-}
-
-pub fn deployment_error(error: &Value) -> Option<(String, String)> {
-    let parsed;
-    let error = match error.get("message").and_then(Value::as_str).map(str::trim) {
-        Some(m) if m.starts_with('{') && error.get("details").is_none() => match serde_json::from_str::<Value>(m) {
-            Ok(inner) => {
-                parsed = inner;
-                parsed.get("error").unwrap_or(&parsed)
-            }
-            Err(_) => error,
-        },
-        _ => error,
-    };
-    let details = error.get("details").and_then(Value::as_array).cloned().unwrap_or_default();
-    // A detail that explains more beats this layer's summary.
-    for detail in &details {
-        if let Some(found) = deployment_error(detail) {
-            return Some(found);
-        }
-    }
-    let message = error.get("message").and_then(Value::as_str).unwrap_or_default().trim();
-    if message.is_empty() {
-        return None;
-    }
-    let code = error.get("code").and_then(Value::as_str).unwrap_or("Failed");
-    Some((code.to_owned(), message.to_owned()))
 }
 
 /// The build's last word when Azure had no room for any size it could try:

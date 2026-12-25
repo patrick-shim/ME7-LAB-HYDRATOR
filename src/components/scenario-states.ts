@@ -38,6 +38,20 @@ export function playbookId(name: string): string {
   return "playbook-" + name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 }
 
+/** What each signal of a set is called (engine/signal_items.rs): in English, translated where shown. */
+export const SIGNAL_NAMES: Record<string, string> = {
+  endpoint: mark("Endpoint detection test"),
+  cloud: mark("Sample alerts"),
+  phish: mark("Test phish"),
+  "account-enumeration": mark("Account enumeration"),
+  samr: mark("User and group reconnaissance (SAMR)"),
+  ldap: mark("Directory reconnaissance (LDAP)"),
+  "smb-session-enumeration": mark("Session enumeration (SMB)"),
+  "dns-zone-transfer": mark("DNS zone transfer"),
+  "password-spray": mark("Password spray"),
+  "honeytoken-sign-in": mark("Honeytoken sign-in"),
+};
+
 /** What each kind of signal is, and how long Defender takes to raise its alert: in English, translated where shown. */
 export const ALERT_KINDS: Record<SignalAlerts["kinds"][number]["kind"], { name: string; wait: string }> = {
   endpoint: { name: mark("Endpoint detection test"), wait: mark("None yet. Defender for Endpoint raises it about 10 minutes after the set is sent.") },

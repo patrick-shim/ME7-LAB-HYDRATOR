@@ -2,10 +2,11 @@
 //! lab's licenses given back, while the tenant configuration stays.
 
 use super::errors::cleanup_reason;
-use super::journal::{Change, Journal, StepState};
-use super::plan::built_steps;
+use super::journal::{Change, Entry, Journal, StepState};
+use super::plan::{built_steps, has_built};
 use super::removal::{Cleanup, Removal};
-use super::teardown::{check_agent_identity_gone, dehydrate_preview, identity_gone, DehydrateReport, Residual};
+use super::report::{DehydrateReport, Residual};
+use super::teardown::{check_agent_identity_gone, dehydrate_preview, identity_gone};
 use super::tenant_wide::still_used_by;
 use super::undo::UndoOutcome;
 use super::{identity, juice, juice_waf, ledger, licenses, scenarios, secops, LabContext, Step, StepInfo};
@@ -30,7 +31,7 @@ pub const BILLABLE_STEPS: &[&str] = &[
 pub struct BillableItem {
     pub label: String,
     pub step_id: String,
-    /// Estimated monthly saving of the step this item belongs to (first item only).
+    /// Estimated monthly saving of the step this item belongs to (beside the resource it made).
     pub monthly_usd: u32,
 }
 
@@ -41,6 +42,14 @@ pub struct BillablePreview {
     /// Personas that hold a license the lab assigned.
     pub licensed_personas: usize,
     pub monthly_usd: u32,
+}
+
+/// The line a step's price stands beside: the first resource it made, not a
+/// role it gave afterwards. `entries` are newest first.
+fn priced_entry(entries: &[Entry], step_id: &str) -> i64 {
+    let mut of_step = entries.iter().filter(|entry| entry.step_id == step_id);
+    let made = |entry: &&Entry| matches!(&entry.change, Change::Created { delete_url, .. } if !delete_url.to_ascii_lowercase().contains("/roleassignments/"));
+    of_step.clone().rev().find(made).or_else(|| of_step.next()).map_or(0, |entry| entry.id)
 }
 
 pub fn billable_preview(journal: &Journal, lab_id: &str, catalog: &[Box<dyn Step>], licensed_personas: usize) -> Result<BillablePreview, String> {
@@ -58,12 +67,11 @@ pub fn billable_preview(journal: &Journal, lab_id: &str, catalog: &[Box<dyn Step
         _ => info.est_monthly_usd,
     };
     let front_door = juice_waf::front_door_usd(&journal.output(lab_id, juice_waf::TIER_KEY)?.unwrap_or_default());
-    for entry in dehydrate_preview(journal, lab_id)? {
-        if !BILLABLE_STEPS.contains(&entry.step_id.as_str()) {
-            continue;
-        }
-        let first = !counted.contains(&entry.step_id);
-        let cost = match first {
+    let mut entries = dehydrate_preview(journal, lab_id)?;
+    entries.retain(|entry| BILLABLE_STEPS.contains(&entry.step_id.as_str()));
+    let priced: Vec<i64> = entries.iter().map(|entry| priced_entry(&entries, &entry.step_id)).collect();
+    for (entry, priced) in entries.into_iter().zip(priced) {
+        let cost = match entry.id == priced {
             false => 0,
             true if entry.step_id == juice_waf::HOME_STEP => front_door,
             true => catalog.iter().find(|s| s.info().id == entry.step_id).map_or(0, |s| estimate(s.info())),
@@ -77,9 +85,12 @@ pub fn billable_preview(journal: &Journal, lab_id: &str, catalog: &[Box<dyn Step
     // not chosen built nothing, and the Defender plans are a subscription
     // setting, never deleted with a group.
     if counted.iter().any(|c| c == "resource-group") {
-        let built = built_steps(journal, lab_id)?;
         for step in catalog.iter().map(|s| s.info()).filter(|i| BILLABLE_STEPS.contains(&i.id) && !counted.iter().any(|c| c == i.id) && i.id != scenarios::PLANS_STEP) {
-            if built.iter().any(|b| b == step.id) && step.est_monthly_usd > 0 {
+            // Built, also when its option is off now; or cut off or failed
+            // after Azure took the deployment, which goes on by itself.
+            let there = has_built(journal, lab_id, step.id)?
+                || (step.id == "session-host" && matches!(journal.step_state(lab_id, step.id)?, StepState::Failed | StepState::Running) && journal.output(lab_id, "vmSize")?.is_some());
+            if there && step.est_monthly_usd > 0 {
                 items.push(BillableItem { label: format!("{} (deleted with the resource group)", step.title), step_id: step.id.into(), monthly_usd: estimate(step.clone()) });
             }
         }
@@ -205,8 +216,9 @@ where
 
 /// The steps whose resources Save cost removed start over, so the next
 /// Hydrate builds them again. `recorded`: the steps something was recorded
-/// for when Save cost started.
-fn start_over_what_went(lab: &LabContext, journal: &Journal, recorded: &[String]) -> Result<(), String> {
+/// for when Save cost started. `handed_over`: the steps whose setting stays
+/// for another lab, with that lab.
+fn start_over_what_went(lab: &LabContext, journal: &Journal, recorded: &[String], handed_over: &[(String, String)]) -> Result<(), String> {
     // A step is shown as removed only when nothing it recorded is still open.
     let still_open: Vec<String> = dehydrate_preview(journal, &lab.lab_id)?.into_iter().map(|e| e.step_id).collect();
     // What was learned about the old workspace does not hold for a new one.
@@ -222,7 +234,12 @@ fn start_over_what_went(lab: &LabContext, journal: &Journal, recorded: &[String]
     for step in BILLABLE_STEPS.iter().chain(["defender-portal"].iter()) {
         let failed_on_it = recorded.iter().any(|r| r == step) && journal.step_state(&lab.lab_id, step)? == StepState::Failed;
         if (built.iter().any(|b| b == step) || failed_on_it) && !still_open.iter().any(|s| s == step) {
-            journal.set_step(&lab.lab_id, step, StepState::Pending, "Removed to save cost. Continue hydrating builds it again.")?;
+            let kept_for = handed_over.iter().find(|(id, _)| id == step && !recorded.contains(id)).map(|(_, other)| other);
+            let said = kept_for.map_or_else(|| "Removed to save cost. Continue hydrating builds it again.".to_owned(), |other| format!("Not removed: lab {other} still uses it. Continue hydrating looks at it again for this lab."));
+            journal.set_step(&lab.lab_id, step, StepState::Pending, &said)?;
+        } else if has_built(journal, &lab.lab_id, step)? && !still_open.iter().any(|s| s == step) {
+            // Its option is off, and what an earlier run left of it is gone.
+            journal.set_step(&lab.lab_id, step, StepState::Done, "Not chosen in Lab options.")?;
         }
     }
     // Front Door is gone: its host name is validated and connected anew by
@@ -253,15 +270,21 @@ where
     // Settings put back here leave the lab's list in the tenant, which stays
     // with the lab group for the next Hydrate.
     let mut put_back: Vec<String> = vec![];
-    // The steps something was recorded for when Save cost started.
+    // The steps with something of the lab's own on record when Save cost
+    // started, and those whose setting another lab still uses, with that lab.
     let mut recorded: Vec<String> = vec![];
+    let mut handed_over: Vec<(String, String)> = vec![];
     let mut removal = Removal::new(Cleanup::SaveCost, &lab.lab_id, api, journal);
     for entry in dehydrate_preview(journal, &lab.lab_id)?.into_iter().filter(|e| BILLABLE_STEPS.contains(&e.step_id.as_str())) {
-        recorded.push(entry.step_id.clone());
         if let Some(other) = still_used_by(lab, journal, &entry)? {
+            // On the other lab's record from here on: it may have found the
+            // setting made and recorded nothing, and it is the one to undo it.
+            journal.transfer(entry.id, &other)?;
+            handed_over.push((entry.step_id.clone(), other.clone()));
             report.residuals.push(Residual { label: entry.change.label().to_owned(), reason: format!("Kept: lab {other} still uses it. Save cost or Dehydrate of lab {other} turns it off."), portal_url: None });
             continue;
         }
+        recorded.push(entry.step_id.clone());
         if !removal.goes_on() {
             break;
         }
@@ -286,7 +309,7 @@ where
     if let Err(e) = ledger::forget(&lab.lab_id, api, journal, &put_back).await {
         crate::activitylog::write(&lab.lab_id, "error", "", &e);
     }
-    start_over_what_went(lab, journal, &recorded)?;
+    start_over_what_went(lab, journal, &recorded, &handed_over)?;
     // Defender for Servers, turned on for the whole subscription because
     // the lab's servers needed it, bills the other servers there: said with
     // the lab's servers gone, while the plan is on. The reminder stays on

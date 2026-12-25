@@ -160,14 +160,25 @@ async fn save_cost_keeps_a_defender_plan_only_for_a_lab_in_the_same_subscription
     let journal = Journal::in_memory().unwrap();
     journal.record("abc123", scenarios::PLANS_STEP, &scenarios::plan_change(SUB, "CloudPosture", "Free").unwrap()).unwrap();
     journal.set_step("xyz789", scenarios::PLANS_STEP, StepState::Done, "").unwrap();
+    journal.set_step("abc123", scenarios::PLANS_STEP, StepState::Done, "").unwrap();
     let mut ctx = lab();
+    ctx.options.perception_scenarios = true;
     ctx.other_labs = vec![crate::engine::OtherLab { lab_id: "xyz789".into(), subscription_id: SUB.into() }];
     let api = FakeApi::lenient();
     let report = crate::engine::remove_billable(&ctx, &api, &journal, &[], |_| {}).await.unwrap();
     assert!(report.removed.is_empty());
     assert!(report.residuals.iter().any(|r| r.reason.starts_with("Kept: lab xyz789 still uses it")), "{:?}", report.residuals);
     assert!(api.calls_matching(Method::Put, "pricings/").is_empty());
+    let step = journal.steps("abc123").unwrap().into_iter().find(|r| r.step_id == scenarios::PLANS_STEP);
+    assert_eq!(step.unwrap().message, "Not removed: lab xyz789 still uses it. Continue hydrating looks at it again for this lab.");
+    // The plan now belongs to the lab that still uses it, so its own Save
+    // cost turns it off later.
+    assert!(journal.open_entries("abc123").unwrap().is_empty());
+    assert_eq!(journal.open_entries("xyz789").unwrap().len(), 1);
 
+    let journal = Journal::in_memory().unwrap();
+    journal.record("abc123", scenarios::PLANS_STEP, &scenarios::plan_change(SUB, "CloudPosture", "Free").unwrap()).unwrap();
+    journal.set_step("xyz789", scenarios::PLANS_STEP, StepState::Done, "").unwrap();
     ctx.other_labs = vec![crate::engine::OtherLab { lab_id: "xyz789".into(), subscription_id: "33333333-3333-3333-3333-333333333333".into() }];
     api.expect(Method::Get, "pricings/CloudPosture?", 200, json!({"properties": {"pricingTier": "Standard"}}))
         .expect(Method::Put, "pricings/CloudPosture?", 200, json!({}));
@@ -273,4 +284,18 @@ async fn save_cost_leaves_a_license_a_group_gives_and_says_so() {
     let report = remove_billable(&ctx, &api, &journal, &["u1".to_string()], |_| {}).await.unwrap();
     assert_eq!(api.calls_matching(Method::Post, "users/u1/assignLicense")[0].as_ref().unwrap()["removeLicenses"], json!(["sku-a"]));
     assert!(report.removed.iter().any(|r| r == "License of lab-user1@contoso.onmicrosoft.com") && !report.residuals.iter().any(|r| r.reason == super::licenses::FROM_GROUP), "{report:?}");
+}
+
+/// A step's price stands beside the resource it made, not beside a role it
+/// gave afterwards, which would read as what costs the money.
+#[test]
+fn a_price_stands_beside_the_resource_not_a_role() {
+    let journal = Journal::in_memory().unwrap();
+    let home = crate::engine::juice_waf::HOME_STEP;
+    let made = |label: &str, at: &str| Change::Created { label: label.into(), delete_url: format!("https://management.azure.com/subscriptions/{SUB}/{at}"), purge_url: None };
+    journal.record("abc123", home, &made("Front Door", "resourceGroups/rg-door?api-version=1")).unwrap();
+    journal.record("abc123", home, &made("Network Contributor", "x/providers/Microsoft.Authorization/roleAssignments/1?api-version=1")).unwrap();
+    let preview = billable_preview(&journal, "abc123", &steps::catalog(), 0).unwrap();
+    let priced: Vec<&str> = preview.items.iter().filter(|item| item.monthly_usd > 0).map(|item| item.label.as_str()).collect();
+    assert_eq!(priced, ["Front Door"]);
 }

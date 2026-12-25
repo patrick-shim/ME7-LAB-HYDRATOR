@@ -37,14 +37,14 @@ fn a_failed_deployment_names_azures_innermost_cause() {
             {"code": "AllocationFailed", "message": "Allocation failed. We do not have sufficient capacity for the requested VM size in this region."}
         ]}
     ]});
-    let (code, message) = deployment_error(&wrapped).unwrap();
+    let (code, message) = crate::engine::deployment::cause(&wrapped).unwrap();
     assert_eq!(code, "AllocationFailed");
     assert!(message.starts_with("Allocation failed."));
     let json_inside = json!({"code": "DeploymentFailed", "message": "failed", "details": [
         {"code": "Conflict", "message": "{\"status\":\"Failed\",\"error\":{\"code\":\"VMExtensionProvisioningError\",\"message\":\"VM has reported a failure when processing extension 'AADLoginForWindows'.\"}}"}
     ]});
-    assert_eq!(deployment_error(&json_inside).unwrap().0, "VMExtensionProvisioningError");
-    assert_eq!(deployment_error(&json!({"code": "X", "message": ""})), None);
+    assert_eq!(crate::engine::deployment::cause(&json_inside).unwrap().0, "VMExtensionProvisioningError");
+    assert_eq!(crate::engine::deployment::cause(&json!({"code": "X", "message": ""})), None);
 }
 
 #[test]

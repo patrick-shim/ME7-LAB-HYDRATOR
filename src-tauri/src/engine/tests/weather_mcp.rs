@@ -77,7 +77,7 @@ async fn a_weather_server_from_an_earlier_version_is_updated_and_keeps_its_key()
     assert_eq!(body["properties"]["configuration"]["secrets"][0]["value"], "k1", "the gateway's copy of the key stays valid");
     assert!(super::mcp::runs_current_server(body));
     assert_eq!(body["properties"]["template"]["scale"]["minReplicas"], 1);
-    assert!(journal.open_entries("abc123").unwrap().is_empty(), "nothing new to remove: the server was already there");
+    assert_eq!(journal.open_entries("abc123").unwrap().len(), 1, "the lab's server is on this computer's record from here on");
 
     api.expect(Method::Get, "containerApps/e7lab-abc123-weather", 200, current);
     assert!(matches!(super::mcp::McpServer.inspect(&ctx).await.unwrap(), Inspection::Done { .. }));

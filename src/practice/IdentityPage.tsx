@@ -2,13 +2,14 @@ import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { mark, sentences, t, tx } from "../i18n";
 import { named } from "../naming";
-import { HuntingQueries } from "../HydratePage";
+import { HuntingQueries } from "../components/HuntingQueries";
 import { Icon, openLink } from "../ui";
 import type { RunOperation } from "../lab-view";
 import { useScenario } from "../lab-reads";
 import { ALERTS_URL, groupUrl } from "../lab-links";
 import { MissingPermissions } from "../components/MissingPermissions";
 import { NeedSignIn, ReadProblem } from "../components/PageParts";
+import { SignalItems } from "../components/SignalItems";
 import { Confirm, OptionOff, Part, PracticeHeading, Row, StateChip, type PracticeProps } from "../components/Practice";
 import { practiceState } from "./states";
 import type { IdentityView, LabProfile, ScenarioView } from "../types";
@@ -71,7 +72,8 @@ export function IdentityPractice({ lab, view, identity, locked, why, runOperatio
     </Part>
 
     <Part name="try">
-      <p className="panel-copy">{t("Each set runs from the member server as a domain user: account enumeration, SAMR and LDAP reconnaissance, session enumeration on the domain controller, a DNS zone transfer, one wrong password for each of ten lab users, and a sign-in with the honeytoken account. Many of Defender for Identity's alerts wait for a learning period of up to 4 weeks: turn on Recommended test mode to get them within minutes.")}</p>
+      <p className="panel-copy">{t("Each set runs the activities below from the member server, as a domain user whose account an attacker took over. Many of Defender for Identity's alerts wait for a learning period of up to 4 weeks: turn on Recommended test mode to get them within minutes.")}</p>
+      <SignalItems items={identity.signalItems} sentAt={identity.signalsAt} />
       <div className="notice"><Icon name="info" size={17} /><div>
         {sentences(
           t("Recommended test mode: in the Defender portal, Settings > Identities > Adjust alert thresholds, turn it on (it lasts up to 60 days)."),
@@ -82,9 +84,9 @@ export function IdentityPractice({ lab, view, identity, locked, why, runOperatio
           <button className="button ghost small" onClick={() => openLink(identity.tagsUrl).catch(onError)}>{t("Open entity tags")}<Icon name="external" size={13} /></button>
         </div>
       </div></div>
-      <p className="panel-copy">{sentences(identity.signalsAt
+      <p className="panel-copy">{identity.signalsAt
         ? t("Last sent {time}.", { time: identity.signalsAt })
-        : t("Not sent yet. Hydrate sends them once the sensor runs."), identity.signals && tx(identity.signals))}</p>
+        : t("Not sent yet. Hydrate sends them once the sensor runs.")}</p>
       {identity.signalProblems && <div className="notice turn" role="status"><Icon name="warning" size={17} /><div>{sentences(t("Not everything in the last set went out."), tx(identity.signalProblems))}</div></div>}
       <Confirm open={asking === "identity-signals"} label={t("Send the signals again")} disabled={locked} onStart={() => void run("identity-signals")} onCancel={() => setAsking(null)}>
         {t("This runs the Active Directory signals from the member server again (starting the servers if they are stopped). It takes about 5 minutes.")}

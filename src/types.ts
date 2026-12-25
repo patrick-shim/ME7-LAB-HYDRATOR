@@ -163,6 +163,20 @@ export interface SignalAlerts {
   kinds: { kind: "endpoint" | "cloud" | "phish"; count: number; last: string | null; earlier: number }[];
 }
 
+/** One thing a set of signals sends (engine/signal_items.rs). */
+export interface SignalItem {
+  /** endpoint, cloud, phish, or an Active Directory activity. */
+  id: string;
+  product: string;
+  /** The product's short name, such as MDE. */
+  short: string;
+  sends: string;
+  /** The alert to look for; empty when Microsoft names none. */
+  raises: string;
+  /** What the last set did for it; null when it sent nothing. */
+  last: string | null;
+}
+
 /** What the practice pages show of the scenario (engine/scenarios.rs ScenarioView). */
 export interface ScenarioView {
   chosen: boolean;
@@ -181,6 +195,8 @@ export interface ScenarioView {
   signalsAt: string | null;
   /** What was sent, in whole sentences. */
   signals: string | null;
+  /** What a set sends, item by item. */
+  signalItems: SignalItem[];
   /** What did not go in the last set and why, in whole sentences. */
   signalProblems: string | null;
   playbooks: Playbook[];
@@ -216,6 +232,8 @@ export interface IdentityView {
   weaknesses: string[];
   signalsAt: string | null;
   signals: string | null;
+  /** What a set sends, item by item. */
+  signalItems: SignalItem[];
   signalProblems: string | null;
   monthlyUsd: number;
   thresholdsUrl: string;
@@ -388,6 +406,8 @@ export interface PlannedStep {
   inspection: Inspection;
   state: StepState;
   selfAttested: boolean;
+  /** The step changes nothing itself: Check now is all it takes once what it found is put right. */
+  onlyChecks?: boolean;
   guide: GuideItem[];
   /** Queries to paste into Defender advanced hunting to watch this step. Missing in plans saved by older versions. */
   queries?: HuntingQuery[];
@@ -511,6 +531,10 @@ export interface Residual {
   label: string;
   reason: string;
   portalUrl: string | null;
+  /** What it means for the result (the engine's ResidualKind): bad still costs money, pending Azure is still deleting,
+   *  unknown could not be checked, note is not the lab's to remove, left-on is a setting only you can turn off that
+   *  costs money, portal only you can undo, failed could not be removed. */
+  kind: "bad" | "pending" | "unknown" | "kept" | "kept-billing" | "note" | "left-on" | "portal" | "failed";
 }
 
 export interface Leftover {
@@ -566,8 +590,9 @@ export interface IdentityRemoval {
 /** The one long lab operation running now (hydrate, cleanup, portal step). */
 export interface Operation {
   labId: string;
-  /** "update": the app installs a newer version and restarts (no lab). */
-  kind: "hydrate" | "dehydrate" | "remove-billable" | "identity-remove" | "portal" | "sweep" | "update";
+  /** "update": the app installs a newer version and restarts (no lab).
+   *  "other": a short look or change from another window or the command line. */
+  kind: "hydrate" | "dehydrate" | "remove-billable" | "identity-remove" | "portal" | "sweep" | "update" | "other";
   label: string;
   startedAt: string;
   /** "here": this window runs it; "elsewhere": another app window or the command line. */
@@ -660,7 +685,8 @@ export interface ExposureHost {
   host: string;
   origin: "juice" | "juice-waf" | "dvwa" | "webgoat" | "found";
   seen: boolean;
-  owner: "verified" | "missing" | "unchecked";
+  /** What the app knows of the TXT record that proves you own it (engine/ownership.rs Proof). */
+  owner: "verified" | "present" | "missing" | "unchecked";
   record?: DnsRecord | null;
   lastRun?: PerceptionRun | null;
   waf?: string | null;

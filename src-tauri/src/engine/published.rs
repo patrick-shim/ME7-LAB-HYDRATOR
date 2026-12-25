@@ -19,6 +19,7 @@
 //! deleted, Dehydrate deletes them all. Deleting a blueprint also deletes
 //! its agent identities (a soft delete Entra can undo for 30 days).
 
+use super::answers::field;
 use super::foundry::{account_name, agent_name, project_name, published_name};
 use super::StepCtx;
 use crate::api::{Api, ApiError, GRAPH};
@@ -85,10 +86,6 @@ impl Blueprint {
     }
 }
 
-fn s(value: &Value, key: &str) -> String {
-    value.get(key).and_then(Value::as_str).unwrap_or_default().to_owned()
-}
-
 /// Every version of the lab's agent in the organization's Teams app list.
 /// Directory.Read.All, which the lab app has, is enough to list them.
 pub async fn teams_copies(api: &dyn Api, lab_id: &str) -> Result<Vec<TeamsCopy>, ApiError> {
@@ -98,16 +95,16 @@ pub async fn teams_copies(api: &dyn Api, lab_id: &str) -> Result<Vec<TeamsCopy>,
         .await?;
     Ok(apps
         .iter()
-        .filter(|app| s(app, "displayName") == name)
+        .filter(|app| field(app, "displayName") == name)
         .flat_map(|app| {
-            let (id, external) = (s(app, "id"), s(app, "externalId"));
+            let (id, external) = (field(app, "id"), field(app, "externalId"));
             app.get("appDefinitions").and_then(Value::as_array).cloned().unwrap_or_default().into_iter().map(move |definition| TeamsCopy {
                 app: id.clone(),
                 external: external.clone(),
-                definition: s(&definition, "id"),
-                version: s(&definition, "version"),
+                definition: field(&definition, "id"),
+                version: field(&definition, "version"),
                 bot: definition.pointer("/bot/id").and_then(Value::as_str).filter(|b| !b.is_empty()).map(str::to_owned),
-                submitted: s(&definition, "publishingState").eq_ignore_ascii_case("submitted"),
+                submitted: field(&definition, "publishingState").eq_ignore_ascii_case("submitted"),
             })
         })
         .collect())
@@ -162,7 +159,7 @@ async fn blueprints(api: &dyn Api, prefix: &str) -> Result<Vec<Blueprint>, ApiEr
     let prefix = prefix.to_ascii_lowercase();
     Ok(all
         .iter()
-        .map(|b| Blueprint { id: s(b, "id"), app_id: s(b, "appId"), name: s(b, "displayName") })
+        .map(|b| Blueprint { id: field(b, "id"), app_id: field(b, "appId"), name: field(b, "displayName") })
         .filter(|b| b.name.to_ascii_lowercase().starts_with(&prefix))
         .collect())
 }
@@ -181,7 +178,7 @@ fn agent_prefix(lab_id: &str, tenant_id: &str) -> String {
 /// The blueprint an agent identity belongs to.
 async fn blueprint_of(api: &dyn Api, identity: &str) -> Option<String> {
     let agent = api.get_opt(&format!("{GRAPH}/beta/servicePrincipals/{identity}?$select=id,agentIdentityBlueprintId")).await.ok().flatten()?;
-    Some(s(&agent, "agentIdentityBlueprintId")).filter(|b| !b.is_empty())
+    Some(field(&agent, "agentIdentityBlueprintId")).filter(|b| !b.is_empty())
 }
 
 /// What the agents a lab had before its published one left behind.
@@ -293,7 +290,8 @@ async fn delete_blueprint(api: &dyn Api, blueprint: &Blueprint) -> Result<(), Ap
 pub struct Deleted {
     pub removed: Vec<String>,
     pub failed: Vec<(String, String, &'static str)>,
-    /// Lists Microsoft did not give this time: what, and its answer.
+    /// Lists Microsoft did not give, and deletes it did not do, this time:
+    /// what, and its answer.
     pub unread: Vec<(String, String)>,
     /// Microsoft refused one for lack of a permission or role.
     pub refused: bool,
@@ -345,6 +343,7 @@ async fn delete(api: &dyn Api, lab_id: &str, blueprints: &[Blueprint], copies: &
     for blueprint in blueprints {
         match delete_blueprint(api, blueprint).await {
             Ok(()) => done.removed.push(blueprint_label(blueprint)),
+            Err(e) if !hydrate && !e.definitely_refused() => done.unread.push((blueprint_label(blueprint), e.to_string())),
             Err(e) => {
                 done.refused |= matches!(e, ApiError::Permission(_));
                 done.failed.push((blueprint_label(blueprint), could_not(lab_id, &e, None, None, hydrate), BLUEPRINTS_URL));
@@ -366,6 +365,11 @@ async fn delete(api: &dyn Api, lab_id: &str, blueprints: &[Blueprint], copies: &
     }
     done.orphaned = teams_failed.iter().any(|(_, _, e)| orphaned(e));
     for (label, version, e) in teams_failed {
+        // A cleanup is run again for what may work the next time.
+        if !hydrate && !e.definitely_refused() && !orphaned(&e) {
+            done.unread.push((label, e.to_string()));
+            continue;
+        }
         let why = could_not(lab_id, &e, Some(&version), done.teams_scope, hydrate);
         done.failed.push((label, why, TEAMS_APPS_URL));
     }
@@ -547,7 +551,7 @@ pub fn note(lab_id: &str, left: &Leftovers, version: &str, tried: Option<&str>) 
 /// is on, then checks that the agent's identity went with its blueprint.
 pub async fn delete_after_agent(api: &dyn Api, lab_id: &str, tenant_id: &str, identity: Option<&str>, agent: &str) -> Deleted {
     let blueprint = match identity {
-        Some(id) => api.get_opt(&format!("{GRAPH}/beta/servicePrincipals/{id}?$select=id,agentIdentityBlueprintId")).await.ok().flatten().map(|a| s(&a, "agentIdentityBlueprintId")),
+        Some(id) => api.get_opt(&format!("{GRAPH}/beta/servicePrincipals/{id}?$select=id,agentIdentityBlueprintId")).await.ok().flatten().map(|a| field(&a, "agentIdentityBlueprintId")),
         None => None,
     };
     let mut done = Deleted::default();
@@ -587,6 +591,7 @@ pub async fn delete_after_agent(api: &dyn Api, lab_id: &str, tenant_id: &str, id
     let blueprint_deleted = blueprint.as_deref().filter(|b| !b.is_empty()).is_some_and(|b| found.iter().any(|f| f.is(b) && deleted.removed.contains(&blueprint_label(f))));
     done.removed.extend(deleted.removed);
     done.failed.extend(deleted.failed);
+    done.unread.extend(deleted.unread);
     done.refused |= deleted.refused;
     // The identity: deleted with its blueprint, or listed still.
     if let (Some(id), Some(_)) = (identity, &blueprint) {

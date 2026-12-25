@@ -16,6 +16,7 @@ export const HOW_IT_WORKS =
 export const DEHYDRATE_TAGLINE = mark("Leave nothing behind. Not even the bill.");
 export const CLOSING_LINE = mark("Hydrate in an afternoon. Dehydrate in minutes. Nothing left on the bill.");
 export const AUTHOR = "Patrick Shim";
+export const TEAM = "Microsoft GBB";
 
 export type JourneyId = "identity" | "devices" | "network" | "data" | "signals" | "defender" | "ai" | "perception" | "isoc";
 

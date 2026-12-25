@@ -1,47 +1,12 @@
-import { isCleanup, residualKind } from "./cleanup";
+import { isCleanup } from "./cleanup";
 import { mark, t, tx } from "./i18n";
 import { named } from "./naming";
-import type { DehydrateReport, LabOptions, LabProfile, Operation, PlannedStep, StepState, StepUpdate } from "./types";
+import type { DehydrateReport, LabProfile, Operation, PlannedStep, StepState, StepUpdate } from "./types";
 
 export type Page = "labs" | "overview" | "options" | "hydrate" | "dehydrate" | "desktop" | "agent" | "signals" | "webapp" | "identity" | "playbooks" | "connect" | "readiness" | "settings";
 
 /** The pages that need the lab's options saved: what they show is the lab. */
 const LAB_PAGES: Page[] = ["overview", "hydrate", "dehydrate", "desktop", "agent", "signals", "webapp", "identity", "playbooks"];
-
-/** Groups planned steps by stage, keeping catalog order. */
-export function groupByStage(steps: PlannedStep[]): { stage: string; steps: PlannedStep[] }[] {
-  const groups: { stage: string; steps: PlannedStep[] }[] = [];
-  for (const step of steps) {
-    const last = groups[groups.length - 1];
-    if (last && last.stage === step.info.stage) last.steps.push(step);
-    else groups.push({ stage: step.info.stage, steps: [step] });
-  }
-  return groups;
-}
-
-export interface PlanSummary {
-  done: number;
-  needed: number;
-  blocked: number;
-  waiting: number;
-  failed: number;
-  monthlyUsd: number;
-}
-
-/** Counts for the plan header. Cost counts every step that is or will be in place. */
-export function summarizePlan(steps: PlannedStep[], live: Record<string, StepState> = {}): PlanSummary {
-  const summary: PlanSummary = { done: 0, needed: 0, blocked: 0, waiting: 0, failed: 0, monthlyUsd: 0 };
-  for (const step of steps) {
-    const state = live[step.info.id] ?? step.state;
-    if (state === "waiting_for_user") summary.waiting += 1;
-    else if (state === "failed") summary.failed += 1;
-    else if (step.inspection.status === "done" || state === "done") summary.done += 1;
-    else if (step.inspection.status === "blocked") summary.blocked += 1;
-    else summary.needed += 1;
-    if (step.inspection.status !== "blocked") summary.monthlyUsd += step.info.estMonthlyUsd;
-  }
-  return summary;
-}
 
 /** The pages a lab can reach, based on how far its setup has come. */
 export function reachablePages(lab: LabProfile | null, signedIn: boolean): Set<Page> {
@@ -95,235 +60,12 @@ export function keepUnchanged(previous: LabProfile[], next: LabProfile[]): LabPr
   return kept.length === previous.length && kept.every((lab, index) => lab === previous[index]) ? previous : kept;
 }
 
-/**
- * What Lab options shows after the lab's saved options changed while the
- * page was open (a save from the command line or another window, seen when
- * the window comes back to the front): the saved ones, unless something was
- * changed on the page since it last took them. Edits under way stay, and
- * Save then writes them as before.
- */
-export function followSavedOptions(shown: LabOptions | null, taken: LabOptions | null, saved: LabOptions | null): LabOptions | null {
-  if (!saved) return shown;
-  return shown === null || JSON.stringify(shown) === JSON.stringify(taken) ? saved : shown;
-}
-
-/**
- * Lab options as the page holds them: what the form shows, and what it
- * would show had nothing been changed on it. That is the saved options the
- * page last took or, for a lab that has none, the defaults and the
- * recommended license, which the page fills in by itself. The two read the
- * same until you change something: options saved elsewhere are followed
- * for as long, and an edit of yours stays, in whichever order the
- * defaults, the tenant's licenses and a save made elsewhere arrive.
- */
-export interface OptionsForm {
-  /** Null until the defaults or the saved options are read. */
-  shown: LabOptions | null;
-  /** What the page took or chose by itself: what it shows while nothing was changed on it. */
-  taken: LabOptions | null;
-  /** The lab's saved options were taken: the defaults and the recommended license are for a lab that has none. */
-  saved: boolean;
-  /** The license the tenant's list recommends, once it is read. */
-  recommended?: string;
-}
-
-/** Lab options as the page opens: the lab's saved options, or nothing yet for a lab that has none. */
-export function optionsForm(saved: LabOptions | null): OptionsForm {
-  return { shown: saved, taken: saved, saved: !!saved };
-}
-
-/**
- * The defaults of a lab with no saved options were read. They fill a page
- * that shows nothing yet, with the recommended license when the tenant's
- * list was read before them. They never replace options saved meanwhile,
- * nor what the page shows already.
- */
-export function withDefaultOptions(form: OptionsForm, defaults: LabOptions): OptionsForm {
-  if (form.saved || form.shown) return form;
-  const filled = form.recommended && !defaults.licenseSkuId ? { ...defaults, licenseSkuId: form.recommended } : defaults;
-  return { ...form, shown: filled, taken: filled };
-}
-
-/**
- * The tenant's list of licenses recommends one. Only a lab with no saved
- * options gets it, and only once: saved options keep their choice, Don't
- * assign licenses included, and so does a choice you made after it. It is
- * the page's choice, not an edit of yours, so it goes into both.
- */
-export function withRecommendedLicense(form: OptionsForm, skuId: string): OptionsForm {
-  if (form.saved || form.recommended) return form;
-  const fill = (options: LabOptions | null) => options && !options.licenseSkuId ? { ...options, licenseSkuId: skuId } : options;
-  return { ...form, recommended: skuId, shown: fill(form.shown), taken: fill(form.taken) };
-}
-
-/** The lab's saved options as the window just read them: followed unless something was changed on the page (followSavedOptions). */
-export function withSavedOptions(form: OptionsForm, saved: LabOptions | null): OptionsForm {
-  // Nothing saved yet, or the very ones the page took already.
-  if (!saved || saved === form.taken) return form;
-  return { ...form, shown: followSavedOptions(form.shown, form.taken, saved), taken: saved, saved: true };
-}
-
 /** The permission notices of one lab, as the window shows them. */
 export interface LabGaps { labId: string; gaps: string[] }
 
 /** After a read of a lab's permission notices failed: it says nothing, so what was showing for that lab stays. */
 export function gapsUnread(shown: LabGaps, labId: string): LabGaps {
   return shown.labId === labId ? shown : { labId, gaps: [] };
-}
-
-/** A time as the engine keeps it, such as 1900. */
-const SHUTDOWN_TIME = /^([01]\d|2[0-3])[0-5]\d$/;
-
-/** The options with the VM on or off. The shutdown time cannot be changed while
- *  it is off, so one left empty goes back to the default instead of blocking Save. */
-export function withVm(options: LabOptions, includeVm: boolean): LabOptions {
-  return { ...options, includeVm, shutdownTime: SHUTDOWN_TIME.test(options.shutdownTime) ? options.shutdownTime : "1900" };
-}
-
-/** Client-side mirror of the backend checks, so the form can explain problems before saving. */
-export function optionProblems(options: LabOptions): string[] {
-  const problems: string[] = [];
-  if (!/^[a-z0-9]+$/.test(options.region)) problems.push(t("Region must be an Azure region name such as eastus2."));
-  if (!/^Standard_[A-Za-z0-9_]+$/.test(options.vmSize)) problems.push(t("VM size must look like Standard_D4s_v5."));
-  if (!SHUTDOWN_TIME.test(options.shutdownTime)) problems.push(t("Choose a time for the daily shutdown."));
-  if (options.includeVm && !options.timeZone.trim()) problems.push(t("Choose a time zone for the shutdown schedule."));
-  if (!(options.budgetUsd >= 10 && options.budgetUsd <= 5000)) problems.push(t("Budget must be between US$10 and US$5,000 a month."));
-  if (!options.personas.length) problems.push(t("Pick at least one persona."));
-  problems.push(...juiceProblems(options));
-  problems.push(...juiceWafProblems(options));
-  problems.push(...targetsProblems(options));
-  if (options.easm && !(options.juiceShop && (options.juiceDomain ?? "").trim() && (options.juiceHost ?? "").trim())) problems.push(t("Defender EASM starts from the lab's own host names, so it needs Juice Shop with your domain: turn Juice Shop on with your domain and host name, or turn Defender EASM off."));
-  return problems;
-}
-
-const DNS_LABEL = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/;
-
-/** The Juice Shop fields, by the same rules as the engine (engine/juice.rs check_options). */
-export function juiceProblems(options: LabOptions): string[] {
-  const domain = (options.juiceDomain ?? "").trim().replace(/\.$/, "");
-  const host = (options.juiceHost ?? "").trim();
-  const token = (options.juiceToken ?? "").trim();
-  const problems: string[] = [];
-  if (domain && /:\/\/|[/:]/.test(domain)) problems.push(t("Enter the domain alone, such as contoso.com, without https:// or a path."));
-  else if (domain && (domain.length > 253 || domain.split(".").length < 2 || !domain.split(".").every(label => DNS_LABEL.test(label)))) problems.push(t("Enter a domain such as contoso.com: lowercase letters, digits and hyphens, with a dot."));
-  if (host && !DNS_LABEL.test(host)) problems.push(t("Enter one host name label, such as juice: lowercase letters, digits and hyphens, no dots."));
-  if (!domain !== !host) problems.push(t("Enter both the domain and the host name for Juice Shop, or leave both empty."));
-  if (token.length > 255 || !/^[!#-~]*$/.test(token)) problems.push(t("Paste Perception's token as it is shown: at most 255 characters, no spaces or quotes."));
-  return problems;
-}
-
-/** The Juice Shop behind WAF fields, by the same rules as the engine (engine/juice_waf.rs check_options). */
-export function juiceWafProblems(options: LabOptions): string[] {
-  const host = (options.juiceWafHost ?? "").trim();
-  const token = (options.juiceWafToken ?? "").trim();
-  const tier = (options.juiceWafTier ?? "").trim().toLowerCase();
-  const problems: string[] = [];
-  if (host && !DNS_LABEL.test(host)) problems.push(t("Enter one host name label for Juice Shop behind WAF, such as juice-waf: lowercase letters, digits and hyphens, no dots."));
-  if (!["", "standard", "premium"].includes(tier)) problems.push(t("Front Door's tier must be standard or premium."));
-  if (token.length > 255 || !/^[!#-~]*$/.test(token)) problems.push(t("Paste Perception's token as it is shown: at most 255 characters, no spaces or quotes."));
-  if (options.juiceWaf) {
-    if (!options.juiceShop) problems.push(t("Juice Shop behind Azure WAF needs Juice Shop: turn Juice Shop on too, or turn Juice Shop behind Azure WAF off."));
-    else if (!(options.juiceDomain ?? "").trim()) problems.push(t("Juice Shop behind Azure WAF needs your domain: enter the domain and host name for Juice Shop."));
-    else if (juiceWafLabel(options) === (options.juiceHost ?? "").trim().toLowerCase()) problems.push(t("Choose a host name for Juice Shop behind WAF other than Juice Shop's own, such as juice-waf."));
-  }
-  return problems;
-}
-
-/** The lab's public IPv4 address rule (engine/targets.rs public_address). */
-function publicAddress(value: string): boolean {
-  const parts = value.split(".");
-  if (parts.length !== 4 || !parts.every(part => /^(0|[1-9]\d{0,2})$/.test(part) && Number(part) <= 255)) return false;
-  const [a, b, c] = parts.map(Number);
-  const own = a === 0 || a === 10 || a === 127 || a >= 224 || (a === 100 && b >= 64 && b < 128) || (a === 169 && b === 254) || (a === 172 && b >= 16 && b < 32) || (a === 192 && b === 168);
-  const examples = (a === 192 && b === 0 && c === 2) || (a === 198 && b === 51 && c === 100) || (a === 203 && b === 0 && c === 113);
-  return !own && !examples && value !== "168.63.129.16";
-}
-
-/** The DVWA and WebGoat fields, by the same rules as the engine (engine/targets.rs check_options). */
-export function targetsProblems(options: LabOptions): string[] {
-  const problems: string[] = [];
-  if ([options.dvwaToken, options.webgoatToken].some(token => (token ?? "").trim().length > 255 || !/^[!#-~]*$/.test((token ?? "").trim()))) problems.push(t("Paste Perception's token as it is shown: at most 255 characters, no spaces or quotes."));
-  const callback = (options.targetsCallback ?? "").trim();
-  if (callback && !publicAddress(callback)) problems.push(t("Enter one public IPv4 address for the pen test tool, such as the one your tool's server has on the internet, or leave it empty."));
-  if (!options.dvwa && !options.webgoat) return problems;
-  if (!options.juiceShop || !juiceHostName(options)) return [...problems, t("DVWA and WebGoat get their host names under Juice Shop's domain: turn Juice Shop on with your domain and host name, or turn both off.")];
-  const label = targetsLabel(options);
-  if (!DNS_LABEL.test(label)) problems.push(t("Enter one name for the vulnerable web apps, such as lab: lowercase letters, digits and hyphens, no dots."));
-  else if (label === (options.juiceHost ?? "").trim().toLowerCase() || (options.juiceWaf && label === juiceWafLabel(options))) problems.push(t("The name {label} is already a Juice Shop's host name. Choose another one for the vulnerable web apps, such as lab.", { label }));
-  else if (`webgoat.${targetsZone(options)}`.length > 64) problems.push(t("The host names of the vulnerable web apps would be longer than the 64 characters a certificate allows. Choose a shorter name."));
-  return problems;
-}
-
-/** The name DVWA's and WebGoat's host names are under, "lab" when none is entered (engine/targets.rs label). */
-export function targetsLabel(options: LabOptions | null | undefined): string {
-  return (options?.targetsLabel ?? "").trim().toLowerCase() || "lab";
-}
-
-/** Their DNS zone, such as lab.contoso.com, once the domain is set. */
-export function targetsZone(options: LabOptions | null | undefined): string {
-  const domain = (options?.juiceDomain ?? "").trim().replace(/\.$/, "").toLowerCase();
-  return domain ? `${targetsLabel(options)}.${domain}` : "";
-}
-
-/** The WAF host name label: the one entered, or Juice Shop's own with -waf (engine/juice_waf.rs label). */
-export function juiceWafLabel(options: LabOptions | null | undefined): string {
-  const own = (options?.juiceWafHost ?? "").trim().toLowerCase();
-  if (own) return own;
-  const juice = (options?.juiceHost ?? "").trim().toLowerCase();
-  return juice ? `${juice}-waf` : "juice-waf";
-}
-
-/** The full WAF host name Perception tests, such as juice-waf.contoso.com, once the domain is set. */
-export function juiceWafHostName(options: LabOptions | null | undefined): string {
-  const domain = (options?.juiceDomain ?? "").trim().replace(/\.$/, "");
-  return domain ? `${juiceWafLabel(options)}.${domain}`.toLowerCase() : "";
-}
-
-/** Front Door's base fee and the second Juice Shop, a month (engine/juice_waf.rs). */
-export const FRONT_DOOR_MONTHLY_USD = { standard: 35, premium: 330 } as const;
-
-/** What the options cost a month (the same numbers as the engine: juice.rs, scenarios.rs, identity.rs, mcp.rs, easm.rs, targets.rs MONTHLY_USD, session_host.rs). */
-export const JUICE_MONTHLY_USD = 12;
-export const SCENARIO_MONTHLY_USD = 39;
-export const IDENTITY_MONTHLY_USD = 288;
-export const MCP_MONTHLY_USD = 6;
-export const EASM_MONTHLY_USD = 2;
-export const VM_MONTHLY_USD = 60;
-/** DVWA and WebGoat: their isolated network, and each app (engine/targets.rs). */
-export const TARGETS_NETWORK_MONTHLY_USD = 31;
-export const TARGET_MONTHLY_USD = 12;
-/** The workspace, Sentinel, the Entra logs and the model, which every lab has. */
-export const BASE_MONTHLY_USD = 23;
-
-/** The lab's Azure cost a month with these options, before licenses, Perception runs and subscription-wide Defender plans. */
-export function monthlyEstimate(options: LabOptions): number {
-  const frontDoor = options.juiceWafTier === "premium" ? FRONT_DOOR_MONTHLY_USD.premium : FRONT_DOOR_MONTHLY_USD.standard;
-  return BASE_MONTHLY_USD
-    + (options.includeVm ? VM_MONTHLY_USD : 0)
-    + (options.mcpGateway ? MCP_MONTHLY_USD : 0)
-    + (options.juiceShop ? JUICE_MONTHLY_USD : 0)
-    + (options.juiceShop && options.juiceWaf ? frontDoor + JUICE_MONTHLY_USD : 0)
-    + (options.juiceShop && (options.dvwa || options.webgoat) ? TARGETS_NETWORK_MONTHLY_USD + (options.dvwa ? TARGET_MONTHLY_USD : 0) + (options.webgoat ? TARGET_MONTHLY_USD : 0) : 0)
-    + (options.juiceShop && options.easm ? EASM_MONTHLY_USD : 0)
-    + (options.perceptionScenarios ? SCENARIO_MONTHLY_USD : 0)
-    + (options.identity ? IDENTITY_MONTHLY_USD : 0);
-}
-
-/** An option that starts from your domain is on, but the domain is not filled in yet. */
-export function needsDomain(options: LabOptions): boolean {
-  return !!options.juiceShop && !!(options.juiceWaf || options.easm || options.dvwa || options.webgoat) && !juiceHostName(options);
-}
-
-/** The options for someone with no domain: Juice Shop at its Azure address, without what needs one. */
-export function withoutDomainOptions(options: LabOptions): LabOptions {
-  return { ...options, juiceDomain: "", juiceHost: "", juiceWaf: false, dvwa: false, webgoat: false, easm: false };
-}
-
-/** The full host name Perception tests, such as juice.contoso.com, when both fields are set. */
-export function juiceHostName(options: LabOptions | null | undefined): string {
-  const domain = (options?.juiceDomain ?? "").trim().replace(/\.$/, "");
-  const host = (options?.juiceHost ?? "").trim();
-  return domain && host ? `${host}.${domain}`.toLowerCase() : "";
 }
 
 /** Human label for a tenant in lists. */
@@ -641,12 +383,13 @@ export function runLooksBack(operation: Operation | null): boolean {
  * step: Do it for me checks the one it works on.
  * The text is the English one: show it with t().
  */
-export function checkNote(step: { selfAttested: boolean; appBuilt: boolean }, hydrating: boolean, held = false): string {
+export function checkNote(step: { selfAttested: boolean; appBuilt: boolean; onlyChecks?: boolean }, hydrating: boolean, held = false): string {
   if (step.selfAttested) return mark("Microsoft offers no way for the app to check this one, so choose \"I've done it\" when you finish.");
   if (hydrating) return mark("The run looks at this step between its steps, so a long step can delay that; it marks it done once it sees the change and then builds the steps that wait for it.");
   if (held) return step.appBuilt
     ? mark("While another operation is running, the app does not check this step every 20 seconds. Once that has ended, if this step still waits for you, the app checks every 20 seconds and marks it done once it sees the change; Continue hydrating then builds the rest.")
     : mark("While another operation is running, the app does not check this step every 20 seconds. Once that has ended, if this step still waits for you, the app checks every 20 seconds and marks it done once it sees the change; Continue hydrating then builds the steps that wait for it.");
+  if (step.onlyChecks) return mark("The app checks every 20 seconds and marks this step done once it sees the change. Check now looks at once.");
   return step.appBuilt
     ? mark("The app checks every 20 seconds and marks this step done once it sees the change; Continue hydrating then builds the rest.")
     : mark("The app checks every 20 seconds and marks this step done once it sees the change; Continue hydrating then builds the steps that wait for it.");
@@ -654,7 +397,7 @@ export function checkNote(step: { selfAttested: boolean; appBuilt: boolean }, hy
 
 /** What a command returned: its value, or the error it was rejected with. */
 export type CommandResult = { ok: true; value: unknown } | { ok: false; error: string };
-/** Runs a command that works in the lab, followed by the window until it ends (App.tsx). */
+/** Runs a command that works in the lab, followed by the window until it ends (useLabRun). */
 export type RunOperation = (labId: string, kind: Operation["kind"], call: () => Promise<unknown>) => Promise<CommandResult>;
 export type EndTone = "done" | "turn" | "warning" | "error";
 export interface EndNotice { tone: EndTone; text: string; items: string[] }
@@ -695,7 +438,7 @@ export function operationOutcome(english: string, steps: StepUpdate[], result: C
     const residuals = result.value.residuals;
     // What you chose to keep, notes and portal-only reminders are not left
     // behind by mistake: the verdict below the banner calls them fine too.
-    const open = residuals.filter(residual => !["kept", "kept-billing", "note", "portal", "left-on"].includes(residualKind(residual)));
+    const open = residuals.filter(residual => !["kept", "kept-billing", "note", "portal", "left-on"].includes(residual.kind));
     const line = (residual: { label: string; reason: string }) => residual.reason ? `${tx(residual.label)}: ${tx(residual.reason)}` : tx(residual.label);
     if (open.length > 0) {
       return { tone: "warning", text: open.length === 1 ? t("{operation} finished, but 1 item was left in place:", { operation: label }) : t("{operation} finished, but {count} items were left in place:", { operation: label, count: open.length }), items: open.map(line) };

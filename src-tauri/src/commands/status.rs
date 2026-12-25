@@ -86,7 +86,7 @@ pub(crate) async fn vm_power_for(state: &AppState, lab_id: &str, action: &str) -
         _ => return Err("The action must be start or deallocate.".into()),
     };
     crate::state::end_automatic_check(state).await;
-    let _lock = lablock::acquire(lab_id, &format!("Changing the power of lab {lab_id}'s VM"))?;
+    let _lock = lablock::acquire(lab_id, lablock::Work::Other, &format!("Changing the power of lab {lab_id}'s VM"))?;
     let lab = lab_context(state, lab_id).await?;
     let api = engine_api(state, lab_id, false);
     let vm_name = engine::steps::lab_vm_name(&api, &lab, &state.journal).await?;

@@ -10,6 +10,7 @@ use crate::engine::{DehydrateReport, LabContext};
 use crate::engine::journal::{Entry, Journal};
 use crate::profiles::LabProfile;
 use super::labs::give_back;
+use crate::lablock::Work;
 use crate::state::{engine_api, ensure_idle, take_busy, AppState};
 use tauri::{Emitter, State};
 use tokio_util::sync::CancellationToken;
@@ -116,7 +117,7 @@ pub(crate) fn setup_removal_blocker(lab_id: String, state: State<'_, AppState>) 
 
 #[tauri::command]
 pub(crate) async fn dehydrate_lab(lab_id: String, undo: Option<Vec<String>>, shown: Option<Vec<String>>, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<DehydrateReport, String> {
-    let _busy = take_busy(&state, &app, &lab_id, "dehydrate", format!("Dehydrating lab {lab_id}")).await?;
+    let _busy = take_busy(&state, &app, &lab_id, Work::Dehydrate, format!("Dehydrating lab {lab_id}")).await?;
     let lab = lab_context(&state, &lab_id).await?;
     ensure_write_access(&state, &app, &lab_id, Purpose::Dehydrate).await?;
     let api = engine_api(&state, &lab_id, true);
@@ -316,7 +317,7 @@ pub(crate) async fn tenant_wide_preview(lab_id: String, state: State<'_, AppStat
 pub(crate) async fn remove_tenant_setup(lab_id: String, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<String, String> {
     // An operation like the others: a run, a tenant setup and an update wait
     // for it, so nothing cuts it off after the registration is gone.
-    let _busy = take_busy(&state, &app, &lab_id, "sweep", format!("Removing the tenant setup of lab {lab_id}")).await?;
+    let _busy = take_busy(&state, &app, &lab_id, Work::Sweep, format!("Removing the tenant setup of lab {lab_id}")).await?;
     if let Some(why) = engine::setup_removal_blocker(&state.journal, &lab_id)? {
         return Err(why);
     }

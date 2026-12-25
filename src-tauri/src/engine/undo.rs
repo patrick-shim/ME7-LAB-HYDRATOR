@@ -5,7 +5,7 @@
 use super::journal::Change;
 use super::juice::Home;
 use super::juice_waf::FrontDoor;
-use super::{ledger, licenses, sweep};
+use super::{ledger, licenses, sweep, targets};
 use crate::api::{Api, ApiError, Method};
 use serde_json::Value;
 use std::time::Duration;
@@ -274,7 +274,8 @@ pub(crate) async fn remove_object(api: &dyn Api, delete_url: &str, purge_url: Op
 }
 
 /// What the labs of a subscription share by name (the two Juice Shops, and
-/// Front Door before the second one) belongs to the lab a Juice Shop's tag
+/// Front Door before the second one; the home they run in, with its DNS
+/// zone) belongs to the lab a Juice Shop's tag
 /// names. The subscription and the addresses that Juice Shop can have (the
 /// second one runs in either home), or None for anything else.
 fn shared_shop(url: &str) -> Option<(&str, Vec<String>)> {
@@ -282,6 +283,10 @@ fn shared_shop(url: &str) -> Option<(&str, Vec<String>)> {
     let homes = Home::all(sub);
     if homes.iter().any(|home| url == home.app_url() || url == home.waf_app_url()) {
         Some((sub, vec![url.to_owned()]))
+    } else if let Some(home) = homes.iter().find(|home| url == home.environment_url() || targets::is_zone_in(home, url)) {
+        // The home both Juice Shops run in, and the DNS zone of DVWA and
+        // WebGoat in it, which need the first Juice Shop.
+        Some((sub, vec![home.app_url(), home.waf_app_url()]))
     } else if FrontDoor::all(sub).iter().any(|door| url == door.group_url()) {
         Some((sub, homes.iter().map(Home::waf_app_url).collect()))
     } else {
@@ -392,11 +397,11 @@ async fn after_refused_delete(api: &dyn Api, owner: Option<&str>, delete_url: &s
             if foundry_account_gone(api, delete_url).await { Ok(Refused::GoneAlready) } else { Err(refused.to_string()) }
         }
         ApiError::Failed(m) if is_foundry_data_plane(delete_url) && m.contains("could not be reached (") => {
-            if foundry_account_gone(api, delete_url).await { Ok(Refused::GoneAlready) } else { Err(m) }
+            if foundry_account_gone(api, delete_url).await { Ok(Refused::GoneAlready) } else { Err(m.to_string()) }
         }
         ApiError::Permission(m) if graph_user_id(delete_url).is_some() => {
             let user = graph_user_id(delete_url).expect("matched above");
-            delete_persona_with_roles(api, owner, delete_url, user, m).await?;
+            delete_persona_with_roles(api, owner, delete_url, user, m.to_string()).await?;
             Ok(Refused::Deleted)
         }
         // A reference ($ref) cannot be read back.
@@ -425,14 +430,14 @@ async fn delete_persona_with_roles(api: &dyn Api, owner: Option<&str>, delete_ur
     // answer, and be cut with it where it is summarised.
     if let Some(lab_id) = owner {
         if let Some(other) = persona_marker(api, user).await?.filter(|m| !m.is_empty() && *m != sweep::user_marker(lab_id)) {
-            return Err(format!("{} {}", format_args!("The user carries another lab's marker ({other}), so its admin roles were left as they are."), ApiError::Permission(refused)));
+            return Err(format!("{} {}", format_args!("The user carries another lab's marker ({other}), so its admin roles were left as they are."), ApiError::Permission(refused.into())));
         }
     }
     let released = release_directory_roles(api, user)
         .await
-        .map_err(|e| format!("{} {}", format_args!("Taking the persona's admin roles off first failed too ({}).", crate::api::clip(super::readable_message(&e).trim_end_matches('.'), 200)), ApiError::Permission(refused.clone())))?;
+        .map_err(|e| format!("{} {}", format_args!("Taking the persona's admin roles off first failed too ({}).", crate::api::clip(super::readable_message(&e).trim_end_matches('.'), 200)), ApiError::Permission(refused.clone().into())))?;
     if released == 0 {
-        return Err(ApiError::Permission(refused).to_string());
+        return Err(ApiError::Permission(refused.into()).to_string());
     }
     let mut last = refused;
     for _ in 0..5 {
@@ -537,10 +542,12 @@ async fn take_role_back(api: &dyn Api, owner: Option<&str>, principal_id: &str, 
 async fn delete_interrupted(api: &dyn Api, owner: Option<&str>, label: &str, find_url: &str, named: Option<(&str, &str)>, delete_url: &str, purge_url: Option<&str>) -> Result<UndoOutcome, String> {
     let Some(found) = api.get_opt(find_url).await? else { return Ok(UndoOutcome::Removed) };
     let items: Vec<Value> = match found.get("value").and_then(Value::as_array) {
-        Some(list) => list.iter().filter(|item| match named {
-            Some((field, name)) => item.get(field).and_then(Value::as_str) == Some(name),
-            None => true,
-        }).cloned().collect(),
+        Some(page) => {
+            // A name is looked for in the whole list, not only its first page.
+            let more = ["@odata.nextLink", "nextLink"].iter().any(|link| found.get(*link).is_some_and(|l| !l.is_null()));
+            let all = if more { api.list(find_url).await? } else { page.clone() };
+            all.into_iter().filter(|item| named.is_none_or(|(field, name)| item.get(field).and_then(Value::as_str) == Some(name))).collect()
+        }
         None => vec![found],
     };
     for item in items {

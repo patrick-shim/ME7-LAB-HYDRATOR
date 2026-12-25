@@ -1,0 +1,17 @@
+{
+  "base": 23,
+  "vm": 60,
+  "weatherMcp": 6,
+  "juice": 12,
+  "juiceBusy": 40,
+  "frontDoorStandard": 35,
+  "frontDoorPremium": 330,
+  "targetsNetwork": 31,
+  "target": 12,
+  "easm": 2,
+  "scenario": 39,
+  "scenarioMost": 129,
+  "cspmEach": 5.11,
+  "identity": 288,
+  "identityMost": 337
+}

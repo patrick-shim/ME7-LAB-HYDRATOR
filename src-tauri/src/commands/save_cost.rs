@@ -8,6 +8,7 @@ use crate::{activitylog, engine};
 use crate::api::{Api, GRAPH};
 use crate::engine::{DehydrateReport, LabOptions};
 use crate::profiles::LabProfile;
+use crate::lablock::Work;
 use crate::state::{engine_api, page_api, take_busy, AppState};
 use crate::tenantlab::RunMark;
 use tauri::{Emitter, State};
@@ -62,7 +63,7 @@ pub(crate) async fn license_holders(state: &AppState, lab_id: &str) -> Result<Ve
 /// licenses) and keeps the tenant configuration for a later rebuild.
 #[tauri::command]
 pub(crate) async fn remove_billable(lab_id: String, remove_licenses: bool, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<DehydrateReport, String> {
-    let _busy = take_busy(&state, &app, &lab_id, "remove-billable", format!("Removing billable resources of lab {lab_id}")).await?;
+    let _busy = take_busy(&state, &app, &lab_id, Work::RemoveBillable, format!("Removing billable resources of lab {lab_id}")).await?;
     let lab = lab_context(&state, &lab_id).await?;
     ensure_write_access(&state, &app, &lab_id, Purpose::SaveCost).await?;
     let api = engine_api(&state, &lab_id, true);
@@ -144,7 +145,7 @@ pub(crate) async fn once_off(app: Option<&tauri::AppHandle>, mark: RunMark, save
 /// record of the sensor, and turns the option off. The rest of the lab stays.
 #[tauri::command]
 pub(crate) async fn remove_identity(lab_id: String, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<DehydrateReport, String> {
-    let _busy = take_busy(&state, &app, &lab_id, "identity-remove", format!("Removing the Active Directory of lab {lab_id}")).await?;
+    let _busy = take_busy(&state, &app, &lab_id, Work::IdentityRemove, format!("Removing the Active Directory of lab {lab_id}")).await?;
     let lab = lab_context(&state, &lab_id).await?;
     ensure_write_access(&state, &app, &lab_id, Purpose::RemoveIdentity).await?;
     let api = engine_api(&state, &lab_id, true);

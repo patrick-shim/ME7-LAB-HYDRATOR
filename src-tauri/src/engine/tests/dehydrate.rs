@@ -610,8 +610,7 @@ async fn slow_azure_deletes_run_on_while_the_rest_goes_and_are_checked_together_
 }
 
 #[test]
-fn every_leftover_kind_is_the_one_the_window_shows() {
-    // The window's residualKind (src/cleanup.ts) reads the same table.
+fn what_a_cleanup_left_has_the_kind_its_words_say() {
     #[derive(serde::Deserialize)]
     struct Row {
         label: String,
@@ -624,6 +623,8 @@ fn every_leftover_kind_is_the_one_the_window_shows() {
     for row in rows {
         let residual = crate::engine::Residual { label: row.label.clone(), reason: row.reason.clone(), portal_url: row.portal_url };
         assert_eq!(residual.kind(), row.kind, "{}: {}", row.label, row.reason);
+        // The window reads the kind with the item.
+        assert_eq!(serde_json::to_value(&residual).unwrap()["kind"], serde_json::to_value(row.kind).unwrap());
     }
 }
 

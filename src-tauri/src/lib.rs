@@ -15,6 +15,7 @@ pub mod control;
 mod diagnostics;
 mod lablock;
 mod nextlab;
+mod one_window;
 mod tenantlab;
 mod tenantsetup;
 mod prereqs;
@@ -24,6 +25,7 @@ mod secretclip;
 mod signin_wait;
 mod timezone;
 mod updater;
+mod wire;
 mod commands;
 mod state;
 
@@ -36,7 +38,7 @@ pub(crate) use commands::options::{license_plan_for, license_skus, new_lab_optio
 pub(crate) use commands::preferences::{open_page, save_ui_language, saved_ui_language, window_language, UI_LANGUAGES};
 pub(crate) use commands::runs::{lab_context, mark_run, refuse_if_billing, step_catalog};
 pub(crate) use commands::save_cost::{once_off, turn_identity_off, turn_threat_articles_off};
-pub(crate) use commands::scenarios::{agent_chat_for, exposure_action_for, exposure_view_for, perception_cost_for, playbook_offer_for, playbook_runs_for, playbook_start_for, threat_article_for, scenario_alerts_for, scenario_allowed, scenario_prepare, scenario_ready, scenario_step, scenario_view_for};
+pub(crate) use commands::scenarios::{agent_chat_for, exposure_action_for, exposure_view_for, perception_cost_for, playbook_offer_for, playbook_runs_for, playbook_start_for, prove_owner_for, threat_article_for, scenario_alerts_for, scenario_allowed, scenario_prepare, scenario_ready, scenario_step, scenario_view_for};
 pub(crate) use commands::session::{continue_tenant_lab, ensure_access, lab_app_gaps, registration_refusal, signed_in, Ask};
 pub(crate) use commands::status::{issue_access_pass_for, vm_power_for};
 pub(crate) use state::{engine_api, AppState, ConnectedSession, Operation};
@@ -47,7 +49,6 @@ pub(crate) use commands::options::initial_options;
 use serde_json::json;
 use tauri::{Emitter, Manager};
 
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
 /// Writes a panic to the log folder (crash.log), with secrets removed, so a
 /// crash leaves a trace even when no window could show it.
 pub fn install_panic_log() {
@@ -70,7 +71,7 @@ pub fn install_panic_log() {
 /// once it has stopped, or keep the window open.
 fn close_during_run(app: tauri::AppHandle, op: Operation) {
     // Only Hydrate stops part-way; a cleanup finishes what it started.
-    let stoppable = op.kind == "hydrate";
+    let stoppable = op.kind.stoppable();
     let asked = closing::Question::new(window_language().as_deref(), &op, cfg!(windows));
     if !ask_yes_no(&asked) {
         return;
@@ -125,7 +126,7 @@ fn mac_menu(handle: &tauri::AppHandle) -> tauri::Result<tauri::menu::Menu<tauri:
 /// closing the window during a run.
 fn quit_or_ask(app: tauri::AppHandle) {
     let running = app.state::<AppState>().busy.lock().ok().and_then(|slot| slot.clone());
-    match running.filter(|op| op.kind != "update") {
+    match running.filter(|op| op.kind != lablock::Work::Update) {
         Some(op) => {
             std::thread::spawn(move || close_during_run(app, op));
         }
@@ -158,11 +159,16 @@ fn ask_yes_no(asked: &closing::Question) -> bool {
     }
 }
 
-/// A message box for errors before any window exists.
+/// An error before any window exists: shown, and kept in the log folder.
 fn startup_error(message: &str) {
     let text = format!("Microsoft ME7 Lab Hydrator could not start.\n\n{message}");
     let _ = std::fs::create_dir_all(activitylog::dir());
     let _ = std::fs::write(activitylog::dir().join("startup-error.txt"), &text);
+    message_box(&text);
+}
+
+/// A message box of the system's own, for when there is no window.
+fn message_box(text: &str) {
     #[cfg(windows)]
     {
         #[link(name = "user32")]
@@ -170,16 +176,17 @@ fn startup_error(message: &str) {
             fn MessageBoxW(hwnd: *mut std::ffi::c_void, text: *const u16, caption: *const u16, kind: u32) -> i32;
         }
         let wide = |s: &str| s.encode_utf16().chain(std::iter::once(0)).collect::<Vec<u16>>();
-        let (body, caption) = (wide(&text), wide("Microsoft ME7 Lab Hydrator"));
+        let (body, caption) = (wide(text), wide("Microsoft ME7 Lab Hydrator"));
         // SAFETY: plain Win32 call with NUL-terminated UTF-16 strings that outlive it.
         unsafe {
-            MessageBoxW(std::ptr::null_mut(), body.as_ptr(), caption.as_ptr(), 0x10);
+            MessageBoxW(std::ptr::null_mut(), body.as_ptr(), caption.as_ptr(), 0x30);
         }
     }
     #[cfg(not(windows))]
     {
+        // The text goes in as an argument, never as part of the script.
         let _ = std::process::Command::new("osascript")
-            .args(["-e", &format!("display alert \"Microsoft ME7 Lab Hydrator could not start\" message {:?} as critical", message)])
+            .args(["-e", "on run argv", "-e", r#"display alert "Microsoft ME7 Lab Hydrator" message (item 1 of argv) as warning"#, "-e", "end run", text])
             .status();
         eprintln!("{text}");
     }
@@ -215,16 +222,9 @@ pub fn run() {
         }
     };
     let builder = tauri::Builder::default();
-    // Windows starts a second copy of an app that is open; a Mac shows the
-    // one that is. Two windows would each hold a sign-in of their own, and
-    // the command line would find only one. This has to be the first plugin.
-    #[cfg(windows)]
-    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _folder| {
-        if let Some(window) = app.get_webview_window("main") {
-            let _ = window.unminimize();
-            let _ = window.set_focus();
-        }
-    }));
+    #[cfg(any(windows, target_os = "macos"))]
+    let builder = builder.plugin(one_window::show_the_open_one());
+    let builder = builder.plugin(one_window::refuse_beside_an_older_one());
     // Windows has no menu bar; the Mac keeps its default menu, with Quit
     // asking first during a run.
     #[cfg(target_os = "macos")]
@@ -248,7 +248,7 @@ pub fn run() {
                 let app = window.app_handle().clone();
                 let running = app.state::<AppState>().busy.lock().ok().and_then(|slot| slot.clone());
                 // An update download may simply stop: the next start tries again.
-                if let Some(op) = running.filter(|op| op.kind != "update") {
+                if let Some(op) = running.filter(|op| op.kind != lablock::Work::Update) {
                     // Never close in the middle of a change without asking.
                     api.prevent_close();
                     std::thread::spawn(move || close_during_run(app, op));
@@ -295,7 +295,7 @@ pub fn run() {
             commands::session::lab_app_permission_gaps, commands::session::get_session, commands::session::sign_in, commands::session::resume_sign_in, commands::session::cancel_sign_in, commands::session::cancel_setup, commands::session::waiting_sign_in, commands::session::show_sign_in, commands::session::cancel_waiting_sign_in, commands::session::sign_out, commands::session::stop_operation,
             commands::options::list_subscriptions, commands::options::select_subscription, commands::options::list_license_skus, commands::options::license_plan, commands::options::persona_catalog, commands::options::default_options, commands::options::time_zones, commands::options::save_options, commands::options::scan_readiness,
             commands::runs::step_catalog, commands::runs::plan_lab, commands::runs::hydrate_lab, commands::runs::verify_guided, commands::runs::run_in_portal,
-            commands::scenarios::agent_chat, commands::scenarios::perception_cost, commands::scenarios::scenario_alerts, commands::scenarios::exposure_view, commands::scenarios::exposure_action, commands::scenarios::threat_article_look, commands::scenarios::playbook_runs, commands::scenarios::playbook_offer, commands::scenarios::playbook_start, commands::scenarios::scenario_view, commands::scenarios::scenario_run,
+            commands::scenarios::agent_chat, commands::scenarios::perception_cost, commands::scenarios::scenario_alerts, commands::scenarios::exposure_view, commands::scenarios::exposure_action, commands::scenarios::prove_owner, commands::scenarios::threat_article_look, commands::scenarios::playbook_runs, commands::scenarios::playbook_offer, commands::scenarios::playbook_start, commands::scenarios::scenario_view, commands::scenarios::scenario_run,
             commands::status::vm_access, commands::status::lab_status, commands::status::issue_access_pass, commands::status::vm_power,
             commands::dehydrate::tenant_wide_preview, commands::dehydrate::dehydrate_preview, commands::dehydrate::dehydrate_lab, commands::dehydrate::remove_tenant_setup, commands::dehydrate::setup_removal_blocker, commands::dehydrate::grants_checked,
             commands::save_cost::billable_preview, commands::save_cost::remove_billable, commands::save_cost::identity_removal, commands::save_cost::remove_identity,
@@ -323,7 +323,7 @@ pub fn run() {
         // for the same question while a run is under way.
         tauri::RunEvent::ExitRequested { api, code: None, .. } => {
             let running = app.state::<AppState>().busy.lock().ok().and_then(|slot| slot.clone());
-            if let Some(op) = running.filter(|op| op.kind != "update") {
+            if let Some(op) = running.filter(|op| op.kind != lablock::Work::Update) {
                 api.prevent_exit();
                 let app = app.clone();
                 std::thread::spawn(move || close_during_run(app, op));

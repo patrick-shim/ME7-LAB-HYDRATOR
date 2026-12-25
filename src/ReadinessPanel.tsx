@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { T, mark, t, tx } from "./i18n";
 import { checksForScenario, countsForChecks, filterChecks, isUnverified, type StatusFilter } from "./readiness-view";
 import type { CheckCategory, CheckStatus, ReadinessCheck, ScanReport, ScenarioId } from "./types";
-import { Icon, errorText, openLink, readableDate, type IconName } from "./ui";
+import { Icon, openLink, readableDate, type IconName } from "./ui";
 
 const scenarios: { id: ScenarioId; name: string; products: string; icon: IconName }[] = [
   { id: "managed_endpoint", name: mark("Managed Windows"), products: mark("Entra, Intune and Defender for Endpoint"), icon: "device" },

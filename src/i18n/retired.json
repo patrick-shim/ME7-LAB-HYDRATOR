@@ -38,6 +38,7 @@
  "Exchange Online access was refused for this sign-in, and a browser sign-in cannot fix it: the lab app was removed or disabled, the account is not in this tenant, or Conditional Access blocks the sign-in.",
  "Exchange Online access was refused for this sign-in.",
  "For {0}, access was refused for this sign-in, and a browser sign-in cannot fix it: the lab app was removed or disabled, the account is not in this tenant, or Conditional Access blocks the sign-in.",
+ "Give each account named here Reader on the lab subscription (Azure portal > Subscriptions > the lab subscription > Access control (IAM) > Add role assignment), then choose Continue hydrating.",
  "Global Secure Access does not list the {0} profile yet. It appears a few minutes after Global Secure Access is activated; if it never does, the tenant's licence may not include it (Microsoft Entra Suite or Internet Access). Choose Continue hydrating in a few minutes.",
  "If the page asks to turn on auditing, turn it on. Audit data takes up to a day to appear",
  "If the portal offers pay-as-you-go billing for non-Microsoft AI apps, leave it off. It is a separate cost decision",
@@ -55,10 +56,12 @@
  "Microsoft Graph refuses Defender for Identity's sensor API in this tenant, although the lab app has the permission, so the app cannot activate the sensor itself. Activate it in the Defender portal: Settings > Identities > Sensors, the item \"Domain controller ready for activation\" (or the Activation tab), select {0} and choose Activate. Then choose Check now or Continue hydrating: the app sees that the sensor runs from the activity Defender for Identity records on {1} (usually within an hour of activating).",
  "Microsoft offers no way for an app to take a published agent back. Dehydrate deletes the agent itself, so '{0}' stops answering. To take it out of your organization's list: Microsoft 365 admin center > Agents > All agents > '{1}' > Remove (or Block).",
  "Next, Continue hydrating connects {0} and gets its free certificate (usually 5 to 15 minutes); https://{1} opens only once that step is done.",
+ "Not visible yet.",
  "Not visible yet. Finish the steps below; the app checks again every 20 seconds, or choose Check now in a few minutes.",
  "Nothing onboards the lab's servers to Defender for Endpoint, and Defender for Identity's sensor runs inside it: Defender for Servers could not be turned on for {0} and {1}, and {2}. Turn on Defender for Servers for the subscription: Azure portal > Microsoft Defender for Cloud > Environment settings > the lab's subscription > Servers: On, Plan 1 (about US${3} a server a month, for every server in the subscription). Then choose Continue hydrating: the app waits until both servers are onboarded and goes on with the sensor.",
  "Once Microsoft Azure is connected as a gateway in Agent 365, the weather server appears under Agents > Tools with publisher AI Gateway, and an admin can block the server or its tool there; the gateway enforces it on every call. Connecting is a one-time consent for the tenant that only a Global Administrator can give, in the Microsoft 365 admin center, and Microsoft offers no API for it. Microsoft marks this connection as preview.",
  "Part of that set did not go out: Perception scenarios says what and why.",
+ "Perception is not ready yet. {0} Then choose Continue hydrating.",
  "Perception's {0} may now change WAF policy {1} (Network Contributor on that policy only).",
  "Purview DSPM for AI policies: capture of every user's AI interactions.",
  "Purview portal > Data Security Posture Management: turn on auditing if the page asks for it",
@@ -100,5 +103,10 @@
  "{0} has not checked in with Intune after 30 minutes. Connect to it once (Lab overview > Open Windows App), then choose Continue hydrating.",
  "{0} is built and switched off (it switches off every day at {1} {2}). Start it from Lab overview > Start the VM when you want to use it.",
  "{0} is built; Azure Virtual Desktop reports it as {1} for now. This clears by itself a few minutes after a start or an update; if it stays, stop and start the VM from Lab overview.",
- "{0} was not running with its Azure agent ready after 15 minutes. Check it in Lab overview, then choose Continue hydrating."
+ "{0} was not running with its Azure agent ready after 15 minutes. Check it in Lab overview, then choose Continue hydrating.",
+ "The apps' network in {0} lets nothing out but what Azure needs to start them.",
+ "The apps' network in {0} lets nothing out but what Azure needs to start them and connections to {1}.",
+ "Still missing (the step 'Give Perception's agents the access setup leaves out' grants it): {0}.",
+ "After the lab workspace is deleted, check Defender portal > Settings > Microsoft Sentinel > Workspaces: if it still lists the lab workspace, select it and choose Disconnect workspace. The app cannot read or change this connection.",
+ "Defender portal > System > Settings > Microsoft Sentinel > Workspaces: the lab workspace must show Primary. If another workspace is Primary, Perception still runs, but agents that read the data lake use that workspace."
 ]

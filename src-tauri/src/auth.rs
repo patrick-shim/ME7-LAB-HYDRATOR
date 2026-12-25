@@ -213,7 +213,7 @@ impl AuthSession {
         let config = config.validate()?;
         let http = token_http_client()?;
         let kept = Refresher { config: config.clone(), refresh_token: RefreshToken::new(refresh_token), http: http.clone() };
-        let graph = kept.refresh(Resource::Graph, "").await.map_err(|why| resume_failure(&why))?;
+        let graph = kept.refresh(Resource::Graph, "", REFRESH_WAITS).await.map_err(|why| resume_failure(&why))?;
         let refresh_token = graph.refresh_token.or(Some(kept.refresh_token));
         Ok(Self::new(config, http, Refreshed { token: graph.token, refresh_token }))
     }
@@ -269,7 +269,7 @@ impl AuthSession {
         if let Some(value) = self.cached(resource) {
             return Ok(value);
         }
-        match self.refresher()?.refresh(resource, "").await {
+        match self.refresher()?.refresh(resource, "", REFRESH_WAITS).await {
             Ok(refreshed) => Ok(self.store(resource, refreshed)),
             Err(e) => Err(user_message(&e, resource)),
         }
@@ -334,6 +334,12 @@ pub const SIGN_IN_AGAIN: &str = "Microsoft asks you to sign in again";
 /// nothing was sent, and waiting for a role to propagate will not help.
 pub fn renewal_refused(message: &str) -> bool {
     message.contains(SIGN_IN_AGAIN) || message.contains(REFUSED_MARK) || is_app_missing(message)
+}
+
+/// Whether a message says that no sign-in gets this app into Microsoft Graph
+/// (see [`Remedy::Blocked`]).
+pub fn graph_blocked(message: &str) -> bool {
+    [r"For Microsoft Graph, ", r"For Microsoft Graph (write), "].iter().any(|lead| message.contains(&format!(r"{lead}{REFUSED_MARK}, and a browser sign-in cannot fix it")))
 }
 
 /// In every refused-renewal message that is not a sign-in.
@@ -547,15 +553,17 @@ pub fn user_message(e: &RefreshError, resource: Resource) -> String {
     }
 }
 
-/// Waits before each new try of a refresh that failed for a passing reason.
-const REFRESH_WAITS: [u64; 3] = [2, 6, 12];
+/// Waits (seconds) before each new try of a renewal that failed for a
+/// passing reason while a person waits for it, about 20 seconds in all.
+pub const REFRESH_WAITS: &[u64] = &[2, 6, 12];
 
 impl Refresher {
-    /// Exchanges the refresh token; a network error, server_error or
-    /// temporarily_unavailable is tried again (about 20 seconds in all).
-    pub async fn refresh(&self, resource: Resource, lab_id: &str) -> Result<Refreshed, RefreshError> {
+    /// Exchanges the refresh token. No answer, one that is not Microsoft's
+    /// (a proxy's page), server_error and temporarily_unavailable are tried
+    /// again after each of `waits`.
+    pub async fn refresh(&self, resource: Resource, lab_id: &str, waits: &[u64]) -> Result<Refreshed, RefreshError> {
         let client = oauth_client(&self.config, None).map_err(RefreshError::Refused)?;
-        let mut attempt = 0;
+        let mut waits = waits.iter();
         loop {
             let mut exchange = client.exchange_refresh_token(&self.refresh_token);
             for scope in resource_scopes(resource) {
@@ -567,24 +575,22 @@ impl Refresher {
                 Err(error) => error,
             };
             let passing = match &error {
-                oauth2::RequestTokenError::Request(_) => true,
+                oauth2::RequestTokenError::Request(_) | oauth2::RequestTokenError::Parse(..) | oauth2::RequestTokenError::Other(_) => true,
                 oauth2::RequestTokenError::ServerResponse(r) => serde_json::to_value(r)
                     .ok()
                     .and_then(|v| v.get("error").and_then(serde_json::Value::as_str).map(str::to_owned))
                     .is_some_and(|code| code == "temporarily_unavailable" || code == "server_error"),
-                _ => false,
             };
-            if passing && attempt < REFRESH_WAITS.len() {
-                crate::activitylog::note(lab_id, "", &format!("Renewing access for {resource:?} failed for a passing reason; trying again in {} s.", REFRESH_WAITS[attempt]));
-                tokio::time::sleep(Duration::from_secs(REFRESH_WAITS[attempt])).await;
-                attempt += 1;
+            if let Some(wait) = waits.next().filter(|_| passing) {
+                crate::activitylog::note(lab_id, "", &format!("Renewing access for {resource:?} failed for a passing reason; trying again in {wait} s."));
+                tokio::time::sleep(Duration::from_secs(*wait)).await;
                 continue;
             }
             return Err(match error {
                 oauth2::RequestTokenError::Request(_) => RefreshError::Network,
                 other => {
                     let reason = token_error_reason(&other);
-                    if passing {
+                    if passing && matches!(other, oauth2::RequestTokenError::ServerResponse(_)) {
                         RefreshError::Unavailable(reason)
                     } else if says_app_not_found(&reason) && !made_recently(&self.config.client_id) {
                         RefreshError::AppMissing(self.config.clone())
@@ -806,11 +812,11 @@ fn refreshed(response: &BasicTokenResponse) -> Result<Refreshed, String> {
     })
 }
 
-/// The identity platform's own reason (e.g. "AADSTS65001: ... consent"),
-/// without the trace/correlation IDs and timestamp. No tokens are in it.
 /// Marks a token failure caused by the network, not by permissions.
 pub const NETWORK_PREFIX: &str = "[network]";
 
+/// The identity platform's own reason (e.g. "AADSTS65001: ... consent"),
+/// without the trace/correlation IDs and timestamp. No tokens are in it.
 fn token_error_reason<RE: std::error::Error, T: oauth2::ErrorResponse>(error: &oauth2::RequestTokenError<RE, T>) -> String {
     let response = match error {
         oauth2::RequestTokenError::ServerResponse(response) => response,

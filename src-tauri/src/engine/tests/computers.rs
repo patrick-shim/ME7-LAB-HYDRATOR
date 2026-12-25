@@ -282,7 +282,7 @@ async fn what_this_lab_built_outside_its_group_on_another_computer_is_recorded_b
 /// button and no link to Entra, and counts it as not searched.
 #[tokio::test]
 async fn a_lab_group_that_cannot_be_read_is_said_under_its_own_name_not_as_a_grant() {
-    use crate::engine::{identity, teardown};
+    use crate::engine::identity;
     let api = FakeApi::lenient();
     api.expect(Method::Get, "roleAssignments?api-version=2022-04-01&$filter=atScope()", 200, json!({"value": []}))
         .expect(Method::Get, "resourceGroups/rg-e7lab-abc123-identity?", 503, json!({"error": {"code": "ServiceUnavailable", "message": "The service is unavailable."}}));
@@ -293,14 +293,14 @@ async fn a_lab_group_that_cannot_be_read_is_said_under_its_own_name_not_as_a_gra
     assert_eq!(adopted.unread_groups[0].0, identity::group_label("abc123"));
 
     // Dehydrate: one line, a place not searched.
-    let lines = adopted.residuals(teardown::unchecked_grants, "Choose Dehydrate lab again.");
+    let lines = adopted.residuals(super::unchecked_grants, "Choose Dehydrate lab again.");
     let group = lines.iter().find(|r| r.label == format!("Could not check: {}", identity::group_label("abc123"))).expect("named by its own label");
     assert!(group.portal_url.is_none() && group.reason.starts_with("Not read (") && group.reason.ends_with("If it does, it still costs money. Choose Dehydrate lab again."), "{group:?}");
     assert!(!lines.iter().any(|r| r.reason.contains("Entra") && r.label.contains("rg-e7lab")), "{lines:?}");
-    let report = teardown::DehydrateReport { removed: vec![], residuals: lines };
-    assert_eq!((teardown::not_searched(&report), teardown::not_removed(&report)), (1, 1), "{:?}", report.residuals);
+    let report = super::DehydrateReport { removed: vec![], residuals: lines };
+    assert_eq!((super::not_searched(&report), super::not_removed(&report)), (1, 1), "{:?}", report.residuals);
     // Save cost: the same line with its own button, and no word about Defender plans for a group.
-    let lines = adopted.residuals(teardown::unchecked_billing, "Choose Save cost again.");
+    let lines = adopted.residuals(super::unchecked_billing, "Choose Save cost again.");
     assert!(lines.iter().all(|r| r.reason.ends_with("Choose Save cost again.") && !r.reason.contains("Defender CSPM")), "{lines:?}");
     // The command line and the activity log name the group too, with Azure's answer as a person reads it.
     assert_eq!(adopted.warnings("Dehydrate lab again"), ["Active Directory resource group rg-e7lab-abc123-identity could not be read, so the app cannot tell whether this lab still has it. Microsoft answered 503: The service is unavailable."]);
@@ -316,7 +316,7 @@ async fn a_lab_group_that_cannot_be_read_is_said_under_its_own_name_not_as_a_gra
     let adopted = crate::engine::adopt_lab_grants(&lab(), &api, &Journal::in_memory().unwrap()).await;
     assert_eq!(adopted.unread_groups.len(), 1, "{adopted:?}");
     for (again, button) in cleanups {
-        let lines = adopted.residuals(teardown::unchecked_grants, again);
+        let lines = adopted.residuals(super::unchecked_grants, again);
         assert_eq!(lines.len(), 1, "{lines:?}");
         assert_eq!(lines[0].reason, format!("Not read (Microsoft is throttling requests to this tenant (429): wait a few minutes, then choose {button}), so the app cannot tell whether this lab still has it. If it does, it still costs money. {again}"));
         assert_eq!(adopted.warnings(button), [format!("Active Directory resource group rg-e7lab-abc123-identity could not be read, so the app cannot tell whether this lab still has it. Microsoft is throttling requests to this tenant (429): wait a few minutes, then choose {button}.")]);
@@ -326,7 +326,7 @@ async fn a_lab_group_that_cannot_be_read_is_said_under_its_own_name_not_as_a_gra
     let signed_out = "Permission required: GET /subscriptions/s/resourceGroups/rg-e7lab-abc123-identity returned 401 (InvalidAuthenticationToken): The access token is invalid";
     for (again, button) in cleanups {
         for answer in [refused, signed_out] {
-            let reason = teardown::unread_group(&label, answer, again).reason;
+            let reason = super::unread_group(&label, answer, again).reason;
             assert!(reason.contains(&format!("{button}), so the app cannot tell whether this lab still has it.")) && reason.ends_with(again), "{reason}");
             assert!(!reason.contains("Continue hydrating") && !reason.contains("GET /"), "{reason}");
         }
@@ -339,7 +339,6 @@ async fn a_lab_group_that_cannot_be_read_is_said_under_its_own_name_not_as_a_gra
 /// person reads it, so the window has a text for each sentence.
 #[tokio::test]
 async fn a_lab_group_or_its_list_that_cannot_be_read_is_a_could_not_check_sentence() {
-    use crate::engine::teardown;
     let unavailable = json!({"error": {"code": "ServiceUnavailable", "message": "The service is unavailable."}});
     // The lab group is looked up by name (this computer has not built the lab), and Microsoft does not answer.
     let journal = Journal::in_memory().unwrap();
@@ -369,7 +368,7 @@ async fn a_lab_group_or_its_list_that_cannot_be_read_is_a_could_not_check_senten
         .expect(Method::Get, "groups/g1?$select=id", 200, json!({"id": "g1"}))
         .expect(Method::Get, "groups/g1/extensions/com.e7labhydrator.grants", 429, json!({"error": {"code": "TooManyRequests", "message": "Too many requests."}}));
     let adopted = crate::engine::adopt_lab_grants(&lab(), &api, &journal).await;
-    let reason = adopted.residuals(teardown::unchecked_grants, "Choose Dehydrate lab again.").remove(0).reason;
+    let reason = adopted.residuals(super::unchecked_grants, "Choose Dehydrate lab again.").remove(0).reason;
     assert!(
         reason.starts_with("Could not check the lab subscription's role assignments. Microsoft answered 503: The service is unavailable. Could not check the lab's list of grants. Microsoft is throttling requests to this tenant (429): wait a few minutes, then choose Dehydrate lab again. Look in Entra for admin roles the lab gave"),
         "{reason}"
@@ -382,7 +381,6 @@ async fn a_lab_group_or_its_list_that_cannot_be_read_is_a_could_not_check_senten
 /// the next sentence: the window reads a result one sentence at a time.
 #[tokio::test]
 async fn grants_that_could_not_be_checked_are_a_sentence_before_the_advice() {
-    use crate::engine::teardown;
     for (message, said) in [("The service is unavailable.", "The service is unavailable."), ("try later", "try later.")] {
         let api = FakeApi::lenient();
         api.expect(Method::Get, "roleAssignments?api-version=2022-04-01&$filter=atScope()", 503, json!({"error": {"code": "ServiceUnavailable", "message": message}}));
@@ -392,7 +390,7 @@ async fn grants_that_could_not_be_checked_are_a_sentence_before_the_advice() {
         // What it is, then Microsoft's answer as a person reads it: no request path.
         assert!(unchecked.starts_with("Could not check the lab subscription's role assignments. Microsoft answered 503: ") && unchecked.ends_with(said) && !unchecked.ends_with(".."), "{unchecked}");
         assert!(!unchecked.contains("GET /") && !unchecked.contains("returned"), "{unchecked}");
-        for (line, advice) in [(teardown::unchecked_grants as fn(&str) -> teardown::Residual, "Look in Entra for admin roles the lab gave"), (teardown::unchecked_billing, "Defender CSPM and Defender for Key Vault may still be on")] {
+        for (line, advice) in [(super::unchecked_grants as fn(&str) -> super::Residual, "Look in Entra for admin roles the lab gave"), (super::unchecked_billing, "Defender CSPM and Defender for Key Vault may still be on")] {
             let reason = adopted.residuals(line, "Choose Dehydrate lab again.").remove(0).reason;
             assert!(reason.starts_with(&format!("{unchecked} {advice}")), "{reason}");
         }
@@ -402,13 +400,13 @@ async fn grants_that_could_not_be_checked_are_a_sentence_before_the_advice() {
     api.expect(Method::Get, "roleAssignments?api-version=2022-04-01&$filter=atScope()", 429, json!({"error": {"code": "TooManyRequests", "message": "Too many requests."}}));
     let journal = Journal::in_memory().unwrap();
     let adopted = crate::engine::adopt_lab_grants(&lab(), &api, &journal).await;
-    for (line, again, button) in [(teardown::unchecked_grants as fn(&str) -> teardown::Residual, "Choose Dehydrate lab again.", "Dehydrate lab again"), (teardown::unchecked_billing, "Choose Save cost again.", "Save cost again")] {
+    for (line, again, button) in [(super::unchecked_grants as fn(&str) -> super::Residual, "Choose Dehydrate lab again.", "Dehydrate lab again"), (super::unchecked_billing, "Choose Save cost again.", "Save cost again")] {
         let reason = adopted.residuals(line, again).remove(0).reason;
         assert!(reason.starts_with(&format!("Could not check the lab subscription's role assignments. Microsoft is throttling requests to this tenant (429): wait a few minutes, then choose {button}. ")), "{reason}");
         assert!(!reason.contains("Continue hydrating"), "{reason}");
     }
     // An error that brings no stop of its own (as the tests of other modules pass it) is closed too.
-    assert!(teardown::unchecked_grants("Could not check a directory role").reason.starts_with("Could not check a directory role. Look in Entra"));
+    assert!(super::unchecked_grants("Could not check a directory role").reason.starts_with("Could not check a directory role. Look in Entra"));
 }
 
 #[tokio::test]

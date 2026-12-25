@@ -331,10 +331,12 @@ impl Journal {
     /// Removes step and output state after a full dehydration, except the
     /// grants still to check. Entries stay as history.
     pub fn reset_lab(&self, lab_id: &str) -> Result<(), String> {
-        let conn = self.conn();
-        conn.execute("DELETE FROM steps WHERE lab_id = ?1", params![lab_id]).map_err(db)?;
-        conn.execute("DELETE FROM outputs WHERE lab_id = ?1 AND key <> ?2", params![lab_id, GRANTS_TO_CHECK]).map_err(db)?;
-        Ok(())
+        // Both or neither: outputs without their steps would mislead the next run.
+        let mut conn = self.conn();
+        let all = conn.transaction().map_err(db)?;
+        all.execute("DELETE FROM steps WHERE lab_id = ?1", params![lab_id]).map_err(db)?;
+        all.execute("DELETE FROM outputs WHERE lab_id = ?1 AND key <> ?2", params![lab_id, GRANTS_TO_CHECK]).map_err(db)?;
+        all.commit().map_err(db)
     }
 }
 

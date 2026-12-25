@@ -293,10 +293,25 @@ async fn a_refused_pen_test_says_what_perception_said() {
         first,
         second,
         json!({ "id": 2, "result": { "structuredContent": { "value": [pen_test_playbook()] } } }),
-        json!({ "id": 3, "result": { "isError": true, "content": [{ "type": "text", "text": "Target ownership is not verified." }] } }),
+        json!({ "id": 3, "result": { "isError": true, "content": [{ "type": "text", "text": "HTTP request failed with status code BadRequest: {\"ErrorCategory\":\"Client\",\"ErrorCode\":\"McpInvalidArgument\",\"ErrorMessage\":\"The playbook is paused.\",\"Details\":{\"x-ms-request-id\":\"1\"}}" }] } }),
     ]);
     let refused = exposure::start(&api, &starting_lab(), exposure::PEN_TEST, "juice.contoso.com", None).await.unwrap_err();
-    assert!(refused.contains("Target ownership is not verified."), "{refused}");
+    assert_eq!(refused, "Perception answered: The playbook is paused.");
+}
+
+/// Seen 2026-12-26: a pen test of DVWA before its host was verified showed
+/// Perception's JSON and no way on.
+#[tokio::test]
+async fn a_host_perception_has_not_verified_says_what_to_do() {
+    let [first, second] = hello();
+    let api = mcp_api(vec![
+        first,
+        second,
+        json!({ "id": 2, "result": { "structuredContent": { "value": [pen_test_playbook()] } } }),
+        json!({ "id": 3, "result": { "isError": true, "content": [{ "type": "text", "text": "HTTP request failed with status code BadRequest: {\"ErrorCode\":\"McpInvalidArgument\",\"ErrorMessage\":\"A playbook target is not a verified authorized domain.\"}" }] } }),
+    ]);
+    let refused = exposure::start(&api, &starting_lab(), exposure::PEN_TEST, "juice.contoso.com", None).await.unwrap_err();
+    assert!(refused.starts_with("Perception does not show juice.contoso.com as Verified yet") && refused.contains("Approved targets, add juice.contoso.com if it is not there, choose Verify") && !refused.contains('{'), "{refused}");
 }
 
 #[tokio::test]

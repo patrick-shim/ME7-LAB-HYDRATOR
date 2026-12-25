@@ -228,16 +228,41 @@ fn taken_over(extension: &Value, mark: &Mark, now: DateTime<Utc>) -> Option<Stri
 pub fn machine() -> (String, String) {
     let dir = crate::profiles::data_dir();
     let path = dir.join("machine-id");
-    let id = match std::fs::read_to_string(&path) {
+    // Read once: a file that cannot be read later (a virus scan holds it)
+    // must not make this computer another one, whose own run it would refuse.
+    static ID: std::sync::Mutex<Option<(std::path::PathBuf, String)>> = std::sync::Mutex::new(None);
+    let mut known = ID.lock().unwrap_or_else(|broken| broken.into_inner());
+    if let Some((_, id)) = known.as_ref().filter(|(of, _)| *of == path) {
+        return (id.clone(), machine_name());
+    }
+    let id = match read_with_patience(&path) {
         Ok(text) if !text.trim().is_empty() => text.trim().to_owned(),
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+            crate::activitylog::note("app", "", &format!("Could not read this computer's id ({e}). It uses another one until the app starts again."));
+            uuid::Uuid::new_v4().to_string()
+        }
         _ => {
             let id = uuid::Uuid::new_v4().to_string();
-            let _ = std::fs::create_dir_all(&dir);
-            let _ = std::fs::write(&path, &id);
+            let _ = crate::profiles::replace(&path, &id);
             id
         }
     };
+    *known = Some((path, id.clone()));
     (id, machine_name())
+}
+
+/// A file another program holds for a moment is read again, a few times.
+fn read_with_patience(path: &std::path::Path) -> std::io::Result<String> {
+    let mut tries = 0;
+    loop {
+        match std::fs::read_to_string(path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound && tries < 5 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+            read => return read,
+        }
+    }
 }
 
 fn machine_name() -> String {
@@ -727,7 +752,7 @@ mod tests {
             } else {
                 (200, self.groups.clone())
             };
-            Ok(ApiResponse { status, body, follow: None })
+            Ok(ApiResponse { status, body, ..Default::default() })
         }
     }
 
@@ -897,7 +922,7 @@ mod takeover_tests {
             if method != Method::Get {
                 *self.writes.lock().unwrap() += 1;
             }
-            Ok(crate::api::ApiResponse { status: 200, body: json!({"runMachineId": "other", "runMachine": "DESKTOP", "runBeat": Utc::now().to_rfc3339(), "lastMachineId": "other"}), follow: None })
+            Ok(crate::api::ApiResponse { status: 200, body: json!({"runMachineId": "other", "runMachine": "DESKTOP", "runBeat": Utc::now().to_rfc3339(), "lastMachineId": "other"}), ..Default::default() })
         }
     }
 
@@ -911,9 +936,9 @@ mod takeover_tests {
         async fn send(&self, method: Method, url: &str, _body: Option<Value>) -> Result<crate::api::ApiResponse, ApiError> {
             self.calls.lock().unwrap().push((method, url.to_owned()));
             if url.contains("groups?$filter") {
-                return Ok(crate::api::ApiResponse { status: 200, body: json!({"value": []}), follow: None });
+                return Ok(crate::api::ApiResponse { status: 200, body: json!({"value": []}), ..Default::default() });
             }
-            Ok(crate::api::ApiResponse { status: 404, body: json!({"error": {"code": "Request_ResourceNotFound", "message": "not found"}}), follow: None })
+            Ok(crate::api::ApiResponse { status: 404, body: json!({"error": {"code": "Request_ResourceNotFound", "message": "not found"}}), ..Default::default() })
         }
     }
 
@@ -994,7 +1019,7 @@ mod takeover_tests {
                 Method::Post => (201, json!({})),
                 _ => (200, json!({"id": "g1"})),
             };
-            Ok(crate::api::ApiResponse { status, body, follow: None })
+            Ok(crate::api::ApiResponse { status, body, ..Default::default() })
         }
     }
 

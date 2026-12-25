@@ -2,7 +2,7 @@
 //! Owner, and the Azure roles on the lab.
 
 use super::personas::{selected_personas, upn};
-use super::{enc, s};
+use super::{enc, field};
 use crate::api::{Api, ApiError, Method, ARM, GRAPH};
 use crate::engine::journal::Change;
 use crate::engine::{find_one, Inspection, Reversibility, Step, StepCtx, StepInfo, StepMode, NEEDS_PORTAL};
@@ -30,7 +30,7 @@ async fn role_definition_id(api: &dyn Api, display_name: &str) -> Result<Option<
         "{GRAPH}/v1.0/roleManagement/directory/roleDefinitions?$filter=displayName%20eq%20'{}'&$select=id,displayName",
         enc(display_name)
     );
-    Ok(find_one(api, &url).await?.map(|d| s(&d, "id")))
+    Ok(find_one(api, &url).await?.map(|d| field(&d, "id")))
 }
 
 /// Whether the principal holds the role in the whole tenant: a role held
@@ -39,7 +39,7 @@ async fn has_active_role(api: &dyn Api, principal: &str, role: &str) -> Result<b
     let url = format!(
         "{GRAPH}/v1.0/roleManagement/directory/roleAssignmentSchedules?$filter=principalId%20eq%20'{principal}'%20and%20roleDefinitionId%20eq%20'{role}'"
     );
-    Ok(api.list(&url).await?.iter().any(|held| matches!(s(held, "directoryScopeId").as_str(), "/" | "")))
+    Ok(api.list(&url).await?.iter().any(|held| matches!(field(held, "directoryScopeId").as_str(), "/" | "")))
 }
 
 #[async_trait]
@@ -224,7 +224,7 @@ pub(crate) async fn operator_id(ctx: &StepCtx<'_>) -> Result<String, String> {
 impl OperatorRoles {
     async fn me(ctx: &StepCtx<'_>) -> Result<String, String> {
         let me = ctx.api.call(Method::Get, &format!("{GRAPH}/v1.0/me?$select=id"), None).await?;
-        Ok(s(&me, "id"))
+        Ok(field(&me, "id"))
     }
 
     pub(crate) async fn owns_subscription(ctx: &StepCtx<'_>, me: &str) -> Result<bool, String> {

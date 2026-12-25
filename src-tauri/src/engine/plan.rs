@@ -5,7 +5,7 @@ use super::errors::{closed, readable_message, summarize_error};
 use super::journal::{Journal, StepState};
 use super::runner::mark_interrupted;
 use super::tenant_wide::TENANT_WIDE_STEPS;
-use super::{guides, hunting, identity, juice, juice_waf, preflight, scenarios, Inspection, LabContext, Step, StepCtx, StepInfo, StepMode};
+use super::{dns, guides, hunting, identity, juice, juice_waf, preflight, scenarios, Inspection, LabContext, Step, StepCtx, StepInfo, StepMode};
 use crate::api::Api;
 use serde::Serialize;
 
@@ -17,6 +17,9 @@ pub struct PlannedStep {
     pub state: StepState,
     /// The operator's confirmation is the verification (no API can see it).
     pub self_attested: bool,
+    /// The step changes nothing itself: Check now is all it takes once what
+    /// it found is put right.
+    pub only_checks: bool,
     /// Click-by-click portal instructions, for the parts with no API.
     pub guide: Vec<guides::GuideItem>,
     /// Queries to paste into Defender advanced hunting to watch this step.
@@ -30,7 +33,7 @@ pub struct PlannedStep {
     /// What a run does here, for the before-and-after summary.
     pub effect: Effect,
     /// DNS records to add at your own DNS provider, with their state now.
-    pub records: Vec<juice::DnsRecord>,
+    pub records: Vec<dns::DnsRecord>,
     /// Off in Lab options, while what an earlier run built for it is still
     /// in the lab: the evidence says what stays and how to remove it.
     pub left_behind: bool,
@@ -255,7 +258,7 @@ where
         if info.id == preflight::STEP_ID && matches!(inspection, Inspection::Blocked { .. }) && state == StepState::Done {
             state = StepState::Pending;
         }
-        let guide = guides::for_step(info.id);
+        let guide = step.guide(&inspection);
         let mut queries = hunting::for_step(info.id, vms.as_ref());
         if lab.options.identity {
             queries.extend(super::identity::step_queries(info.id, &lab.lab_id));
@@ -266,7 +269,9 @@ where
         if changed {
             state = StepState::Pending;
         }
+        let asks = if state == StepState::WaitingForUser { step.asks(&inspection) } else { None };
         let message = match state {
+            StepState::WaitingForUser if asks.is_some() => asks.unwrap_or_default(),
             StepState::Failed | StepState::WaitingForUser | StepState::Running => readable_message(journal_messages.get(info.id).map(String::as_str).unwrap_or_default()),
             StepState::Pending if changed => match &inspection {
                 Inspection::Needed { changes } if CHECK_STEPS.contains(&info.id) => changed_check(changes),
@@ -294,7 +299,7 @@ where
             info.est_monthly_usd = identity::recorded_usd(journal, &lab.lab_id)?;
         }
         let left_behind = matches!(&inspection, Inspection::Done { evidence } if left_behind(evidence));
-        planned.push(PlannedStep { info, inspection, state, self_attested: step.self_attested(), guide, queries, message, scope, tenant_wide, effect, records, left_behind });
+        planned.push(PlannedStep { info, inspection, state, self_attested: step.self_attested(), only_checks: step.only_checks(), guide, queries, message, scope, tenant_wide, effect, records, left_behind });
     }
     Ok(planned)
 }
@@ -343,6 +348,15 @@ pub fn remaining_cost(plan: &[PlannedStep], only: &[String]) -> Vec<(String, u32
 
 /// How the plan line that states a price opens.
 const COST: &str = r"Cost:";
+
+/// The price line of a step built before whose resource is not there any
+/// more (Save cost on another computer, a delete in the portal): the run
+/// builds it again, so it bills again. None for a step not built yet, whose
+/// own estimate counts.
+pub(super) fn cost_again(ctx: &StepCtx<'_>, usd: u32) -> Result<Option<String>, String> {
+    let built = ctx.journal.step_state(&ctx.lab.lab_id, ctx.step_id)? == StepState::Done;
+    Ok(built.then(|| format!("Cost: about US${usd} a month again, because what this step built is not there any more")))
+}
 
 /// The monthly price a plan line states ("Cost: about US$75 a month…").
 fn planned_cost(inspection: &Inspection) -> Option<u32> {

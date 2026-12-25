@@ -178,9 +178,9 @@ async fn perception_readiness_lists_what_is_missing_and_changes_nothing() {
     hydrate(&lab(), &api, &journal, &steps, &[], |_| {}).await.unwrap();
     assert_eq!(journal.step_state("abc123", "perception-readiness").unwrap(), StepState::WaitingForUser);
     let message = journal.steps("abc123").unwrap().into_iter().find(|s| s.step_id == "perception-readiness").unwrap().message;
-    assert!(message.contains("Missing: Right to grant the agents Azure roles"), "{message}");
-    assert!(!message.contains("Missing: Security Administrator"), "{message}");
-    assert!(!message.contains("Missing: Defender CSPM plan"), "a paid plan you have not turned on is not a blocker: {message}");
+    assert!(message.contains("Still missing: Right to grant the agents Azure roles"), "{message}");
+    assert!(!message.contains("Still missing: Security Administrator"), "{message}");
+    assert!(!message.contains("Still missing: Defender CSPM plan"), "a paid plan you have not turned on is not a blocker: {message}");
     assert!(message.contains("Your choice: Defender CSPM plan. Off. Costs about US$5"), "its cost is shown: {message}");
     assert!(journal.open_entries("abc123").unwrap().is_empty());
     assert!(api.calls.lock().unwrap().iter().all(|(m, u, _)| *m == Method::Get || u.contains("ResourceGraph")), "reads only");
@@ -261,7 +261,8 @@ async fn perception_agents_get_only_the_access_they_lack() {
 /// makes that grant alone, as a user, and records it under its own name.
 #[tokio::test]
 async fn the_web_app_risk_reduction_agents_user_gets_reader_when_only_its_identity_has_it() {
-    use super::perception::{missing_grants, readiness, Grant, Holder, PerceptionAgents, AZ_READER};
+    use super::perception::{missing_grants, Grant, Holder, PerceptionAgents, AZ_READER};
+    use super::perception_ready::readiness;
     let sub = "/subscriptions/22222222-2222-2222-2222-222222222222";
     let reader = json!({"properties": {"roleDefinitionId": format!("{sub}/providers/Microsoft.Authorization/roleDefinitions/{AZ_READER}"), "scope": sub}});
     let agent = |api: &FakeApi, with_user: bool| {
@@ -303,7 +304,7 @@ async fn the_web_app_risk_reduction_agents_user_gets_reader_when_only_its_identi
     let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "perception-ready" };
     let checks = readiness(&ctx).await.unwrap();
     let line = checks.iter().find(|c| c.line.starts_with("Still missing")).expect("the access line");
-    assert_eq!((line.ok, line.line.as_str()), (false, format!("Still missing (the step 'Give Perception's agents the access setup leaves out' grants it): {for_user}.").as_str()));
+    assert_eq!((line.ok, line.line.as_str()), (false, format!("Still missing: {for_user}. Choose Continue hydrating: the step 'Give Perception's agents the access setup leaves out' gives it.").as_str()));
     assert!(journal.open_entries("abc123").unwrap().is_empty(), "reading records nothing");
 
     // The run: one grant, to the agent user, as a user; the identity's is left alone.
@@ -443,10 +444,11 @@ async fn the_risk_reduction_agents_user_gets_security_reader_when_only_its_ident
 /// has nothing to grant them, so it reads no role or permission of theirs.
 #[tokio::test]
 async fn the_preview_agents_are_reported_and_never_hold_readiness_back() {
-    use super::perception::{readiness, PerceptionAgents, PerceptionReady};
+    use super::perception::PerceptionAgents;
+    use super::perception_ready::{readiness, PerceptionReady};
     let journal = Journal::in_memory().unwrap();
     let playbooks = json!({"value": [{"id": "pb-1", "displayName": "Triage alert"}]});
-    let line_of = |checks: &[super::perception::Check], part: &str| checks.iter().find(|c| c.line.contains(part)).map(|c| (c.ok, c.line.clone()));
+    let line_of = |checks: &[super::perception_ready::Check], part: &str| checks.iter().find(|c| c.line.contains(part)).map(|c| (c.ok, c.line.clone()));
 
     // Set up: both are counted and named, and nothing says "not set up" about them.
     let api = FakeApi::lenient();
@@ -557,7 +559,7 @@ fn sign_in_answer(rows: serde_json::Value) -> serde_json::Value {
 /// one.
 #[tokio::test]
 async fn an_agent_user_without_its_defender_role_holds_readiness_back() {
-    use super::perception::{readiness, PerceptionReady};
+    use super::perception_ready::{readiness, PerceptionReady};
     let journal = Journal::in_memory().unwrap();
     let lab = lab();
     let tenant = |api: &FakeApi| {
@@ -641,7 +643,7 @@ async fn an_agent_user_without_its_defender_role_holds_readiness_back() {
 /// says where to activate it. The note never holds readiness back.
 #[tokio::test]
 async fn a_lab_workspace_outside_unified_rbac_is_noted_and_does_not_hold_readiness_back() {
-    use super::perception::{readiness, PerceptionReady};
+    use super::perception_ready::{readiness, PerceptionReady};
     let urbac_reader = "78b7345a-1e1b-483a-ac62-62228c6ea89d";
     let journal = Journal::in_memory().unwrap();
     journal.set_output("abc123", "workspaceId", LAB_WORKSPACE).unwrap();
@@ -707,7 +709,7 @@ fn hours_ago(hours: i64) -> String {
 /// cannot be read yet never hold it back.
 #[tokio::test]
 async fn a_sign_in_that_still_fails_holds_readiness_back_and_unread_records_do_not() {
-    use super::perception::{readiness, Check, PerceptionReady};
+    use super::perception_ready::{readiness, Check, PerceptionReady};
     let journal = Journal::in_memory().unwrap();
     journal.set_output("abc123", "workspaceId", LAB_WORKSPACE).unwrap();
     let lab = lab();
@@ -725,7 +727,7 @@ async fn a_sign_in_that_still_fails_holds_readiness_back_and_unread_records_do_n
         ["user-triage", "Microsoft Graph", "app-graph", 3, 2, hours_ago(30), hours_ago(2), "53003"],
         ["sp-triage", "Security Copilot API", "app-copilot", 12, 1, hours_ago(1), hours_ago(50), "7000215"]])));
     let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "perception-ready" };
-    let failing = "The agent user of Triage Agent could not sign in to Microsoft Graph (error 53003). A Conditional Access policy or a missing permission usually causes this, and Entra ID > Sign-in logs shows each sign-in with its reason. The line goes away once such an account signs in to that resource again, or a day after its last failed sign-in.";
+    let failing = "The agent user of Triage Agent could not sign in to Microsoft Graph (error 53003). Error 53003 means that a Conditional Access policy blocked the sign-in. Entra ID > Sign-in logs shows each of these sign-ins with its reason. The line goes away once such an account signs in to that resource again, or a day after its last failed sign-in.";
     assert_eq!(PerceptionReady.inspect(&ctx).await.unwrap(), Inspection::Needed { changes: vec![failing.to_owned()] });
     // One query, for the ids of the agent's two accounts, and nothing is written.
     let sent = api.calls_matching(Method::Post, "api/query");
@@ -801,7 +803,8 @@ async fn a_sign_in_that_still_fails_holds_readiness_back_and_unread_records_do_n
 /// says what to give it. It grants nothing itself.
 #[tokio::test]
 async fn an_account_that_signs_in_to_azure_while_the_agents_azure_role_is_with_its_other_account_holds_readiness_back() {
-    use super::perception::{readiness, Check, AZ_KEY_VAULT_READER, AZ_LOG_ANALYTICS_READER, AZ_READER, AZ_SECURITY_READER, AZ_SENTINEL_READER, RECON_GRAPH_PERMISSIONS};
+    use super::perception::{AZ_KEY_VAULT_READER, AZ_LOG_ANALYTICS_READER, AZ_READER, AZ_SECURITY_READER, AZ_SENTINEL_READER, RECON_GRAPH_PERMISSIONS};
+    use super::perception_ready::{readiness, Check};
     let sub = "/subscriptions/22222222-2222-2222-2222-222222222222";
     let arm = "797f4846-ba00-4fd7-ba43-dac1f8f63013";
     let journal = Journal::in_memory().unwrap();
@@ -809,7 +812,7 @@ async fn an_account_that_signs_in_to_azure_while_the_agents_azure_role_is_with_i
     let lab = lab();
     let role = |role: &str, scope: &str| json!({"properties": {"roleDefinitionId": format!("{sub}/providers/Microsoft.Authorization/roleDefinitions/{role}"), "scope": scope}});
     let query = "law-e7lab-abc123/api/query?api-version=2020-08-01";
-    let no_role = "The agent user of Recon Agent signs in to Azure but has no Azure role on the lab subscription, so it finds none of the lab's resources there, or only single ones. Give each account named here Reader on the lab subscription (Azure portal > Subscriptions > the lab subscription > Access control (IAM) > Add role assignment), then choose Continue hydrating.";
+    let no_role = "The agent user of Recon Agent signs in to Azure but has no Azure role on the lab subscription, so it finds none of the lab's resources there, or only single ones. Give each account named here Reader on the lab subscription (Azure portal > Subscriptions > the lab subscription > Access control (IAM) > Add role assignment).";
     // The Recon Agent's identity holds everything the grant table asks, and its agent user (which the table gives nothing) signs in to Azure Resource Manager.
     let recon = |api: &FakeApi, held: Option<serde_json::Value>| {
         perception_tenant(api, json!([{"id": "sp-recon", "displayName": "Recon Agent", "accountEnabled": true}]), json!([{"id": "user-recon", "displayName": "Recon Agent", "accountEnabled": true, "identityParentId": "sp-recon"}]));
@@ -876,7 +879,7 @@ async fn an_account_that_signs_in_to_azure_while_the_agents_azure_role_is_with_i
     let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "perception-ready" };
     let checks = readiness(&ctx).await.unwrap();
     let failing: Vec<&str> = checks.iter().filter(|c| !c.ok).map(|c| c.line.as_str()).collect();
-    assert_eq!(failing, ["Still missing (the step 'Give Perception's agents the access setup leaves out' grants it): Azure Reader on the lab subscription → Web App Risk Reduction Agent's agent user."]);
+    assert_eq!(failing, ["Still missing: Azure Reader on the lab subscription → Web App Risk Reduction Agent's agent user. Choose Continue hydrating: the step 'Give Perception's agents the access setup leaves out' gives it."]);
     assert_eq!(last(&checks), (true, "The agents' sign-in records of the last 7 days show 1 account(s) signing in and none that still fails.".to_owned()));
     assert_eq!(api.calls_matching(Method::Get, "principalId%20eq%20'user-risk-web'").len(), 1, "read once, by the grant check");
 }
@@ -890,7 +893,8 @@ async fn an_account_that_signs_in_to_azure_while_the_agents_azure_role_is_with_i
 /// subscription at all the account reads nothing there, and that is named.
 #[tokio::test]
 async fn an_agent_user_that_reads_azure_with_a_role_on_the_workspace_alone_is_noted_and_stays_ready() {
-    use super::perception::{readiness, Check, PerceptionReady, AZ_READER, AZ_SENTINEL_READER, ENTRA_SECURITY_READER};
+    use super::perception::{AZ_READER, AZ_SENTINEL_READER, ENTRA_SECURITY_READER};
+    use super::perception_ready::{readiness, Check, PerceptionReady};
     let sub = "/subscriptions/22222222-2222-2222-2222-222222222222";
     let arm = "797f4846-ba00-4fd7-ba43-dac1f8f63013";
     let urbac_reader = "78b7345a-1e1b-483a-ac62-62228c6ea89d";
@@ -919,7 +923,7 @@ async fn an_agent_user_that_reads_azure_with_a_role_on_the_workspace_alone_is_no
     triage(&api, json!([]));
     let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "perception-ready" };
     let checks = readiness(&ctx).await.unwrap();
-    let no_role = "The agent user of Triage Agent signs in to Azure but has no Azure role on the lab subscription, so it finds none of the lab's resources there, or only single ones. Give each account named here Reader on the lab subscription (Azure portal > Subscriptions > the lab subscription > Access control (IAM) > Add role assignment), then choose Continue hydrating.";
+    let no_role = "The agent user of Triage Agent signs in to Azure but has no Azure role on the lab subscription, so it finds none of the lab's resources there, or only single ones. Give each account named here Reader on the lab subscription (Azure portal > Subscriptions > the lab subscription > Access control (IAM) > Add role assignment).";
     assert_eq!(last(&checks), (false, no_role.to_owned()));
     assert_eq!(checks.iter().filter(|c| !c.ok).count(), 1, "{checks:?}");
     assert!(checks.iter().all(|c| !c.line.starts_with("Note that the agent user")), "{checks:?}");
@@ -980,7 +984,7 @@ async fn an_agent_user_that_reads_azure_with_a_role_on_the_workspace_alone_is_no
 /// that name are not read and never hold readiness back.
 #[tokio::test]
 async fn the_sign_ins_of_a_name_two_identities_carry_do_not_hold_readiness_back() {
-    use super::perception::readiness;
+    use super::perception_ready::readiness;
     let journal = Journal::in_memory().unwrap();
     journal.set_output("abc123", "workspaceId", LAB_WORKSPACE).unwrap();
     let lab = lab();
@@ -1022,7 +1026,7 @@ async fn the_sign_ins_of_a_name_two_identities_carry_do_not_hold_readiness_back(
 #[tokio::test]
 async fn a_conditional_access_read_error_does_not_hide_the_lines_after_it() {
     use super::errors::readable_message;
-    use super::perception::{readiness, PerceptionReady};
+    use super::perception_ready::{readiness, PerceptionReady};
     let journal = Journal::in_memory().unwrap();
     journal.set_output("abc123", "workspaceId", LAB_WORKSPACE).unwrap();
     let lab = lab();
@@ -1049,7 +1053,7 @@ async fn a_conditional_access_read_error_does_not_hide_the_lines_after_it() {
     let shown = readable_message(&message);
     assert_eq!(shown, message, "nothing in it for the window to cut at");
     assert!(shown.contains("Could not read Conditional Access policies: Microsoft answered 503: The service is unavailable. The agent user of Triage Agent could not sign in to Microsoft Graph (error 53003)."), "{shown}");
-    assert!(shown.ends_with("a day after its last failed sign-in. Then choose Continue hydrating."), "{shown}");
+    assert!(shown.ends_with("a day after its last failed sign-in. This step turns done by itself once that is put right."), "{shown}");
 }
 
 /// The plan of a lab whose final Perception check passed before and does not
@@ -1059,7 +1063,7 @@ async fn a_conditional_access_read_error_does_not_hide_the_lines_after_it() {
 /// checks again.
 #[tokio::test]
 async fn a_final_check_that_no_longer_passes_shows_its_lines_and_promises_no_repair() {
-    use super::perception::PerceptionReady;
+    use super::perception_ready::PerceptionReady;
     let journal = Journal::in_memory().unwrap();
     journal.set_step("abc123", "perception-ready", StepState::Done, "Verified.").unwrap();
     let api = FakeApi::lenient();
@@ -1077,12 +1081,34 @@ async fn a_final_check_that_no_longer_passes_shows_its_lines_and_promises_no_rep
     );
     // No sentence ends twice, no two lines are joined as a list, and nothing is promised that a run does not do.
     assert!(!planned[0].message.contains("..") && !planned[0].message.contains(".; ") && !planned[0].message.contains("puts it right"), "{}", planned[0].message);
-    // The step costs nothing, and its guide leads to each place a line names.
+    // The step costs nothing, and its guide leads to each place a line names and to no other.
     assert!(remaining_cost(&planned, &[]).is_empty());
     let guide = &planned[0].guide;
-    assert!(guide.iter().any(|item| item.url == Some("https://portal.azure.com/") && item.control == Some("Access control (IAM) > Add > Add role assignment")), "{guide:?}");
-    assert!(guide.iter().any(|item| item.url == Some("https://entra.microsoft.com/") && item.control == Some("Entra ID > Sign-in logs")), "{guide:?}");
+    assert!(guide.iter().any(|item| item.url == Some("https://security.microsoft.com/mtp_roles") && item.control == Some("Agent")), "{guide:?}");
+    assert!(guide.iter().any(|item| item.url.is_some_and(|url| url.contains("ConditionalAccess"))), "{guide:?}");
+    assert!(!guide.iter().any(|item| item.control == Some("Entra ID > Sign-in logs") || item.url.is_some_and(|url| url.contains("portal.azure.com"))), "{guide:?}");
     assert_eq!(guide.last().unwrap().action, "Come back here. The app checks it by itself.");
+}
+
+/// While the check waits for the person it asks for what is missing now, not
+/// for what the last run found, and its clicks belong to the same finding.
+#[test]
+fn a_check_that_waits_asks_for_what_is_missing_now() {
+    use super::super::perception_ready::PerceptionReady;
+    let found = Inspection::Needed { changes: vec!["Conditional Access blocks the agents: Block agents. Exclude Perception's agents from it (Entra admin center > Conditional Access).".into()] };
+    let asked = PerceptionReady.asks(&found).unwrap();
+    assert_eq!(asked, "Perception is not ready yet. Conditional Access blocks the agents: Block agents. Exclude Perception's agents from it (Entra admin center > Conditional Access). This step turns done by itself once that is put right.");
+    assert!(PerceptionReady.guide(&found)[0].url.unwrap().contains("ConditionalAccess"));
+    // Done, or waiting for an earlier step: nothing to ask and nothing to click.
+    let done = Inspection::Done { evidence: String::new() };
+    assert!(PerceptionReady.asks(&done).is_none() && PerceptionReady.guide(&done).is_empty());
+    // The prerequisites step: what is done is not asked for, and what costs money is named as a choice.
+    let lines = ["Already done: Perception API readable. Readable.", "Still missing: Lab workspace connected to the Defender portal. Finish the step 'Connect the workspace to the Defender portal'.", "Your choice: Defender CSPM plan. Off."].map(str::to_owned);
+    let found = Inspection::Needed { changes: lines.to_vec() };
+    let step = super::super::secops::PerceptionReadiness;
+    let asked = step.asks(&found).unwrap();
+    assert!(!asked.contains("Readable") && asked.contains("Still missing: Lab workspace") && asked.ends_with("Costs you decide on (not needed to go on): Your choice: Defender CSPM plan. Off.."), "{asked}");
+    assert!(step.guide(&found).iter().any(|item| item.control == Some("⋮ > Connect")) && step.guide(&found).len() == 3);
 }
 
 /// Perception is off only when Microsoft says so: a read that failed is
@@ -1111,7 +1137,7 @@ async fn an_ended_sign_in_is_never_said_as_a_missing_permission() {
     #[async_trait::async_trait]
     impl crate::api::Api for SignedOut {
         async fn send(&self, _: Method, _: &str, _: Option<serde_json::Value>) -> Result<crate::api::ApiResponse, crate::api::ApiError> {
-            Err(crate::api::ApiError::SignedOut(crate::state::signed_out_message()))
+            Err(crate::api::ApiError::SignedOut(crate::state::signed_out_message().into()))
         }
     }
     let journal = Journal::in_memory().unwrap();
@@ -1123,7 +1149,7 @@ async fn an_ended_sign_in_is_never_said_as_a_missing_permission() {
         scenario_alerts::read(&SignedOut, &journal, "abc123").await.err().unwrap(),
         scenario_phish::send(&ctx).await.unwrap_err(),
         secops::perception_entitlement(&SignedOut).await.unwrap_err(),
-        agentchat::readable("abc123", "t", &crate::api::ApiError::SignedOut(crate::state::signed_out_message())),
+        agentchat::readable("abc123", "t", &crate::api::ApiError::SignedOut(crate::state::signed_out_message().into())),
     ];
     for said in said {
         assert!(said.contains("You were signed out. Sign in on Connect, then run it again."), "{said}");

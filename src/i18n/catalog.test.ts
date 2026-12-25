@@ -411,8 +411,8 @@ describe("translations", () => {
       gone: ["Azure sees", "The next step", "opens only"],
     },
     {
-      text: "Not visible yet. Finish the steps below; the app checks again by itself, or choose Check now in a few minutes.",
-      gone: ["Not visible", "Finish the steps", "choose Check now"],
+      text: "Not done yet. Finish the steps below; the app checks again by itself, or choose Check now in a few minutes.",
+      gone: ["Not done yet", "Finish the steps", "choose Check now"],
     },
     // The weather check's result ends in the agent's quoted answer: no full stop is put after the quote before "Verifying…".
     {
@@ -734,7 +734,8 @@ describe("translations", () => {
       userFails: "The agent user of {0} could not sign in to {1} (error {2}).",
       identityFails: "The agent identity of {0} could not sign in to {1} (error {2}).",
       othersFail: "Other sign-ins of the agents fail too ({0} more).",
-      failsWhy: "A Conditional Access policy or a missing permission usually causes this, and Entra ID > Sign-in logs shows each sign-in with its reason.",
+      policyBlocks: "Error {0} means that a Conditional Access policy blocked the sign-in.",
+      failsWhy: "Entra ID > Sign-in logs shows each of these sign-ins with its reason.",
       failsUntil: "The line goes away once such an account signs in to that resource again, or a day after its last failed sign-in.",
       failedEarlier: "Note that a sign-in of {0} failed more than a day ago and none to the same resource has succeeded since; Entra ID > Sign-in logs shows it with its reason.",
       userNoAzure: "The agent user of {0} signs in to Azure but has no Azure role on the lab subscription, so it finds none of the lab's resources there, or only single ones.",
@@ -766,7 +767,7 @@ describe("translations", () => {
     type Part = string | [Key, ...string[]];
     const message = (parts: Part[]) => parts.map(part => (typeof part === "string" ? part : said(...part))).join(" ");
     // No English of these lines may be left: a sentence another text took in whole would still show its words.
-    const english = /Defender role|Note that|sign-in records|could not sign in|signs in to Azure|agent user of|agent identity of|If such an agent|If Perception|Give each account|goes away|usually causes|fail too|Changed since|checks it again|Could not check the|Could not read the agents|not in the form/;
+    const english = /Defender role|Note that|sign-in records|could not sign in|signs in to Azure|agent user of|agent identity of|If such an agent|If Perception|Give each account|goes away|blocked the sign-in|shows each of|fail too|Changed since|checks it again|Could not check the|Could not read the agents|not in the form/;
     const both = "Triage Agent, Threat Hunting Agent";
     const blocked = "Conditional Access blocks the agents: Block all agents. Exclude Perception's agents from it (Entra admin center > Conditional Access).";
     const messages: Part[][] = [
@@ -783,18 +784,18 @@ describe("translations", () => {
       // The step's message when every new line fails. A resource's name is a value like the agent's.
       [
         "Perception is not ready yet.", ["noRole", both], ["roleFrom"], ["roleWhere"],
-        ["identityFails", "Triage Agent", "AAD Token Exchange Endpoint Public", "7000215"], ["userFails", "Triage Agent", "Microsoft Graph", "53003"], ["othersFail", "3"], ["failsWhy"], ["failsUntil"],
+        ["identityFails", "Triage Agent", "AAD Token Exchange Endpoint Public", "7000215"], ["userFails", "Triage Agent", "Microsoft Graph", "53003"], ["othersFail", "3"], ["policyBlocks", "53003"], ["failsWhy"], ["failsUntil"],
         ["userNoAzure", "Recon Agent"], ["identityNoAzure", "Triage Agent"], ["giveReader"], "Then choose Continue hydrating.",
       ],
       // After a line that ends in what Microsoft said, and after one that ends in a bracket.
-      ["Perception is not ready yet.", "Could not read Conditional Access policies: Microsoft answered 503: The service is unavailable.", ["userFails", "Triage Agent", "Microsoft Graph", "53003"], ["failsWhy"], ["failsUntil"], "Then choose Continue hydrating."],
-      ["Perception is not ready yet.", blocked, ["identityFails", "Triage Agent", "Security Copilot API", "53003"], ["userFails", "Triage Agent", "Microsoft Graph", "53003"], ["failsWhy"], ["failsUntil"], "Then choose Continue hydrating."],
+      ["Perception is not ready yet.", "Could not read Conditional Access policies: Microsoft answered 503: The service is unavailable.", ["userFails", "Triage Agent", "Microsoft Graph", "53003"], ["policyBlocks", "53003"], ["failsWhy"], ["failsUntil"], "Then choose Continue hydrating."],
+      ["Perception is not ready yet.", blocked, ["identityFails", "Triage Agent", "Security Copilot API", "53003"], ["userFails", "Triage Agent", "Microsoft Graph", "53003"], ["policyBlocks", "53003"], ["failsWhy"], ["failsUntil"], "Then choose Continue hydrating."],
       ["Perception is not ready yet.", blocked, ["identityNoAzure", "Recon Agent"], ["giveReader"], "Then choose Continue hydrating."],
       // The Defender roles could not be read.
       ["Perception is not ready yet.", ["rolesRefused"], "On Connect, choose Set up this tenant again and sign in as a Global Administrator, then choose Continue hydrating.", "Then choose Continue hydrating."],
       ["Perception is not ready yet.", ["rolesUnread"], "Microsoft answered 503: The service is unavailable.", "Then choose Continue hydrating."],
       // The plan's message for a check that passed before.
-      [["changed"], blocked, ["identityFails", "Triage Agent", "Security Copilot API", "53003"], ["userFails", "Triage Agent", "Microsoft Graph", "53003"], ["failsWhy"], ["failsUntil"], ["checksAgain"]],
+      [["changed"], blocked, ["identityFails", "Triage Agent", "Security Copilot API", "53003"], ["userFails", "Triage Agent", "Microsoft Graph", "53003"], ["policyBlocks", "53003"], ["failsWhy"], ["failsUntil"], ["checksAgain"]],
       [["changed"], ["roleWhere"], ["userNoAzure", "Recon Agent"], ["giveReader"], ["checksAgain"]],
       // The log's notes on a read that failed.
       [["recordsUnread"], ["recordsForm"]],
@@ -816,7 +817,7 @@ describe("translations", () => {
         expect(shown, shown).not.toMatch(english);
       }
       // A single plan line, as the window shows each one of a step that has to run.
-      expect(txIn(lang, message([["userFails", "Triage Agent", "Microsoft Graph", "53003"], ["failsWhy"], ["failsUntil"]]))).toBe([shows("userFails", "Triage Agent", "Microsoft Graph", "53003"), shows("failsWhy"), shows("failsUntil")].join(" "));
+      expect(txIn(lang, message([["userFails", "Triage Agent", "Microsoft Graph", "53003"], ["policyBlocks", "53003"], ["failsWhy"], ["failsUntil"]]))).toBe([shows("userFails", "Triage Agent", "Microsoft Graph", "53003"), shows("policyBlocks", "53003"), shows("failsWhy"), shows("failsUntil")].join(" "));
       expect(txIn(lang, message([["noRole", both], ["roleFrom"], ["roleWhere"]]))).toBe([shows("noRole", both), shows("roleFrom"), shows("roleWhere")].join(" "));
     }
     setCatalogForTests("ko", ko as Catalog);
