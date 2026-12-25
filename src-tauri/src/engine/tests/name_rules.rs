@@ -10,7 +10,7 @@
 use super::*;
 use crate::engine::identity::{self, Role};
 use crate::engine::steps::session_host;
-use crate::engine::{foundry, mcp, scenarios, targets};
+use crate::engine::{easm, foundry, mcp, scenarios, targets};
 
 const TENANTS: [&str; 2] = ["ff8b1e46-0000-4000-8000-000000000001", "0a1b2c3d-0000-4000-8000-000000000002"];
 /// Ids of today, the latest minute of a year among them, and of the two
@@ -102,6 +102,8 @@ const MANAGED_IDENTITY: Rule = rule("user-assigned managed identity (3-128, lett
 const AVD: Rule = rule("Azure Virtual Desktop host pool, application group or workspace (3-64)", 3, 64, arm_name, alnum, any);
 const LOG_ANALYTICS: Rule = rule("Log Analytics workspace (4-63, letters, digits, hyphens inside)", 4, 63, alnum_hyphen, alnum, alnum);
 const BUDGET: Rule = rule("budget (1-63, letters, digits, - _)", 1, 63, alnum_hyphen_underscore, alnum, any);
+/// EASM documents no rule: as strict as the names it has taken so far.
+const EASM_GROUP: Rule = rule("Defender EASM discovery group", 1, 63, lower_alnum_hyphen, lower_letter, lower_alnum);
 const DIAGNOSTIC_SETTING: Rule = rule("diagnostic setting (1-260)", 1, 260, alnum_hyphen_underscore, alnum, any);
 const SCHEDULE: Rule = rule("auto-shutdown schedule (shutdown-computevm-<VM>)", 1, 80, arm_name, alnum, any);
 /// Foundry resource: also its custom subdomain, one DNS label.
@@ -185,6 +187,8 @@ fn names(lab_id: &str, tenant_id: &str) -> Vec<(String, Rule)> {
         // The longest host name a certificate allows, and a usual one.
         (targets::certificate_name(lab_id, &format!("webgoat.lab.{}.com", "contoso-".repeat(6).trim_end_matches('-'))), MANAGED_CERTIFICATE),
         (targets::certificate_name(lab_id, "dvwa.lab.contoso.com"), MANAGED_CERTIFICATE),
+        (easm::group_name(lab_id), EASM_GROUP),
+        (easm::targets_group_name(lab_id), EASM_GROUP),
         (lab.group_name(), DISPLAY_TEXT),
         (lab.group_name().to_lowercase(), GROUP_MAIL_NICKNAME),
         // Built in place: steps/azure.rs and secops.rs (workspace, budget,

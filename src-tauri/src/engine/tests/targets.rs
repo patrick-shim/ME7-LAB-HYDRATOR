@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::api::{ApiError, ApiResponse};
+use crate::engine::easm::{self, EasmDiscovery};
 use crate::engine::exposure;
 use crate::engine::targets::{self, RunTarget, Target, TargetsDns, TargetsNetwork, DVWA, WEBGOAT};
 use serde_json::Value;
@@ -15,6 +16,8 @@ struct Azure {
     kept: Mutex<BTreeMap<String, Value>>,
     /// Every write, in order: "PUT <last two parts of the address>".
     writes: Mutex<Vec<String>>,
+    /// Public registries that let Azure copy nothing now.
+    refusing: Mutex<Vec<String>>,
 }
 
 impl Azure {
@@ -41,6 +44,8 @@ impl Api for Azure {
         }
         let mut kept = self.kept.lock().unwrap();
         match method {
+            Method::Get if short == "operationResults/registries-1" => reply(429, json!({ "error": { "code": "InvalidParameters", "message": "An error occurred when getting manifest. StatusCode: 429, Reason: Too Many Requests" } })),
+            Method::Get if short.ends_with("/assets") => reply(200, json!({ "value": [] })),
             Method::Get if short.starts_with("providers/") => reply(200, json!({ "registrationState": "Registered" })),
             Method::Get => kept.get(&at).map_or_else(|| reply(404, Value::Null), |v| reply(200, v.clone())),
             Method::Put => {
@@ -71,6 +76,22 @@ impl Api for Azure {
                 let (app, action) = at.rsplit_once('/').unwrap();
                 kept.get_mut(app).expect("there")["properties"]["runningStatus"] = json!(if action == "stop" { "Stopped" } else { "Running" });
                 reply(200, Value::Null)
+            }
+            Method::Post if at.ends_with("/importImage") => {
+                let from = body.unwrap()["source"]["registryUri"].as_str().unwrap().to_owned();
+                if self.refusing.lock().unwrap().contains(&from) {
+                    return Ok(ApiResponse { status: 202, body: Value::Null, follow: Some("https://management.azure.com/operationResults/registries-1".into()) });
+                }
+                reply(200, Value::Null)
+            }
+            // Defender EASM runs a discovery group at most every 12 hours.
+            Method::Post if at.ends_with(":run") => {
+                let runs = format!("{}/runs", at.trim_end_matches(":run"));
+                if kept.contains_key(&runs) {
+                    return reply(429, json!({ "error": { "code": "TooManyRequests", "message": "Disco group 'x' was run 157 minutes ago. Please wait 563 more minutes." } }));
+                }
+                kept.insert(runs, json!({ "value": [{ "state": "completed", "submittedDate": "2026-12-25T10:00:00Z" }] }));
+                reply(204, Value::Null)
             }
             _ => reply(200, Value::Null),
         }
@@ -168,6 +189,62 @@ async fn the_apps_are_built_behind_their_rules_and_connected() {
     TargetsNetwork.apply(&ctx).await.unwrap();
     assert_eq!(api.writes(), ["PUT networkSecurityGroups/nsg-me7lab-261226-0930-targets"]);
     assert!(done(&TargetsNetwork, &ctx).await.ends_with("connections to 20.1.2.3."));
+}
+
+/// Seen 2026-12-25: Amazon's registry refused Azure's copy of MariaDB with
+/// 429 Too Many Requests, and DVWA was not built.
+#[tokio::test(start_paused = true)]
+async fn an_image_one_registry_refuses_is_copied_from_the_next() {
+    let (lab, api, journal) = (targets_lab(), Azure::default(), Journal::in_memory().unwrap());
+    *api.refusing.lock().unwrap() = vec!["mirror.gcr.io".into(), "public.ecr.aws".into()];
+    build(&lab, &api, &journal).await;
+    assert_eq!(api.writes().iter().filter(|w| w.contains("importImage")).count(), 5, "DVWA, its database at the third try, and WebGoat");
+
+    let (api, journal) = (Azure::default(), Journal::in_memory().unwrap());
+    let at = |step_id| StepCtx { lab: &lab, api: &api, journal: &journal, step_id };
+    TargetsDns.apply(&at(targets::DNS_STEP)).await.unwrap();
+    TargetsNetwork.apply(&at(targets::NETWORK_STEP)).await.unwrap();
+    *api.refusing.lock().unwrap() = vec!["mirror.gcr.io".into(), "docker.io".into()];
+    let said = RunTarget(&WEBGOAT).apply(&at("webgoat")).await.unwrap_err();
+    assert!(said.contains("wait an hour, then choose Continue hydrating") && said.contains("docker.io: ") && said.contains("mirror.gcr.io: ") && !said.contains("this tenant"), "{said}");
+}
+
+/// Seen 2026-12-25: EASM ran the lab's one discovery group before the apps
+/// were up, and then took no other run of it for 12 hours.
+#[tokio::test(start_paused = true)]
+async fn easm_looks_for_the_apps_once_both_are_up() {
+    let (mut lab, api, journal) = (targets_lab(), Azure::default(), Journal::in_memory().unwrap());
+    lab.options.easm = true;
+    let at = |step_id| StepCtx { lab: &lab, api: &api, journal: &journal, step_id };
+    let ctx = at(easm::DISCOVERY_STEP);
+    ctx.set_output(easm::ENDPOINT_KEY, "https://eastus.easm.defender.microsoft.com").unwrap();
+    let groups = || api.writes().into_iter().filter(|w| w.contains("discoGroups")).collect::<Vec<_>>();
+    // The apps are not there yet: only Juice Shop is looked for.
+    assert_eq!(needed(&EasmDiscovery, &ctx).await, ["Start a discovery from juice.contoso.com, again every week"]);
+    let said = EasmDiscovery.apply(&ctx).await.unwrap();
+    assert!(said.contains("started from juice.contoso.com."), "{said}");
+    assert_eq!(groups(), ["PUT discoGroups/me7lab-261226-0930", "POST discoGroups/me7lab-261226-0930:run"]);
+    done(&EasmDiscovery, &ctx).await;
+
+    // The first app alone starts nothing; the second one starts the search for both.
+    TargetsDns.apply(&at(targets::DNS_STEP)).await.unwrap();
+    TargetsNetwork.apply(&at(targets::NETWORK_STEP)).await.unwrap();
+    RunTarget(&DVWA).apply(&at("dvwa")).await.unwrap();
+    assert!(groups().is_empty());
+    RunTarget(&WEBGOAT).apply(&at("webgoat")).await.unwrap();
+    assert_eq!(groups(), ["PUT discoGroups/me7lab-261226-0930-targets", "POST discoGroups/me7lab-261226-0930-targets:run"]);
+    let group = api.find("me7lab-261226-0930-targets").unwrap();
+    assert_eq!(group["seeds"], json!([{ "kind": "host", "name": "lab.contoso.com" }]), "the name they are under, not their hosts");
+    done(&EasmDiscovery, &ctx).await;
+
+    // Asked again too soon: when it can run is said, and no step fails.
+    let refused = easm::run(&api, &lab, "https://eastus.easm.defender.microsoft.com").await.unwrap_err();
+    assert!(refused.starts_with("Defender EASM runs the same discovery at most every 12 hours"), "{refused}");
+    lab.options.juice_waf = true;
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: easm::DISCOVERY_STEP };
+    let said = EasmDiscovery.apply(&ctx).await.unwrap();
+    assert!(said.contains("juice.contoso.com and juice-waf.contoso.com from now on") && !said.contains("429"), "{said}");
+    done(&EasmDiscovery, &ctx).await;
 }
 
 #[tokio::test(start_paused = true)]

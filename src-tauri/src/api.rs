@@ -186,6 +186,15 @@ fn origin_of(url: &str) -> String {
         .unwrap_or_default()
 }
 
+/// The minutes a 429 asks to wait when that is no short pause: Defender
+/// EASM runs a discovery group at most every 12 hours ("Please wait 563 more
+/// minutes."). Asking again within the run would not help.
+pub(crate) fn long_wait(text: &str) -> Option<u64> {
+    let (_, rest) = text.split_once(r"Please wait ")?;
+    let (minutes, _) = rest.split_once(r" more minute")?;
+    minutes.trim().parse().ok().filter(|m| *m > 5)
+}
+
 /// Said after a 429 that Microsoft's own waits did not get past.
 const THROTTLED_ADVICE: &str = "Microsoft is throttling requests to this tenant: wait a few minutes, then run it again.";
 
@@ -197,7 +206,7 @@ pub(crate) fn classify(method: Method, url: &str, response: ApiResponse) -> Resu
     let detail = error_message(&response.body);
     let mut what = format!("{} {} returned {}{}", method.as_str(), path, response.status, detail);
     // Both were tried again before: with Microsoft's own waits, and for about two minutes.
-    let advice = if response.status == 429 {
+    let advice = if response.status == 429 && long_wait(&detail).is_none() {
         Some(THROTTLED_ADVICE)
     } else if busy_conflict(response.status, &response.body.to_string()) {
         Some(BUSY_ADVICE)
@@ -741,7 +750,9 @@ fn sign_in_rejected(origin: &str, text: &str) -> String {
 /// [`busy_conflict`]) are retried for about two minutes, honouring
 /// Retry-After; a server error only when sending twice cannot create twice.
 fn retry_wait(method: Method, url: &str, status: u16, text: &str, retry_after: Option<u64>, attempt: u32) -> Option<u64> {
-    let busy = status == 429 || busy_conflict(status, text);
+    // How a copy of a public image ended: that registry's answer, not Azure's.
+    let outcome = url.contains("/operationResults/registries-");
+    let busy = (status == 429 && long_wait(text).is_none() && !outcome) || busy_conflict(status, text);
     let server = matches!(status, 500 | 502 | 503 | 504) && safe_to_resend(method, url);
     let limit = if busy { 7 } else { 5 };
     ((busy || server) && attempt < limit).then(|| retry_after.unwrap_or(2u64.pow(attempt)).min(60))
@@ -1076,6 +1087,9 @@ mod resend_tests {
         assert_eq!(retry_wait(Method::Post, assign, 409, licensing, Some(5), 1), Some(5), "Microsoft's own wait first");
         assert_eq!(retry_wait(Method::Put, "https://management.azure.com/x", 409, exists, None, 1), None);
         assert_eq!(retry_wait(Method::Get, assign, 429, "", None, 6), Some(60), "throttling gets as long");
+        assert_eq!(retry_wait(Method::Post, assign, 429, "Disco group 'x' was run 157 minutes ago. Please wait 563 more minutes.", None, 1), None, "hours are not a pause");
+        let copy = "https://management.azure.com/subscriptions/s/providers/Microsoft.ContainerRegistry/locations/EASTUS2/operationResults/registries-1?api-version=2023-07-01";
+        assert_eq!(retry_wait(Method::Get, copy, 429, "An error occurred when getting manifest. StatusCode: 429", None, 1), None, "another registry is asked instead");
         // A server error on a create may have created: never sent again.
         assert_eq!(retry_wait(Method::Post, "https://graph.microsoft.com/v1.0/groups", 503, "", None, 1), None);
         assert_eq!(retry_wait(Method::Get, "https://graph.microsoft.com/v1.0/groups", 503, "", None, 4), Some(16));

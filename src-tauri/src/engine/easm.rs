@@ -8,6 +8,9 @@
 //!   own host names: Juice Shop's, and the one behind Azure WAF when that
 //!   option is on. Never the whole domain: the domain is yours, not the
 //!   lab's. It runs again every week.
+//! - A second group for DVWA and WebGoat, whose only seed is the name they
+//!   are under. EASM runs a group at most every 12 hours, so this one is
+//!   made when the apps are up: its first run can then find them.
 //! - EASM may confirm more than the lab: the domain itself, or other hosts
 //!   under it. Each confirmed asset is billed, so the app sets aside
 //!   (dismisses) the domains, hosts and addresses that are not the lab's.
@@ -20,7 +23,7 @@ use super::juice_waf;
 use super::mcp::{finish_or_again, not_chosen, state, text, wait_ready};
 use super::secops::register_provider;
 use super::{Inspection, LabContext, LabOptions, Reversibility, Step, StepCtx, StepInfo, StepMode};
-use crate::api::{Api, Method, ARM};
+use crate::api::{Api, ApiError, Method, ARM};
 use async_trait::async_trait;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -79,6 +82,11 @@ pub fn group_name(lab_id: &str) -> String {
     super::naming::named(lab_id, format!("me7lab-{lab_id}"))
 }
 
+/// The discovery group that finds DVWA and WebGoat.
+pub fn targets_group_name(lab_id: &str) -> String {
+    super::naming::named(lab_id, format!("me7lab-{lab_id}-targets"))
+}
+
 /// The option is on and has what it needs to be chosen: Juice Shop.
 pub fn chosen(options: &LabOptions) -> bool {
     options.easm && options.juice_shop
@@ -92,18 +100,27 @@ pub fn check_options(options: &LabOptions) -> Result<(), String> {
     Ok(())
 }
 
-/// The lab's host names, EASM's only starting points.
+/// Every name EASM starts from: what is under one of them is the lab's.
 pub fn seeds(options: &LabOptions) -> Vec<String> {
+    let mut names = juice_seeds(options);
+    names.extend(targets_seed(options));
+    names
+}
+
+/// Juice Shop's host names.
+fn juice_seeds(options: &LabOptions) -> Vec<String> {
     let mut hosts: Vec<String> = juice::host_name(options).into_iter().collect();
     if options.juice_waf {
         hosts.extend(juice_waf::host_name(options));
     }
-    // DVWA and WebGoat are not named: finding them is EASM's part.
-    if super::targets::chosen(options) {
-        hosts.extend(super::targets::zone_name(options));
-    }
     hosts.dedup();
     hosts
+}
+
+/// The name DVWA and WebGoat are under. They are not named themselves:
+/// finding them is EASM's part.
+fn targets_seed(options: &LabOptions) -> Option<String> {
+    super::targets::chosen(options).then(|| super::targets::zone_name(options)).flatten()
 }
 
 pub fn workspace_url(lab: &LabContext) -> String {
@@ -235,6 +252,74 @@ fn group_body(lab_id: &str, seeds: &[String]) -> Value {
     })
 }
 
+/// One of the lab's discovery groups: EASM runs each on its own.
+struct Group {
+    name: String,
+    seeds: Vec<String>,
+}
+
+/// The groups the lab should have now. The one for DVWA and WebGoat waits
+/// until every chosen app answers, or its run would find nothing and EASM
+/// would take no other for 12 hours.
+async fn groups(api: &dyn Api, lab: &LabContext) -> Vec<Group> {
+    let mut groups = vec![Group { name: group_name(&lab.lab_id), seeds: juice_seeds(&lab.options) }];
+    if let Some(seed) = targets_seed(&lab.options) {
+        if super::targets::all_up(api, lab).await {
+            groups.push(Group { name: targets_group_name(&lab.lab_id), seeds: vec![seed] });
+        }
+    }
+    groups
+}
+
+/// What EASM did when asked to run a group.
+#[derive(Debug, PartialEq)]
+enum Asked {
+    Started,
+    /// It ran less than 12 hours ago: EASM takes the next run at this time.
+    NotBefore(String),
+}
+
+impl Group {
+    fn url(&self, base: &str) -> String {
+        data_url(base, &format!("/discoGroups/{}", self.name), "")
+    }
+
+    /// Whether EASM has the group with these seeds.
+    async fn is_set(&self, api: &dyn Api, base: &str) -> Result<bool, String> {
+        Ok(api.get_opt(&self.url(base)).await?.is_some_and(|group| group_seeds(&group) == sorted(self.seeds.clone())))
+    }
+
+    /// The state of its latest run; none when it never ran.
+    async fn state(&self, api: &dyn Api, base: &str) -> Result<Option<String>, String> {
+        Ok(latest_run(&runs(api, base, &self.name).await?).map(|run| text(run, "/state")))
+    }
+
+    /// Writes the group into the workspace, which Dehydrate removes.
+    async fn write(&self, api: &dyn Api, lab: &LabContext, base: &str) -> Result<(), String> {
+        api.call(Method::Put, &self.url(base), Some(group_body(&lab.lab_id, &self.seeds))).await.map_err(|e| format!("Could not set up EASM's discovery group {}: {e}", self.name))?;
+        Ok(())
+    }
+
+    async fn run(&self, api: &dyn Api, base: &str) -> Result<Asked, String> {
+        match api.call(Method::Post, &data_url(base, &format!("/discoGroups/{}:run", self.name), ""), None).await {
+            Ok(_) => Ok(Asked::Started),
+            Err(e) => match crate::api::long_wait(&e.to_string()) {
+                Some(minutes) => Ok(Asked::NotBefore((chrono::Local::now() + chrono::Duration::minutes(minutes as i64)).format("%H:%M").to_string())),
+                None => Err(format!("EASM did not start the discovery: {e}")),
+            },
+        }
+    }
+}
+
+/// What the discovery step says after asking for a run from `seeds`.
+fn asked_text(asked: &Asked, seeds: &[String]) -> String {
+    let from = seeds.join(" and ");
+    match asked {
+        Asked::Started => format!("Defender EASM's discovery started from {from}. A first discovery can take a few hours: Web app attack and defense shows what it found."),
+        Asked::NotBefore(time) => format!("Defender EASM's discovery starts from {from} from now on. It ran less than 12 hours ago, and EASM takes the next run from {time} on: choose Run discovery again on Web app attack and defense then, or leave it to the weekly run."),
+    }
+}
+
 fn group_seeds(group: &Value) -> Vec<String> {
     let mut seeds: Vec<String> = group
         .get("seeds")
@@ -293,26 +378,22 @@ impl Step for EasmDiscovery {
             return Ok(Inspection::Needed { changes: vec![format!("Start a discovery from {}, once the workspace is ready", seeds.join(" and "))] });
         };
         let base = data_base(ctx.lab, &endpoint);
-        let name = group_name(&ctx.lab.lab_id);
         let mut changes = Vec::new();
-        let mut finished = false;
-        match ctx.api.get_opt(&data_url(&base, &format!("/discoGroups/{name}"), "")).await? {
-            None => changes.push(format!("Start a discovery from {}, again every week", seeds.join(" and "))),
-            Some(group) if group_seeds(&group) != sorted(seeds.clone()) => changes.push(format!("Start the discovery again from the lab's host names now: {}", seeds.join(" and "))),
-            Some(_) => {
-                let runs = runs(ctx.api, &base, &name).await?;
-                match latest_run(&runs).map(|r| text(r, "/state")) {
-                    None => changes.push("Start the discovery: it has not run yet".to_owned()),
-                    Some(s) if s == "failed" => changes.push("Start the discovery again: the last run failed".to_owned()),
-                    Some(s) if s == "completed" => {
-                        finished = true;
-                        let aside = outside_lab(ctx.api, &base, &seeds).await?;
-                        if !aside.is_empty() {
-                            changes.push(format!("Set aside {} assets EASM confirmed that are not the lab's, so they are not billed: {}", aside.len(), names(&aside)));
-                        }
-                    }
-                    Some(_) => {}
-                }
+        let mut finished = true;
+        for group in groups(ctx.api, ctx.lab).await {
+            let from = group.seeds.join(" and ");
+            let state = if group.is_set(ctx.api, &base).await? { Some(group.state(ctx.api, &base).await?) } else { None };
+            match state {
+                None => changes.push(format!("Start a discovery from {from}, again every week")),
+                Some(None) => changes.push("Start the discovery: it has not run yet".to_owned()),
+                Some(Some(s)) if s == "failed" => changes.push("Start the discovery again: the last run failed".to_owned()),
+                Some(Some(s)) => finished &= s == "completed",
+            }
+        }
+        if changes.is_empty() && finished {
+            let aside = outside_lab(ctx.api, &base, &seeds).await?;
+            if !aside.is_empty() {
+                changes.push(format!("Set aside {} assets EASM confirmed that are not the lab's, so they are not billed: {}", aside.len(), names(&aside)));
             }
         }
         if changes.is_empty() {
@@ -328,21 +409,22 @@ impl Step for EasmDiscovery {
         }
         let endpoint = endpoint(ctx.api, ctx.lab, ctx.output(ENDPOINT_KEY)?).await?.ok_or("The Defender EASM workspace is not ready yet. Choose Continue hydrating: its step makes it first.")?;
         let base = data_base(ctx.lab, &endpoint);
-        let name = group_name(&ctx.lab.lab_id);
-        let group_url = data_url(&base, &format!("/discoGroups/{name}"), "");
-        let group = ctx.api.get_opt(&group_url).await?;
-        let changed = group.as_ref().is_none_or(|g| group_seeds(g) != sorted(seeds.clone()));
-        if changed {
-            // The group lives in the workspace: Dehydrate removes it with it.
-            ctx.api.call(Method::Put, &group_url, Some(group_body(&ctx.lab.lab_id, &seeds))).await.map_err(|e| format!("Could not set up EASM's discovery group {name}: {e}"))?;
+        let mut finished = true;
+        let mut said = Vec::new();
+        for group in groups(ctx.api, ctx.lab).await {
+            let set = group.is_set(ctx.api, &base).await?;
+            if !set {
+                group.write(ctx.api, ctx.lab, &base).await?;
+            }
+            let state = group.state(ctx.api, &base).await?;
+            if !set || matches!(state.as_deref(), None | Some("failed")) {
+                said.push(asked_text(&group.run(ctx.api, &base).await?, &group.seeds));
+            }
+            finished &= state.as_deref() == Some("completed");
         }
-        let runs = runs(ctx.api, &base, &name).await?;
-        let last = latest_run(&runs).map(|r| text(r, "/state"));
-        if changed || matches!(last.as_deref(), None | Some("failed")) {
-            run(ctx.api, ctx.lab, &endpoint).await?;
-            return Ok(format!("Defender EASM's discovery started from {}. A first discovery can take a few hours: Web app attack and defense shows what it found.", seeds.join(" and ")));
+        if !said.is_empty() {
+            return Ok(said.join(" "));
         }
-        let finished = last.as_deref() == Some("completed");
         if finished {
             let aside = outside_lab(ctx.api, &base, &seeds).await?;
             if !aside.is_empty() {
@@ -354,33 +436,47 @@ impl Step for EasmDiscovery {
     }
 }
 
-/// Starts the lab's discovery group now (Run discovery again).
+/// Asks EASM to run the lab's discovery now (Run discovery again).
 pub async fn run(api: &dyn Api, lab: &LabContext, endpoint: &str) -> Result<(), String> {
     let base = data_base(lab, endpoint);
-    let name = group_name(&lab.lab_id);
-    api.call(Method::Post, &data_url(&base, &format!("/discoGroups/{name}:run"), ""), None).await.map_err(|e| format!("EASM did not start the discovery: {e}"))?;
-    Ok(())
+    let mut wait = None;
+    let mut started = false;
+    for group in groups(api, lab).await {
+        if !group.is_set(api, &base).await? {
+            group.write(api, lab, &base).await?;
+        }
+        match group.run(api, &base).await? {
+            Asked::Started => started = true,
+            Asked::NotBefore(time) => wait = Some(time),
+        }
+    }
+    match wait {
+        Some(time) if !started => Err(format!("Defender EASM runs the same discovery at most every 12 hours and takes the next one from {time} on. Choose Run discovery again then, or leave it to the weekly run.")),
+        _ => Ok(()),
+    }
 }
 
-/// A new app of the lab is up after the discovery was set up: asks EASM to
-/// look again now, not next week. If it cannot, next week's run finds the app.
-pub(super) async fn look_again(ctx: &StepCtx<'_>, app: &str) {
+/// `app` is up: once every chosen app is, asks EASM to find them. Should
+/// that fail, the discovery step does it with the next Continue hydrating.
+pub(super) async fn find_targets(ctx: &StepCtx<'_>, app: &str) {
     if !chosen(&ctx.lab.options) {
         return;
     }
     let asked = async {
-        let Some(endpoint) = endpoint(ctx.api, ctx.lab, ctx.output(ENDPOINT_KEY)?).await? else { return Ok::<_, String>(false) };
-        let group = ctx.api.get_opt(&data_url(&data_base(ctx.lab, &endpoint), &format!("/discoGroups/{}", group_name(&ctx.lab.lab_id)), "")).await?;
-        // Not set up from today's names yet: its own step does that, and starts it.
-        if group.is_none_or(|g| group_seeds(&g) != sorted(seeds(&ctx.lab.options))) {
-            return Ok(false);
+        let Some(endpoint) = endpoint(ctx.api, ctx.lab, ctx.output(ENDPOINT_KEY)?).await? else { return Ok::<_, String>(None) };
+        let base = data_base(ctx.lab, &endpoint);
+        let ours = targets_group_name(&ctx.lab.lab_id);
+        let Some(group) = groups(ctx.api, ctx.lab).await.into_iter().find(|g| g.name == ours) else { return Ok(None) };
+        if !group.is_set(ctx.api, &base).await? {
+            group.write(ctx.api, ctx.lab, &base).await?;
         }
-        run(ctx.api, ctx.lab, &endpoint).await.map(|()| true)
+        group.run(ctx.api, &base).await.map(Some)
     };
     match asked.await {
-        Ok(true) => ctx.note(format!("Asked Defender EASM to look again, now that {app} is up.")),
-        Ok(false) => {}
-        Err(e) => ctx.note(format!("Defender EASM did not start another discovery now ({e}); its weekly one still finds {app}.")),
+        Ok(None) => {}
+        Ok(Some(Asked::Started)) => ctx.note(format!("{app} is up: Defender EASM now looks for the lab's vulnerable web apps by itself. This can take a few hours.")),
+        Ok(Some(Asked::NotBefore(time))) => ctx.note(format!("{app} is up. Defender EASM looked less than 12 hours ago and takes the next run from {time} on: choose Run discovery again on Web app attack and defense then, or leave it to the weekly run.")),
+        Err(e) => ctx.note(format!("{app} is up, but Defender EASM was not asked to look for it: {e} Choose Continue hydrating to try again.")),
     }
 }
 
@@ -496,9 +592,13 @@ fn evidence(finished: bool) -> String {
     }
 }
 
-/// The runs of the lab's discovery group.
-async fn runs(api: &dyn Api, base: &str, group: &str) -> Result<Vec<Value>, crate::api::ApiError> {
-    api.list(&data_url(base, &format!("/discoGroups/{group}/runs"), "")).await
+/// The runs of one of the lab's discovery groups.
+async fn runs(api: &dyn Api, base: &str, group: &str) -> Result<Vec<Value>, ApiError> {
+    match api.list(&data_url(base, &format!("/discoGroups/{group}/runs"), "")).await {
+        // Not made yet.
+        Err(ApiError::NotFound(_)) => Ok(Vec::new()),
+        runs => runs,
+    }
 }
 
 /// The whole picture for Web app attack and defense: the latest run, the
@@ -507,7 +607,11 @@ async fn runs(api: &dyn Api, base: &str, group: &str) -> Result<Vec<Value>, crat
 pub async fn discovery(api: &dyn Api, lab: &LabContext, endpoint: &str) -> Result<Discovery, String> {
     let base = data_base(lab, endpoint);
     let mut discovery = Discovery::default();
-    if let Some(run) = latest_run(&runs(api, &base, &group_name(&lab.lab_id)).await?) {
+    let mut runs = runs(api, &base, &group_name(&lab.lab_id)).await?;
+    if super::targets::chosen(&lab.options) {
+        runs.extend(self::runs(api, &base, &targets_group_name(&lab.lab_id)).await?);
+    }
+    if let Some(run) = latest_run(&runs) {
         discovery.state = text(run, "/state");
         discovery.submitted = text(run, "/submittedDate");
         discovery.completed = text(run, "/completedDate");

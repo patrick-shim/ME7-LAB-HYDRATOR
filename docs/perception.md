@@ -120,7 +120,7 @@ Microsoft Defender External Attack Surface Management (EASM) looks at the lab fr
 | Step | How | What the app does |
 | --- | --- | --- |
 | Make a Defender EASM workspace | Automatic | Registers the `Microsoft.Easm` provider on the lab subscription if needed, and makes the workspace `easmme7lab<lab id without its hyphen>` in the lab's resource group, in a region EASM offers (East US for East US 2, the nearest one elsewhere) |
-| Start Defender EASM's discovery from the lab's host names | Automatic | Writes the discovery group `me7lab-<lab id>` with the lab's own host names as its only seeds (Juice Shop's, the WAF host name with that option, and with DVWA or WebGoat the one name they are under), never your whole domain, runs it, and runs it again every week. A first discovery can take a few hours and does not hold up the rest of Hydrate. Once a run is done, it sets aside (marks dismissed) every confirmed domain, host or address that is not the lab's host names or their addresses, so EASM does not bill it |
+| Start Defender EASM's discovery from the lab's host names | Automatic | Writes the discovery group `me7lab-<lab id>` with the lab's own host names as its only seeds (Juice Shop's, and the WAF host name with that option), never your whole domain, runs it, and runs it again every week. DVWA and WebGoat get a second group, `me7lab-<lab id>-targets`, whose only seed is the name they are under; the app starts it once every chosen one is up. A first discovery can take a few hours and does not hold up the rest of Hydrate. Once a run is done, it sets aside (marks dismissed) every confirmed domain, host or address that is not the lab's host names or their addresses, so EASM does not bill it |
 
 The **Web app attack and defense** page shows, under **1. What is ready**, the last discovery, the hosts, what EASM confirmed that is not the lab's, and what EASM bills today. For each host:
 
@@ -160,7 +160,7 @@ Both are off for a new lab. They need the Juice Shop option with your domain. Tu
 
 DVWA and WebGoat share the network, so one can reach the other. Anyone on the internet can open them: put nothing of your own in them, and stop them when you do not need them.
 
-**Let EASM find them.** The [Defender EASM option](#defender-easm-lab-option) is given only the name `lab.<your domain>`, not the two hosts, and the app asks it to look again when one of them comes up. **Web app attack and defense** lists a host once EASM has seen it. How long EASM takes is Microsoft's: a first discovery can take a few hours, and it repeats every week.
+**Let EASM find them.** The [Defender EASM option](#defender-easm-lab-option) is given only the name `lab.<your domain>`, not the two hosts, and the app starts that search once they are up. EASM takes a new run of the same search at most every 12 hours. **Web app attack and defense** lists a host once EASM has seen it. How long EASM takes is Microsoft's: a first discovery can take a few hours, and it repeats every week.
 
 **Pen test them.** In **Perception > Approved targets**, add the host name and copy its token, paste the token in Lab options and choose **Continue hydrating**: the app writes the `_msft-verify` record itself. Then start the pen test on **Web app attack and defense**. A tool of your own needs nothing from the app: point it at `https://dvwa.lab.<your domain>`. Test only this lab's copies, and only with tools you are allowed to use.
 

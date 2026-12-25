@@ -53,26 +53,28 @@ const DELEGATE_DOC: &str = "https://learn.microsoft.com/en-us/azure/dns/delegate
 
 /// An image as its publisher offers it, and as the lab's registry holds it.
 pub struct Image {
-    registry: &'static str,
-    source: &'static str,
+    /// Where to copy it from: registry and name, the next one when a
+    /// registry refuses. Public registries limit anonymous downloads, which
+    /// Azure's many customers share. The digest makes every copy the same.
+    sources: &'static [(&'static str, &'static str)],
     repository: &'static str,
     digest: &'static str,
 }
 
 /// DVWA of May 2026, for Intel and ARM.
 const DVWA_IMAGE: Image = Image {
-    registry: "ghcr.io", source: "digininja/dvwa", repository: "dvwa",
+    sources: &[("ghcr.io", "digininja/dvwa")], repository: "dvwa",
     digest: "sha256:563ed76f172b2199824bf02a091c22187f9b3771ad022a887979e0bf34ed9d1d",
 };
-/// MariaDB 10.11, DVWA's database: Docker's own image, from Amazon's copy,
-/// which does not limit downloads.
+/// MariaDB 10.11, DVWA's database: Docker's own image, from Google's or
+/// Amazon's copy before Docker Hub itself.
 const MARIADB_IMAGE: Image = Image {
-    registry: "public.ecr.aws", source: "docker/library/mariadb", repository: "mariadb",
+    sources: &[("mirror.gcr.io", "library/mariadb"), ("public.ecr.aws", "docker/library/mariadb"), ("docker.io", "library/mariadb")], repository: "mariadb",
     digest: "sha256:c337adf7a93246ddfda55015e45c8c7a0c7cb04674e4fcde7f8c471dd4f1cf71",
 };
 /// WebGoat v2026.5.
 const WEBGOAT_IMAGE: Image = Image {
-    registry: "docker.io", source: "webgoat/webgoat", repository: "webgoat",
+    sources: &[("docker.io", "webgoat/webgoat"), ("mirror.gcr.io", "webgoat/webgoat")], repository: "webgoat",
     digest: "sha256:95c23e70502d0e0e11a826a73889e2ca93f965171202c17c0c59353ba67be86a",
 };
 
@@ -92,7 +94,8 @@ pub struct Target {
     learn_url: &'static str,
     port: u16,
     images: &'static [&'static Image],
-    /// A page only a working app shows, and words on it.
+    /// A page only a working app shows, and what its HTML has on it (as the
+    /// pinned image sends it).
     page: &'static str,
     shows: &'static str,
 }
@@ -111,7 +114,7 @@ pub static WEBGOAT: Target = Target {
     why: "WebGoat is OWASP's Java app of lessons on web security holes. Its lessons are behind a sign-in: anyone can register on its first page, so a pen test that is given no account sees only what is in front of it. It has no WAF, no Azure identity and no secrets, and the network around it lets nothing out.",
     learn_url: juice::PEN_TEST_DOC,
     port: 8080, images: &[&WEBGOAT_IMAGE],
-    page: "/login", shows: "WebGoat",
+    page: "/login", shows: r"<span>Web</span>Goat",
 };
 
 /// DVWA's start: its web server, and beside it a loop that makes the
@@ -800,29 +803,40 @@ impl Step for TargetsNetwork {
 /// A step that runs one of the apps.
 pub struct RunTarget(pub &'static Target);
 
-/// Copies an image into the lab's registry; Azure does the copying.
+/// Copies an image into the lab's registry; Azure does the copying. When a
+/// public registry refuses, the next one that has the image is asked.
 async fn copy_image(ctx: &StepCtx<'_>, image: &Image) -> Result<(), String> {
-    ctx.note(format!("Copying the image {} into the lab's registry…", image.repository));
+    let mut refused = Vec::new();
+    for (registry, name) in image.sources {
+        ctx.note(format!("Copying the image {} from {registry} into the lab's registry…", image.repository));
+        match copy_from(ctx, image, registry, name).await? {
+            Ok(()) => return Ok(()),
+            Err(why) => refused.push(format!("{registry}: {}", super::closed(&why))),
+        }
+    }
+    Err(format!("Azure could not copy the image {} into the lab's registry. Public registries limit anonymous downloads: if that is the cause, wait an hour, then choose Continue hydrating. {}", image.repository, refused.join(" ")))
+}
+
+/// One try. The inner error is why Azure could not copy it from there.
+async fn copy_from(ctx: &StepCtx<'_>, image: &Image, registry: &str, name: &str) -> Result<Result<(), String>, String> {
     let url = format!("{}/importImage?{REGISTRY_API}", registry_base(ctx));
-    let body = json!({ "source": { "registryUri": image.registry, "sourceImage": format!("{}@{}", image.source, image.digest) }, "targetTags": [format!("{}:pinned", image.repository)], "mode": "Force" });
-    let failed = |e: String| {
-        let hub = "Docker Hub limits anonymous downloads: if that is the cause, wait an hour, then choose Continue hydrating.";
-        if image.registry == "docker.io" { format!("{} {hub}", super::closed(&e)) } else { e }
+    let body = json!({ "source": { "registryUri": registry, "sourceImage": format!("{name}@{}", image.digest) }, "targetTags": [format!("{}:pinned", image.repository)], "mode": "Force" });
+    let follow = match ctx.api.start(Method::Post, &url, Some(body)).await {
+        Ok((_, None)) => return Ok(Ok(())),
+        Ok((_, Some(follow))) => follow,
+        Err(ApiError::Failed(why)) => return Ok(Err(why)),
+        Err(e) => return Err(e.to_string()),
     };
-    let (_, follow) = ctx.api.start(Method::Post, &url, Some(body)).await.map_err(|e| failed(e.to_string()))?;
-    let Some(follow) = follow else { return Ok(()) };
     for _ in 0..60 {
         super::stop::pause(&ctx.lab.lab_id, super::POLL).await?;
         let reply = ctx.api.send(Method::Get, &follow, None).await?;
         let said = text(&reply.body, "/status");
         if !reply.ok() || ["Failed", "Canceled"].contains(&said.as_str()) {
-            return Err(failed(match crate::api::classify(Method::Get, &follow, reply) {
-                Err(e) => e.to_string(),
-                Ok(body) => format!("Azure could not copy the image {}: {}", image.repository, text(&body, "/error/message")),
-            }));
+            let why = text(&reply.body, "/error/message");
+            return Ok(Err(if why.is_empty() { format!("{} {said}", reply.status) } else { why.chars().take(400).collect() }));
         }
         if reply.status != 202 && (said.is_empty() || said == "Succeeded") {
-            return Ok(());
+            return Ok(Ok(()));
         }
     }
     Err(format!("Azure is still copying the image {}. Choose Continue hydrating in a few minutes.", image.repository))
@@ -1031,7 +1045,7 @@ impl Step for RunTarget {
         let issued = juice::wait_certificate(ctx, &certificate, &host, NOT_ISSUED).await?;
         self.put_app(ctx, &environment, &[json!({ "name": host, "bindingType": "SniEnabled", "certificateId": text(&issued, "/id") })]).await?;
         wait_for_page(ctx, target, &host).await?;
-        super::easm::look_again(ctx, target.name).await;
+        super::easm::find_targets(ctx, target.name).await;
         Ok(format!("https://{host} serves {} with Azure's free certificate.", target.name))
     }
 
@@ -1090,6 +1104,18 @@ pub async fn built(api: &dyn Api, lab: &super::LabContext) -> Vec<Built> {
         }
     }
     found
+}
+
+/// Whether every chosen app is in Azure with its host name and certificate,
+/// so that Defender EASM can find it. A stopped one was up before.
+pub async fn all_up(api: &dyn Api, lab: &super::LabContext) -> bool {
+    for (target, host) in hosts(&lab.options) {
+        let app = super::get_opt_registered(api, &target.app_url(&lab.subscription_id, &lab.lab_id)).await;
+        if !matches!(app, Ok(Some(app)) if naming::lab_of(&app) == lab.lab_id && !deleting(&app) && juice::host_bound(&app, &host)) {
+            return false;
+        }
+    }
+    chosen(&lab.options)
 }
 
 /// The records of the apps in the lab's own DNS zone that point at this
