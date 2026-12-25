@@ -124,7 +124,7 @@ fn follow(id: u64, before: Vec<EdgeWindow>) {
 
 /// Edge may have to start first.
 const FOUND_WITHIN: Duration = Duration::from_secs(20);
-const LOOK_EVERY: Duration = Duration::from_millis(250);
+const LOOK_EVERY: Duration = Duration::from_millis(100);
 
 fn stay_with<W: Window + 'static>(id: u64, find: impl Fn() -> Option<W>, within: Duration, every: Duration) {
     let until = Instant::now() + within;
@@ -140,6 +140,7 @@ fn stay_with<W: Window + 'static>(id: u64, find: impl Fn() -> Option<W>, within:
         }
         std::thread::sleep(every);
     };
+    window.place();
     // Windows does not always give a new window the front.
     window.show();
     let mut waits = see(id, Seen::Open, Some(window.clone()));
@@ -269,6 +270,7 @@ mod tests {
         fn is_open(&self) -> bool {
             self.0.lock().unwrap().0
         }
+        fn place(&self) {}
         fn show(&self) {
             self.0.lock().unwrap().1 += 1;
         }
