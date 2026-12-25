@@ -3,7 +3,7 @@
 
 use super::runs::{lab_context, mark_run, refuse_if_billing};
 use super::session::{cancel_sign_in, ensure_write_access, lab_app_gaps, signed_in, Purpose};
-use crate::{activitylog, bootstrap, cli, engine, lablock, portal};
+use crate::{activitylog, bootstrap, cli, engine, portal};
 use crate::api::{Api, PAGE_PATIENCE};
 use crate::engine::{DehydrateReport, LabContext};
 use crate::engine::journal::{Entry, Journal};
@@ -311,8 +311,9 @@ pub(crate) async fn tenant_wide_preview(lab_id: String, state: State<'_, AppStat
 /// Returns why the app registration was left in place, or nothing when it was deleted.
 #[tauri::command]
 pub(crate) async fn remove_tenant_setup(lab_id: String, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<String, String> {
-    ensure_idle(&state)?;
-    let _lock = lablock::acquire(&lab_id, &format!("Removing the tenant setup of lab {lab_id}"))?;
+    // An operation like the others: a run, a tenant setup and an update wait
+    // for it, so nothing cuts it off after the registration is gone.
+    let _busy = take_busy(&state, &app, &lab_id, "sweep", format!("Removing the tenant setup of lab {lab_id}"))?;
     if let Some(why) = engine::setup_removal_blocker(&state.journal, &lab_id)? {
         return Err(why);
     }

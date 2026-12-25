@@ -830,12 +830,14 @@ fn the_command_line_names_commands_where_the_window_names_buttons() {
         ("Optional: Install on this row updates it (Windows asks for administrator approval).", "cli prereqs --only powershell updates it"),
         ("Not installed. Fix everything installs it for your user account.", "cli prereqs installs it"),
         ("This check did not get an answer for it. Choose Check again.", "Run cli prereqs again."),
-        ("PowerShell 7 is optional: choose Fix everything to ask again, or carry on without it.", "run cli prereqs --only powershell to ask again"),
+        ("PowerShell 7 is optional: choose Install on its row to ask again, or carry on without it.", "run cli prereqs --only powershell to ask again"),
         ("In the app, open This computer and choose Fix everything (it installs Microsoft's signed PowerShell 7 package).", "Run cli prereqs (it installs"),
         // A Mac whose password prompt was closed, and one where the installer left PowerShell 7 not found.
         ("The password prompt was closed, so PowerShell 7 was not installed. Press Try again when you or an administrator can type the password.", "Run cli prereqs again when you or an administrator can type the password."),
         ("The installer finished, but PowerShell 7 was not found. Restart the app and check again.", "was not found. Run cli prereqs again."),
         // The module script's own rows, which --skip-powershell prints.
+        ("PowerShell 7 was not installed: another installation is running. It is optional: the app uses Windows PowerShell, which is built into Windows. Choose Try again.", "To try again, run cli prereqs --only powershell."),
+        ("Not installed (optional): its installer stopped, often because a restart is pending; restart the PC, then try again in the app. The app uses Windows PowerShell, which is built into Windows.", "restart the PC, then run cli prereqs --only powershell."),
         ("The app's window needs the Microsoft Edge WebView2 Runtime. Fix everything (or the installer) adds it, or install it from Company Portal.", "cli prereqs (or the installer) adds it"),
         ("The Microsoft Graph module is too old. Fix everything adds a version that works, for your user account; the one there stays as it is.", "cli prereqs adds a version that works"),
         ("PowerShell 7 is optional: only the Purview check uses it. Fix everything in the app installs it, or with Homebrew run: brew install powershell.", "cli prereqs installs it, or with Homebrew"),

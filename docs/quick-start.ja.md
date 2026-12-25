@@ -90,6 +90,6 @@ Perception のデモや学習に使うシグナルと対象を、アプリが用
 
 ## ヘルプ
 
-- サイドバーの下部にある **このコンピューター (This computer)** は、このコンピューターが Microsoft に接続できるかどうかと、アプリに必要なものがそろっているかどうかをチェックします。**すべて修正 (Fix everything)** を選ぶと、不足しているものが追加されます。
+- サイドバーの下部にある **このコンピューター (This computer)** は、このコンピューターが Microsoft に接続できるかどうかと、アプリに必要なものがそろっているかどうかをチェックします。**すべて修正 (Fix everything)** を選ぶと、不足しているものが追加されます。Windows では、PowerShell 7 (省略可能) はその行の **インストール (Install)** ボタンで個別に追加します。
 - **診断情報を保存 (Save diagnostics)** を選ぶと、パスワードとトークンを取り除いた zip ファイルが 1 つ保存されます。保存先は、Windows ではデスクトップ、Mac ではアプリのデータ フォルダー内の diagnostics フォルダー (`~/Library/Application Support/E7LabHydrator/diagnostics`) です。保存が終わると、ウィンドウに保存先が表示されます。質問するときに、このファイルを添えて送ってください。
 - 問題と解決方法: [support.md](support.md) (英語)

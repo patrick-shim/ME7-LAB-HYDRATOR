@@ -614,6 +614,11 @@ mod tests {
         assert!(prereqs.contains("Write-Status 'done'"), "the page knows when the script ends");
         assert!(prereqs.contains("Invoke-Retry") && prereqs.contains("$Tries = 3"));
         assert!(prereqs.contains("Stop-Retrying 'administrator approval was declined'"), "a declined prompt is not asked again");
+        // Whether an install is final decides which button the page shows: the hint names no other.
+        assert!(prereqs.contains("$next = if ($retry -eq '1') { 'Choose Try again.' }") && lang.contains("e7Retry ${LANG_ENGLISH} \"Try again\""), "the hint names the page's button");
+        // The page reads 90 silent seconds as a blocked script: waiting for another check is said.
+        let waits = prereqs.find("'Waiting for another check...'").unwrap();
+        assert!(waits < prereqs.find("WaitOne([TimeSpan]::FromMinutes(15))").unwrap() && prereqs.find("function Set-Step").unwrap() < waits);
         assert!(prereqs.contains("Import-Module -Name `$ok[0].Path -ErrorAction Stop"), "a module counts only when it loads");
         assert!(prereqs.contains("E7LAB-ITEM: "), "the app's ready check reads the same states");
         // The modules are optional, and a blocked PowerShell Gallery is said

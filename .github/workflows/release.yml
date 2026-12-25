@@ -538,7 +538,7 @@ jobs:
 
           - **Windows:** in Edge's downloads choose **Keep → Keep anyway**; when Windows says "Windows protected your PC", choose **More info → Run anyway**. Without those buttons, a policy on the PC blocks unsigned apps: see the install guide.
           - $macnote
-          - **Updates:** from 0.3.33 on, the app installs newer published versions by itself when it starts (never during a lab run). Turn it off under **Updates** in the sidebar, or \`cli update --auto off\`.
+          - **Updates:** from 0.3.33 on, the app installs newer published versions by itself when it starts (never during a lab run). To turn it off, untick **Install updates automatically** in the sidebar, or run \`cli update --auto off\`.
           - PowerShell is optional: tenant setup and the lab do not use it. The app uses it only to read the Purview settings itself; the Windows installer adds PowerShell 7 and two modules where it can, and **This computer** in the app adds them later.
 
           Check a download against \`SHA256SUMS\` (Windows: \`Get-FileHash <file>\`; macOS: \`shasum -a 256 <file>\`).

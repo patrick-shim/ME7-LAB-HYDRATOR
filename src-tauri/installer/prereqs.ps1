@@ -57,21 +57,6 @@ function Say([string]$Text) {
     Add-Content -Path $log -Value ('{0:u} {1}' -f (Get-Date).ToUniversalTime(), $Text) -ErrorAction SilentlyContinue
 }
 
-# One check at a time: the installer page, the app's computer check and
-# `cli prereqs` must not install the same thing at once. Refused where a
-# policy limits PowerShell (constrained language): the check runs anyway.
-$script:Lock = $null
-try {
-    $script:Lock = New-Object System.Threading.Mutex($false, 'Local\E7LabHydratorPrereqs')
-    $mine = $false
-    try { $mine = $script:Lock.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $mine = $true }
-    if (-not $mine) {
-        Say 'Another check of this computer is running; waiting for it to finish (up to 15 minutes)...'
-        try { $mine = $script:Lock.WaitOne([TimeSpan]::FromMinutes(15)) } catch [System.Threading.AbandonedMutexException] { $mine = $true }
-        if (-not $mine) { Say 'The other check is still running; going on.' ; $script:Lock = $null }
-    }
-} catch { $script:Lock = $null }
-
 $Modules = @('Microsoft.Graph.Authentication', 'ExchangeOnlineManagement')
 $Result = [ordered]@{ powershell = ''; modules = [ordered]@{}; webview2 = ''; versions = [ordered]@{}; details = [ordered]@{} }
 $Tries = 3
@@ -85,7 +70,7 @@ $Waits = @(0, 4, 10)   # seconds before each try
 # retry (1 when trying again can help, 0 when it cannot). [run] state is
 # running until the very end, then done.
 $Steps = [ordered]@{}
-foreach ($key in @('webview2', 'powershell') + $Modules) { $Steps[$key] = @{ state = 'waiting'; detail = 'Waiting'; hint = ''; retry = '' } }
+foreach ($key in @('webview2', 'powershell') + $Modules) { $Steps[$key] = @{ state = 'waiting'; detail = 'Waiting...'; hint = ''; retry = '' } }
 
 # The installer page's text in its language: prereqs-text.json maps each
 # English text, or template with {0}, {1}..., to Korean and Japanese. Text
@@ -403,16 +388,18 @@ function Get-LatestMsiFromApi {
 function Install-WithWinget {
     $winget = Get-Command winget -ErrorAction SilentlyContinue | Select-Object -First 1
     if (-not $winget) { throw 'the PowerShell release could not be looked up and winget is not available' }
-    Invoke-Retry 'powershell' 'Installing with winget' {
-        Set-Step 'powershell' 'working' 'Installing with winget. Approve the Windows prompt...'
-        try {
-            # Windows PowerShell turns a native program's stderr into errors: not here.
-            $ErrorActionPreference = 'Continue'
-            & $winget.Source install --id Microsoft.PowerShell --exact --source winget --silent --accept-package-agreements --accept-source-agreements --disable-interactivity 2>&1 | Out-Null
-            $code = $LASTEXITCODE
-        } finally { $ErrorActionPreference = 'Stop' }
-        if (-not (Find-Pwsh)) { throw "winget could not install PowerShell 7 (it ended with code $code)" }
-    }
+    # Once: each try would ask for approval, also after it was declined.
+    Set-Step 'powershell' 'working' 'Installing with winget. Approve the Windows prompt...'
+    try {
+        # Windows PowerShell turns a native program's stderr into errors: not here.
+        $ErrorActionPreference = 'Continue'
+        & $winget.Source install --id Microsoft.PowerShell --exact --source winget --silent --accept-package-agreements --accept-source-agreements --disable-interactivity 2>&1 | Out-Null
+        $code = $LASTEXITCODE
+    } finally { $ErrorActionPreference = 'Stop' }
+    # An older PowerShell 7 that is still the only one was not updated.
+    $pwsh = Find-Pwsh
+    $now = if ($pwsh) { Get-PwshVersion $pwsh } else { $null }
+    if (-not $now -or $now -lt [version]'7.2') { throw "winget could not install PowerShell 7 (it ended with code $code)" }
 }
 
 function Install-Msi($Latest) {
@@ -466,14 +453,17 @@ function Install-Msi($Latest) {
             # Codes a retry cannot change (Windows Installer's own numbers).
             $final = @{
                 1602 = 'the PowerShell installer was cancelled'
-                1603 = 'the PowerShell installer stopped with an error, often because a restart is pending. Restart the PC and choose Retry (details: powershell7-msi.log in the log folder)'
+                1603 = 'its installer stopped, often because a restart is pending; restart the PC, then try again in the app'
                 1625 = 'your organisation does not allow installing programs on this PC'
                 1633 = 'this installer does not fit this PC'
                 1638 = 'another version of PowerShell 7 is installed'
                 1639 = 'Windows Installer refused the command'
                 1643 = 'your organisation does not allow installing programs on this PC'
             }
-            if ($final.ContainsKey($code)) { Stop-Retrying $final[$code] }
+            if ($final.ContainsKey($code)) {
+                Say "Windows Installer ended with code $code (details: $msiLog)."
+                Stop-Retrying $final[$code]
+            }
             if ($code -eq 3010) { Say 'PowerShell 7 is installed; Windows wants a restart when convenient.' }
             elseif ($code -ne 0) {
                 throw $(if ($code -eq 1618) { 'another installation is running' } else { "the installer ended with code $code (details: powershell7-msi.log in the log folder)" })
@@ -549,8 +539,8 @@ function Get-ExoRange([version]$ShellVersion) {
 }
 
 $Purpose = @{
-    ExchangeOnlineManagement = 'It is optional: it lets the app check the Purview settings itself, and without it you confirm that step.'
-    'Microsoft.Graph.Authentication' = 'It is optional: only bootstrap.ps1 (setting up a tenant by hand) uses it.'
+    ExchangeOnlineManagement = 'It is optional: the app reads the Purview settings with or without it.'
+    'Microsoft.Graph.Authentication' = 'It is optional: only for running tenant setup by hand, outside the app.'
 }
 
 # Runs a short script in another PowerShell (pwsh or Windows PowerShell);
@@ -775,6 +765,23 @@ function Install-Modules([string]$Shell, [string]$Label, [version]$ShellVersion,
     }
 }
 
+# One check at a time: the installer page, the app's computer check and
+# `cli prereqs` must not install the same thing at once. Refused where a
+# policy limits PowerShell (constrained language): the check runs anyway.
+$script:Lock = $null
+try {
+    $script:Lock = New-Object System.Threading.Mutex($false, 'Local\E7LabHydratorPrereqs')
+    $mine = $false
+    try { $mine = $script:Lock.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $mine = $true }
+    if (-not $mine) {
+        Say 'Another check of this computer is running; waiting for it to finish (up to 15 minutes)...'
+        # On the installer's page too, which takes a long silence for a blocked script.
+        if ($StatusFile) { Set-Step 'webview2' 'working' 'Waiting for another check...' 'Another check of this computer is running, for example in the app. This one goes on when it ends.' }
+        try { $mine = $script:Lock.WaitOne([TimeSpan]::FromMinutes(15)) } catch [System.Threading.AbandonedMutexException] { $mine = $true }
+        if (-not $mine) { Say 'The other check is still running; going on.' ; $script:Lock = $null }
+    }
+} catch { $script:Lock = $null }
+
 try {
     Say "E7 Lab Hydrator prerequisites check started."
     Write-Status
@@ -813,8 +820,8 @@ try {
         } elseif ($SkipPowerShell) {
             Set-Step 'powershell' 'skipped' 'Not installed (unattended install)' 'An unattended install does not install PowerShell 7, because it needs an approval prompt. It is optional: the app uses Windows PowerShell.'
         } else {
-            $next = if ($retry -eq '1') { ' Choose Retry to try again.' } else { ' To add it, use Company Portal or ask IT.' }
-            Set-Step 'powershell' 'optional' 'Not installed (optional)' "PowerShell 7 was not installed: $(Short $why). It is optional: the app uses Windows PowerShell, which is built into Windows.$next" $retry
+            $next = if ($retry -eq '1') { 'Choose Try again.' } else { 'Company Portal or IT can add it too.' }
+            Set-Step 'powershell' 'optional' 'Not installed (optional)' "PowerShell 7 was not installed: $(Short $why). It is optional: the app uses Windows PowerShell, which is built into Windows. $next" $retry
         }
         if ($OnWindows) { Install-Modules $windowsPowerShell 'Windows PowerShell' ([version]'5.1') }
         else { foreach ($name in $Modules) { Set-Step $name 'skipped' 'Needs PowerShell 7 first' 'These optional modules need PowerShell 7 on a Mac.' } }

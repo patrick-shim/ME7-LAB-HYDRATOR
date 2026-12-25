@@ -55,7 +55,9 @@ pub(super) fn for_command_line(text: &str, lab: Option<&str>) -> String {
     .replace(OTHER_COMPUTERS.0, OTHER_COMPUTERS.1)
     // The computer check's buttons.
     .replace("In the app, open This computer and choose Fix everything", "Run cli prereqs")
-    .replace("choose Fix everything to ask again", "run cli prereqs --only powershell to ask again")
+    .replace("choose Install on its row to ask again", "run cli prereqs --only powershell to ask again")
+    .replace("then try again in the app", "then run cli prereqs --only powershell")
+    .replace("which is built into Windows. Choose Try again.", "which is built into Windows. To try again, run cli prereqs --only powershell.")
     .replace("choose Install on this row", "run cli prereqs --only powershell")
     // The module script's own row for a PC without PowerShell 7, as a check
     // alone words it. The row comes as a JSON line, in which Windows

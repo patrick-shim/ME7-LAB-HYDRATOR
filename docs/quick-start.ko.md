@@ -90,6 +90,6 @@ Perception 데모나 학습에 쓸 신호와 대상을 앱이 준비해 줍니�
 
 ## 도움말
 
-- 사이드바 아래쪽의 **이 컴퓨터**(This computer)는 이 컴퓨터가 Microsoft에 연결할 수 있는지, 앱에 필요한 것이 갖춰져 있는지 점검합니다. 누락된 것은 **모두 해결**(Fix everything)을 선택하면 추가됩니다.
+- 사이드바 아래쪽의 **이 컴퓨터**(This computer)는 이 컴퓨터가 Microsoft에 연결할 수 있는지, 앱에 필요한 것이 갖춰져 있는지 점검합니다. 누락된 것은 **모두 해결**(Fix everything)을 선택하면 추가됩니다. Windows에서 PowerShell 7(선택 사항)은 해당 행의 **설치**(Install) 버튼으로 따로 추가합니다.
 - **진단 정보 저장**(Save diagnostics)을 선택하면 암호와 토큰을 제외한 zip 파일 하나가 저장됩니다. Windows에서는 바탕 화면에, Mac에서는 앱의 데이터 폴더 안 diagnostics 폴더(`~/Library/Application Support/E7LabHydrator/diagnostics`)에 저장되며, 저장이 끝나면 창에 저장 위치가 표시됩니다. 질문할 때 이 파일을 함께 보내세요.
 - 문제와 해결 방법: [support.md](support.md)(영어)

@@ -31,6 +31,11 @@ pub enum State {
 }
 
 impl State {
+    /// Still being worked on: a row must not stay like this once a check ended.
+    fn under_way(self) -> bool {
+        matches!(self, Self::Checking | Self::Installing | Self::Verifying)
+    }
+
     fn parse(text: &str) -> Option<Self> {
         Some(match text {
             "checking" => Self::Checking,
@@ -288,16 +293,7 @@ where
     if redo("powershell") || only.is_some_and(script_row) {
         powershell_and_modules(client, &mut run, repair, asked).await;
     }
-    // A row nothing answered never spins for ever: it goes back to what it
-    // said before, or says that it was not checked.
-    for (id, state, detail) in before {
-        if run.state(&id) == Some(State::Checking) {
-            match state {
-                State::Checking | State::Installing | State::Verifying => run.set(&id, State::Failed, "This check did not get an answer for it. Choose Check again."),
-                state => run.set(&id, state, detail),
-            }
-        }
-    }
+    settle_unanswered(&mut run, &before);
 
     let ready = run.items.iter().all(|item| !item.needed || item.state == State::Ready);
     let report = Report { ready, items: run.items, checked_at: chrono::Utc::now().to_rfc3339() };
@@ -305,6 +301,18 @@ where
         *last = Some(report.clone());
     }
     Ok(report)
+}
+
+/// A row nothing answered never spins for ever: it goes back to what it said
+/// before, or says that it was not checked.
+fn settle_unanswered<F: FnMut(Event) + Send>(run: &mut Run<'_, F>, before: &[(String, State, String)]) {
+    let open: Vec<String> = run.items.iter().filter(|item| item.state.under_way()).map(|item| item.id.clone()).collect();
+    for id in open {
+        match before.iter().find(|(row, state, _)| *row == id && !state.under_way()) {
+            Some((_, state, detail)) => run.set(&id, *state, detail.clone()),
+            None => run.set(&id, State::Failed, "This check did not get an answer for it. Choose Check again."),
+        }
+    }
 }
 
 type Endpoint = (&'static str, &'static str, &'static str, bool);
@@ -595,7 +603,7 @@ async fn powershell_and_modules<F: FnMut(Event) + Send>(client: &reqwest::Client
                 for module in MODULES {
                     run.set(&format!("module:{module}"), State::Failed, reason.clone());
                 }
-                if run.state("powershell") == Some(State::Checking) {
+                if run.state("powershell").is_some_and(State::under_way) {
                     run.set("powershell", State::Failed, reason.clone());
                 }
                 // Windows PowerShell is refused, but the Purview check runs in
@@ -921,7 +929,23 @@ pub fn summary(report: &Report) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{answered, Answer};
+    use super::{answered, settle_unanswered, starting_items, Answer, Event, Run, State};
+
+    /// The script ended between "Installing" and an answer, also for a row
+    /// that only this run added.
+    #[test]
+    fn a_row_under_way_when_the_check_ends_is_settled() {
+        let mut emit = |_: Event| {};
+        let mut run = Run { items: starting_items(), emit: &mut emit };
+        run.items[0].state = State::Installing;
+        run.items[1].state = State::Verifying;
+        run.items[2].state = State::Ready;
+        let ids: Vec<String> = run.items.iter().map(|item| item.id.clone()).collect();
+        settle_unanswered(&mut run, &[(ids[0].clone(), State::Missing, "Not here".into())]);
+        assert_eq!((run.state(&ids[0]), run.items[0].detail.as_str()), (Some(State::Missing), "Not here"));
+        assert_eq!(run.state(&ids[1]), Some(State::Failed));
+        assert_eq!(run.state(&ids[2]), Some(State::Ready));
+    }
 
     fn answer(status: u16, request_id: bool, body: &str) -> Answer {
         Answer { status, request_id, body: body.to_owned() }

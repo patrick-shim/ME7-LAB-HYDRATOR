@@ -145,7 +145,7 @@ where
         .await;
         let errors = if finished.is_ok() { errors.await.unwrap_or_default() } else { String::new() };
         outcome = match finished {
-            Err(_) if waiting_for_approval => Err("The Windows approval prompt for PowerShell 7 was not answered (look for a flashing shield on the taskbar). PowerShell 7 is optional: choose Fix everything to ask again, or carry on without it.".into()),
+            Err(_) if waiting_for_approval => Err("The Windows approval prompt for PowerShell 7 was not answered (look for a flashing shield on the taskbar). PowerShell 7 is optional: choose Install on its row to ask again, or carry on without it.".into()),
             Err(_) => Err("The computer check took longer than 20 minutes (a slow network can cause this). Choose Check again.".into()),
             Ok(_) if result.is_none() && crate::bootstrap::script_policy_block(&errors) => Err(crate::bootstrap::script_policy_message("the check of the optional PowerShell extras", crate::bootstrap::OPTIONAL_ONLY)),
             Ok(_) => result.ok_or_else(|| "The computer check did not finish: PowerShell gave no answer (security software sometimes blocks it). Choose Check again. If it keeps failing, ask your IT team to allow PowerShell to run.".to_owned()),

@@ -82,7 +82,13 @@ The step says what Microsoft refused and what to do. The usual three:
 - **Network or sign-in lost while removing.** **Dehydrate**, **Save cost** and **Remove leftovers** stop at the first delete that fails this way instead of trying every item. What was not tried is listed as **Not tried** (Dehydrate and Save cost keep it on the lab's record), and the result is not called clean: run it again once the network or the sign-in is back. A sign-in that ended only for Foundry, Azure or Exchange fails just what needs it; the rest is still removed.
 - **"You were signed out" or "Microsoft asks you to sign in again"**: on **Connect**, choose **Sign in again**, then run the action again. When a run needs another sign-in (for example for Azure), a banner says the browser is waiting for you; **Cancel sign-in** stops waiting (on the command line, Ctrl+C).
 - **"The answer came from this network, not from Microsoft"**: a proxy, firewall or TLS inspection answered with its own page. Try another network, or ask IT to allow the Microsoft address the message names.
-- **A proxy auto-configuration (PAC) script.** The app cannot use one, and **Get this computer ready** says so. Set the `HTTPS_PROXY` environment variable to the proxy's address (IT can tell you which), then start the app again.
+
+### A proxy auto-configuration (PAC) script
+
+The app cannot use a PAC script, and **Get this computer ready** says so. Ask IT for the proxy's address and port, then:
+
+- **Windows:** open Start, type *environment variables* and choose **Edit environment variables for your account**. Under your user variables choose **New**, enter `HTTPS_PROXY` as the name and `http://<address>:<port>` as the value, and choose **OK**. Close the app and open it again.
+- **Mac:** in Terminal run `launchctl setenv HTTPS_PROXY http://<address>:<port>`, quit the app (Command-Q) and open it again. Run that line again after each restart of the Mac.
 
 ## If your organisation's PowerShell policy blocks the app's scripts
 
@@ -149,7 +155,7 @@ The Windows installer writes each run to `install.log` (the processor, WebView2,
 
 ## Updates
 
-With **Install updates automatically** on (the default), the app checks for a newer published version each time it starts and installs it when no lab run is going on; with it off, the app does not check at start. Every check, skip and install is a line in `updates.jsonl` in the log folder (`cli log --lab updates`). If an update keeps failing, the sidebar's **Updates** line says why; `cli update --check-only` shows which version is out, and the installer from the [latest release](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest) installs over the old one by hand. To stay on a version, untick **Install updates automatically** (or `cli update --auto off`).
+With **Install updates automatically** on (the default), the app checks for a newer published version each time it starts and installs it when no lab run is going on; with it off, the app does not check at start. Every check, skip and install is a line in `updates.jsonl` in the log folder (`cli log --lab updates`). If an update fails, the line under **Check for updates** in the sidebar says why. An update whose installer started but did not finish is not installed by itself again: choose **Check for updates** to try it, and later versions install by themselves as before. `cli update --check-only` shows which version is out, and the installer from the [latest release](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest) installs over the old one by hand. To stay on a version, untick **Install updates automatically** (or `cli update --auto off`).
 
 If the lab journal or the network client cannot start, the app shows a message box with the cause and the journal's path, and writes it to `startup-error.txt` in the log folder. The command line prints `ERROR` and exits with 1. If the app crashes, `crash.log` in the log folder holds the time, the place in the code and the message, with secrets removed. Send it with the diagnostics.
 

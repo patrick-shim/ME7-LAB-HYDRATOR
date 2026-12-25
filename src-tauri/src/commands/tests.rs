@@ -787,6 +787,15 @@ fn an_update_sees_a_setup_until_it_ends_even_when_it_fails() {
     assert!(!setting_up(), "an ended or failed setup no longer holds an update back");
 }
 
+/// Removing the tenant setup deletes the registration first and the lab's
+/// record last: an update in between would leave a lab with a dead sign-in.
+#[test]
+fn removing_the_tenant_setup_is_an_operation_that_an_update_waits_for() {
+    let source = include_str!("dehydrate.rs");
+    let removal = &source[source.find("async fn remove_tenant_setup").unwrap()..];
+    assert!(removal.find("take_busy(&state, &app, &lab_id").unwrap() < removal.find("bootstrap::run").unwrap());
+}
+
 /// "Cannot tell" is not "nothing is missing": a read of the lab app's
 /// permissions that could not renew its token is an error, so the window
 /// keeps the notices it shows and the command line does not print OK.

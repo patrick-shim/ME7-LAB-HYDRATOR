@@ -143,14 +143,15 @@ pub fn set_auto(on: bool) -> Result<(), String> {
 }
 
 /// "Updated to ..." for this run of the app: taken from the file once, at
-/// start, so it shows once and never again.
+/// start, so it shows once and never again. An update still newer than this
+/// version stays in the file: its installer started and did not finish.
 static JUST_UPDATED: std::sync::OnceLock<Option<JustUpdated>> = std::sync::OnceLock::new();
 
 fn take_just_updated() -> Option<JustUpdated> {
     JUST_UPDATED
         .get_or_init(|| {
             let mut stored = load_from(&file());
-            let pending = stored.pending.take()?;
+            let pending = stored.pending.take_if(|p| !is_newer(&p.to, env!("CARGO_PKG_VERSION")))?;
             let _ = save_to(&file(), &stored);
             // Shown only when this version is the one the update installed.
             (pending.to == env!("CARGO_PKG_VERSION")).then(|| {
@@ -204,17 +205,28 @@ pub fn status() -> Status {
     Status { current: env!("CARGO_PKG_VERSION").to_owned(), auto, just_updated: JUST_UPDATED.get().cloned().flatten(), message: note, ..Default::default() }
 }
 
-fn remember_pending(from: &str, to: &str, notes: &str) {
+/// Written when the installer starts: the next start reads whether it finished.
+fn keep_pending(pending: Option<JustUpdated>) {
     let mut stored = load_from(&file());
-    stored.pending = Some(JustUpdated { from: from.into(), to: to.into(), notes: notes.into() });
-    let _ = save_to(&file(), &stored);
-}
-
-fn forget_pending() {
-    let mut stored = load_from(&file());
-    if stored.pending.take().is_some() {
+    if stored.pending != pending {
+        stored.pending = pending;
         let _ = save_to(&file(), &stored);
     }
+}
+
+/// The version whose installer started and did not finish. It is not
+/// installed by itself again, or the app would close at every start; Check
+/// for updates tries it again, and a later version installs by itself.
+fn unfinished_in(stored: &Stored, current: &str) -> Option<String> {
+    stored.pending.as_ref().filter(|p| is_newer(&p.to, current)).map(|p| p.to.clone())
+}
+
+fn unfinished() -> Option<String> {
+    unfinished_in(&load_from(&file()), env!("CARGO_PKG_VERSION"))
+}
+
+fn unfinished_message(version: &str) -> String {
+    format!("Update {version} did not finish: its installer started, but did not replace this version. Security software can cause this, or a lab run on the command line. Choose Check for updates to try again, or download the newest version and run it.")
 }
 
 /// The endpoint and the public key, as tauri.conf.json carries them: one
@@ -323,7 +335,8 @@ fn updater(app: &tauri::AppHandle) -> Result<tauri_plugin_updater::Updater, Stri
         .map_err(|e| format!("The updater could not start: {e}"))
 }
 
-/// Looks for a newer published version. None when this one is the newest.
+/// Looks for a newer published version. None when this one is the newest: an
+/// update that did not finish was then taken back, and is forgotten.
 pub async fn check(app: &tauri::AppHandle) -> Result<Option<tauri_plugin_updater::Update>, String> {
     let update = updater(app)?.check().await.map_err(|e| format!("Could not check for updates: {e}"))?;
     match update {
@@ -331,6 +344,10 @@ pub async fn check(app: &tauri::AppHandle) -> Result<Option<tauri_plugin_updater
             let text = format!("Update {} refused: its download is not this repository's release for that version ({}).", update.version, update.download_url);
             log("refused", &text);
             Err(text)
+        }
+        None => {
+            keep_pending(None);
+            Ok(None)
         }
         other => Ok(other),
     }
@@ -374,7 +391,8 @@ pub async fn install(app: &tauri::AppHandle, update: tauri_plugin_updater::Updat
     let from = update.current_version.clone();
     let notes = update.body.clone().unwrap_or_default();
     log("install", &format!("{label} (from {from}): downloading {}", update.download_url));
-    remember_pending(&from, &update.version, &notes);
+    let before = load_from(&file()).pending;
+    let version = update.version.clone();
     let progress = app.clone();
     let mut received: u64 = 0;
     let mut last_percent = 0u64;
@@ -390,7 +408,10 @@ pub async fn install(app: &tauri::AppHandle, update: tauri_plugin_updater::Updat
                     }
                 }
             },
-            || log("install", "Download complete; signature checked; installing"),
+            move || {
+                log("install", "Download complete; checking its signature, then installing");
+                keep_pending(Some(JustUpdated { from, to: version, notes }));
+            },
         )
         .await;
     match result {
@@ -400,7 +421,8 @@ pub async fn install(app: &tauri::AppHandle, update: tauri_plugin_updater::Updat
             app.restart();
         }
         Err(e) => {
-            forget_pending();
+            // Nothing was replaced and nothing closed: only what was known before stays.
+            keep_pending(before);
             // The app stays open: the command line finds it again.
             crate::control::restore();
             release(app);
@@ -426,6 +448,11 @@ pub fn on_start(app: tauri::AppHandle) {
             return;
         }
         tokio::time::sleep(std::time::Duration::from_secs(START_DELAY_SECS)).await;
+        if let Some(version) = unfinished() {
+            let text = unfinished_message(&version);
+            log("failed", &text);
+            report(&app, "failed", text);
+        }
         if first_check(&app).await {
             return;
         }
@@ -448,14 +475,20 @@ async fn first_check(app: &tauri::AppHandle) -> bool {
         log("check", "Automatic updates are off; not checking at start.");
         return false;
     }
+    let stopped = unfinished();
     let mut error = match check(app).await {
         Ok(None) => {
             log("check", &format!("Up to date ({})", env!("CARGO_PKG_VERSION")));
+            if stopped.is_some() {
+                report(app, "up-to-date", newest_message());
+            }
             return false;
         }
+        // Said at start already; a later version is still looked for.
+        Ok(Some(update)) if stopped.as_ref() == Some(&update.version) => return false,
         Ok(Some(update)) => {
             if let Some(reason) = busy_reason(app) {
-                let text = format!("Version {} is available. It installs at the next start, after {reason} ends.", update.version);
+                let text = format!("Version {} is available. Choose Check for updates when {reason} has ended; with Install updates automatically on, it installs the next time the app starts.", update.version);
                 log("skipped", &text);
                 report(app, "skipped", text);
                 return true;
@@ -499,11 +532,15 @@ async fn first_check(app: &tauri::AppHandle) -> bool {
         match result {
             Ok(None) => {
                 log("check", &format!("Up to date ({}) on try {}", env!("CARGO_PKG_VERSION"), attempt + 2));
-                report(app, "up-to-date", format!("You have the newest version, {}.", env!("CARGO_PKG_VERSION")));
+                report(app, "up-to-date", newest_message());
                 return false;
             }
             Ok(Some(update)) => {
-                let text = available_message(&update.version, &error, auto_enabled());
+                if unfinished().as_ref() == Some(&update.version) {
+                    report(app, "failed", unfinished_message(&update.version));
+                    return false;
+                }
+                let text = available_message(&update.version, &error);
                 log("available", &text);
                 report(app, if install_failed(&error) { "failed" } else { "available" }, text);
                 return true;
@@ -531,6 +568,8 @@ async fn keep_looking(app: &tauri::AppHandle) {
             continue;
         }
         match check(app).await {
+            // Said at start: the button tries it again.
+            Ok(Some(update)) if unfinished().as_ref() == Some(&update.version) => {}
             Ok(Some(update)) if !installing(app) => {
                 let text = later_message(&update.version);
                 log("available", &text);
@@ -545,9 +584,13 @@ async fn keep_looking(app: &tauri::AppHandle) {
     }
 }
 
+fn newest_message() -> String {
+    format!("You have the newest version, {}.", env!("CARGO_PKG_VERSION"))
+}
+
 /// A newer version found while the app was open.
 fn later_message(version: &str) -> String {
-    format!("Version {version} is ready. It installs the next time the app starts, or choose Check for updates to install it now (the app restarts).")
+    format!("Version {version} is ready. Choose Check for updates to install it now (the app restarts); with Install updates automatically on, it installs the next time the app starts.")
 }
 
 fn installing(app: &tauri::AppHandle) -> bool {
@@ -561,12 +604,11 @@ fn install_failed(error: &str) -> bool {
 
 /// A later try found the update: say how it gets installed, and keep an
 /// install that failed in view instead of hiding it.
-fn available_message(version: &str, error: &str, auto: bool) -> String {
-    let next = if auto { "Choose Check for updates to install it now; otherwise it installs at the next start." } else { "Choose Check for updates to install it." };
+fn available_message(version: &str, error: &str) -> String {
     if install_failed(error) {
-        format!("{error} Version {version} is still available. {next}")
+        format!("{error} {}", later_message(version))
     } else {
-        format!("Version {version} is ready. {next}")
+        later_message(version)
     }
 }
 
@@ -575,7 +617,7 @@ fn retry_message(error: &str, retry_in: Option<u64>) -> String {
     match retry_in {
         Some(seconds) if seconds < 60 => format!("{error} The app tries again in {seconds} seconds."),
         Some(seconds) => format!("{error} The app tries again in {} minutes.", seconds / 60),
-        None => format!("{error} The app tries again at its next start; the newest version is also at {LATEST_PAGE}."),
+        None => format!("{error} Choose Check for updates to try again; the newest version is also at {LATEST_PAGE}."),
     }
 }
 
@@ -587,13 +629,13 @@ pub async fn check_now(app: &tauri::AppHandle) -> Result<Status, String> {
         None => {
             log("check", &format!("Up to date ({})", status.current));
             status.last = Some("up-to-date".into());
-            status.message = Some(format!("You have the newest version, {}.", status.current));
+            status.message = Some(newest_message());
             Ok(status)
         }
         Some(update) => {
             if let Some(reason) = busy_reason(app) {
                 status.last = Some("skipped".into());
-                status.message = Some(format!("Version {} is available. It installs when {reason} ends: check again then.", update.version));
+                status.message = Some(format!("Version {} is available. Choose Check for updates again when {reason} has ended.", update.version));
                 return Ok(status);
             }
             if let Some(problem) = mac_location_problem() {
@@ -695,9 +737,12 @@ pub async fn install_headless(client: &reqwest::Client, latest: &Latest) -> Resu
     signed_for(&platform.signature, &latest.version)?;
     let path = std::env::temp_dir().join(format!("E7-Lab-Hydrator-{}-setup.exe", latest.version));
     std::fs::write(&path, &bytes).map_err(|e| format!("Could not save the installer: {e}"))?;
-    remember_pending(env!("CARGO_PKG_VERSION"), &latest.version, &latest.notes);
+    keep_pending(Some(JustUpdated { from: env!("CARGO_PKG_VERSION").into(), to: latest.version.clone(), notes: latest.notes.clone() }));
     // /P passive (progress only), /UPDATE keeps settings; no /R: the user starts the app.
-    std::process::Command::new(&path).args(["/P", "/UPDATE"]).spawn().map_err(|e| format!("Could not start the installer: {e}"))?;
+    std::process::Command::new(&path).args(["/P", "/UPDATE"]).spawn().map_err(|e| {
+        keep_pending(None);
+        format!("Could not start the installer: {e}")
+    })?;
     log("install", &format!("Command line: installer for {} started", latest.version));
     Ok(format!("Installing {} (signature checked). The installer finishes in under a minute; then open the app.", latest.version))
 }
@@ -732,7 +777,7 @@ mod tests {
     fn a_failed_try_says_when_the_next_one_is() {
         assert!(retry_message("Could not check for updates: offline.", Some(30)).ends_with("tries again in 30 seconds."));
         assert!(retry_message("x", Some(120)).ends_with("tries again in 2 minutes."));
-        assert!(retry_message("x", None).contains("next start") && retry_message("x", None).contains(LATEST_PAGE));
+        assert!(retry_message("x", None).contains("Check for updates") && retry_message("x", None).contains(LATEST_PAGE));
         let mut total = 0;
         for delay in RETRY_AFTER_SECS {
             assert!(delay >= 30, "never hammers the server");
@@ -743,15 +788,27 @@ mod tests {
     }
 
     #[test]
-    fn a_later_try_keeps_a_failed_install_in_view_and_respects_the_setting() {
-        let failed = "Update 1.0.13 could not be installed: signature";
-        let text = available_message("1.0.13", failed, true);
-        assert!(text.starts_with(failed) && text.contains("still available"), "{text}");
+    fn a_later_try_keeps_a_failed_install_in_view() {
+        let failed = "Update 1.0.13 could not be installed: signature.";
+        let text = available_message("1.0.13", failed);
+        assert!(text.starts_with(failed) && text.contains("Version 1.0.13 is ready"), "{text}");
         assert!(install_failed(failed));
-        let text = available_message("1.0.13", "Could not check for updates: offline", true);
-        assert!(text.starts_with("Version 1.0.13 is ready") && text.contains("next start"), "{text}");
-        let text = available_message("1.0.13", "Could not check for updates: offline", false);
-        assert!(!text.contains("next start"), "automatic updates are off: {text}");
+        let text = available_message("1.0.13", "Could not check for updates: offline");
+        assert!(text.starts_with("Version 1.0.13 is ready") && text.contains("with Install updates automatically on"), "true with the setting on or off: {text}");
+    }
+
+    /// An installer that starts and then fails ends the app without a word:
+    /// the next start says so instead of closing for the same one again.
+    #[test]
+    fn an_update_whose_installer_did_not_finish_is_not_installed_by_itself_again() {
+        let stored = |to: &str| Stored { pending: Some(JustUpdated { from: "1.0.57".into(), to: to.into(), notes: String::new() }), ..Stored::default() };
+        assert_eq!(unfinished_in(&stored("1.0.58"), "1.0.57").as_deref(), Some("1.0.58"));
+        assert_eq!(unfinished_in(&stored("1.0.58"), "1.0.58"), None, "installed");
+        assert_eq!(unfinished_in(&stored("1.0.58"), "1.0.59"), None, "a newer one was installed by hand");
+        assert_eq!(unfinished_in(&Stored::default(), "1.0.57"), None);
+        let source = include_str!("updater.rs");
+        let (install, remember) = (source.find("let result = update").unwrap(), source.find("keep_pending(Some(").unwrap());
+        assert!(install < remember, "an app closed during the download has no unfinished installer");
     }
 
     #[test]

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
 import pkg from "../package.json";
@@ -558,12 +558,14 @@ function LanguagePicker({ lang }: { lang: string }) {
 const LATEST_RELEASE_PAGE = "https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest";
 
 /** Sidebar: install updates by themselves (on by default) and Check for updates. */
-function UpdatesPanel({ status, onStatus, busy }: { status: UpdateStatus | null; onStatus: (next: UpdateStatus) => void; busy: boolean }) {
+function UpdatesPanel({ status, onStatus, busy }: { status: UpdateStatus | null; onStatus: Dispatch<SetStateAction<UpdateStatus | null>>; busy: boolean }) {
   const [checking, setChecking] = useState(false);
   const [percent, setPercent] = useState<number | null>(null);
   useEvent<{ percent: number }>("update-progress", useCallback(next => setPercent(next.percent), []));
   // A download that failed part way must not keep showing its percentage.
   const failed = status?.last === "failed";
+  // Saving the setting failed: apart from what the last check found.
+  const [unsaved, setUnsaved] = useState("");
   useEffect(() => { if (failed) setPercent(null); }, [failed, status?.message]);
   if (!desktop || !status) return null;
   async function check() {
@@ -573,7 +575,12 @@ function UpdatesPanel({ status, onStatus, busy }: { status: UpdateStatus | null;
     finally { setChecking(false); }
   }
   async function toggle(on: boolean) {
-    try { onStatus(await invoke<UpdateStatus>("set_auto_update", { on })); } catch (value) { onStatus({ ...status!, last: "failed", message: errorText(value) }); }
+    try {
+      const next = await invoke<UpdateStatus>("set_auto_update", { on });
+      // What the last check found stays on view.
+      onStatus(now => ({ ...next, last: now?.last ?? next.last, message: now?.last ? now.message : next.message }));
+      setUnsaved("");
+    } catch (value) { setUnsaved(engineError(value)); }
   }
   const installing = percent !== null && percent < 100;
   const message = tx(status.message);
@@ -582,6 +589,7 @@ function UpdatesPanel({ status, onStatus, busy }: { status: UpdateStatus | null;
       <input type="checkbox" checked={status.auto} onChange={event => toggle(event.target.checked)} aria-label={t("Install updates automatically")} /><span>{t("Install updates automatically")}</span></label>
     <button className={`theme-toggle${failed ? " bad" : ""}`} onClick={check} disabled={checking || busy} title={busy ? t("Wait for the running operation to end.") : failed && message ? message : t("Check for updates")} aria-label={failed && message ? t("Check for updates. Last try failed: {error}", { error: message }) : t("Check for updates")}>
       <Icon name="refresh" size={14} spin={checking} /><span>{installing ? t("Downloading update, {percent}%", { percent: percent ?? 0 }) : checking ? t("Checking…") : t("Check for updates")}</span></button>
+    {unsaved && <p className="updates-note bad" role="alert">{tx(unsaved)}</p>}
     {message && <p className={`updates-note ${status.last === "failed" ? "bad" : ""}`} role="status">{message}</p>}
     {failed && <button className="link-button" onClick={() => openLink(LATEST_RELEASE_PAGE).catch(error => onStatus({ ...status, message: errorText(error) }))}>{t("Download the newest version")}<Icon name="external" size={13} /></button>}
   </div>;
