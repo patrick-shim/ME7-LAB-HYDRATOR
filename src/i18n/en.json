@@ -954,6 +954,7 @@
   "Finish the step 'Activate Defender unified RBAC' and activate every workload.",
   "Finish the step 'Connect the workspace to the Defender portal'.",
   "Finish the steps below; the app checks again by itself, or choose Check now in a few minutes.",
+  "Finished without an error.",
   "Fixed since it was built ({0}):",
   "Follow the Agent 365 activation prompt, accept the terms, then click",
   "For each agent listed as ready for setup (the Recon Agent too, and the Incident Remediation Agent and the Threat Hunting Agent when your tenant offers them), click",

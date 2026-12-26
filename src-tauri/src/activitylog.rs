@@ -157,6 +157,11 @@ pub fn note(lab_id: &str, step: &str, text: &str) {
     write(lab_id, "note", step, text);
 }
 
+/// Microsoft's id of a request, or "none" when the answer carried none.
+pub fn id_or_none(request_id: &str) -> &str {
+    if request_id.is_empty() { "none" } else { request_id }
+}
+
 /// A Microsoft call that did not succeed: what, where, and which claims the
 /// token carried (their names only).
 pub fn http_failure(lab: &str, method: &str, url: &str, status: u16, request_id: &str, claim_names: &[String], detail: &str) {
@@ -166,7 +171,7 @@ pub fn http_failure(lab: &str, method: &str, url: &str, status: u16, request_id:
         lab,
         "http",
         "",
-        &format!("{method} {where_} returned {status} (request-id {request_id}; token claims: {}). {detail}", claim_names.join(",")),
+        &format!("{method} {where_} returned {status} (request-id {}; token claims: {}). {detail}", id_or_none(request_id), claim_names.join(",")),
     );
 }
 

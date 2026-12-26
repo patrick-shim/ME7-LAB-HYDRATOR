@@ -2308,6 +2308,7 @@
   "Finish the step 'Activate Defender unified RBAC' and activate every workload.": "[Defender 統合 RBAC をアクティブ化] ステップを完了し、すべてのワークロードをアクティブ化してください。",
   "Finish the step 'Connect the workspace to the Defender portal'.": "[ワークスペースを Defender ポータルに接続 (統合 SecOps)] ステップを完了してください。",
   "Finish the steps below; the app checks again by itself, or choose Check now in a few minutes.": "以下のステップを完了してください。アプリが自動的に再チェックします。数分後に [今すぐチェック] を選択することもできます。",
+  "Finished without an error.": "エラーなしで完了しました。",
   "Fixed since it was built ({0}):": "構築後に修正された項目 ({0} 件):",
   "Follow the Agent 365 activation prompt, accept the terms, then click": "Agent 365 のアクティブ化の画面の指示に従って使用条件に同意し、次をクリックします",
   "For each agent listed as ready for setup (the Recon Agent too, and the Incident Remediation Agent and the Threat Hunting Agent when your tenant offers them), click": "セットアップ準備完了と表示されている各エージェント (Recon Agent も含み、テナントに提供されている場合は Incident Remediation Agent と Threat Hunting Agent も含む) について、次をクリックします",

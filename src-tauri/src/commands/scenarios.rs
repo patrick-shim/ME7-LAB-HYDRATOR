@@ -324,7 +324,15 @@ pub(crate) async fn threat_article_look(lab_id: String, state: State<'_, AppStat
     if !threat_articles_on(&state, &lab_id) {
         return Err("Turn on New threat articles in Lab options first.".into());
     }
-    threat_article_for(&state, &lab_id, StartOn::WhenDue).await.inspect_err(|e| activitylog::write(&lab_id, "error", "", &format!("New threat articles: {e}")))
+    let look = threat_article_for(&state, &lab_id, StartOn::WhenDue).await;
+    // You signed out while it looked (a look takes up to half a minute): that
+    // is no error, and the window looks again once you are signed in.
+    if let Err(e) = look.as_ref() {
+        if signed_in(&state, &lab_id).await.is_ok() {
+            activitylog::write(&lab_id, "error", "", &format!("New threat articles: {e}"));
+        }
+    }
+    look
 }
 
 fn threat_articles_on(state: &AppState, lab_id: &str) -> bool {
