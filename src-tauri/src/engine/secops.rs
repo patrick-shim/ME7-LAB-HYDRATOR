@@ -339,10 +339,13 @@ pub async fn perception_billing_state(api: &dyn Api) -> Result<PerceptionBilling
 /// Whether Perception is on in the tenant, as it answers with its playbooks.
 /// Microsoft refuses a tenant without it, and a lab app without the
 /// permission to read it: that refusal, like any other failure, is an error,
-/// since nothing says that Perception is off.
+/// since nothing says that Perception is off. So is a list of playbooks that
+/// is not there: Microsoft moved it, and Perception may still bill.
 pub async fn perception_answers(api: &dyn Api) -> Result<bool, ApiError> {
     match api.get_opt(&format!("{GRAPH}/beta/security/agenticSecurity/playbookDefinitions")).await {
-        Ok(answer) => Ok(answer.as_ref().is_some_and(playbooks_listed)),
+        Ok(Some(answer)) if answer.get("value").is_some_and(Value::is_array) => Ok(playbooks_listed(&answer)),
+        Ok(Some(_)) => Err(ApiError::failed(crate::api::UNREADABLE_LIST)),
+        Ok(None) => Err(ApiError::failed(super::errors::MOVED)),
         Err(e) if e.status() == Some(403) && api.has_scope(r"Perception.Read.All").await != Some(false) => Ok(false),
         Err(e) => Err(e),
     }

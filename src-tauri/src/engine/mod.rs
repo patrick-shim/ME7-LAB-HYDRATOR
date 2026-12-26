@@ -51,6 +51,7 @@ mod probe;
 pub mod mcp;
 pub mod naming;
 pub mod perception;
+mod pim;
 pub mod perception_cost;
 pub mod perception_evidence;
 pub mod perception_ready;
@@ -84,7 +85,7 @@ pub mod threat_articles;
 mod undo;
 
 pub use billable::{billable_preview, remove_billable, remove_identity, BillableItem, BillablePreview, BILLABLE_STEPS};
-pub(crate) use errors::access_lost;
+pub(crate) use errors::{access_lost, mfa_refusal};
 pub use errors::{cleanup_reason, closed, readable_message, summarize_error};
 pub use plan::{change_summary, effect_of, has_built, left_behind, plan, plan_with_progress, remaining_cost, skipped_by_options, Effect, PlannedStep, AZURE_STEPS};
 pub use runner::{blocked_steps, confirm_guided, hydrate, mark_interrupted, StepUpdate, BLOCKED};
@@ -566,6 +567,12 @@ pub trait Step: Send + Sync {
 /// cannot make the change itself (a missing permission, a portal-only
 /// switch). The engine then waits for the user instead of failing.
 pub const NEEDS_PORTAL: &str = "NEEDS_PORTAL:";
+
+/// Said when Microsoft reports a state this version does not know: neither
+/// on nor off to the app, so nothing is changed.
+pub(crate) fn unknown_state(what: &str, state: &str) -> String {
+    format!("Microsoft reports a state for {what} that this version of the app does not know ({state}), so the app changed nothing here. On App settings, choose Check for updates, or look at it in the portal, then try again.")
+}
 
 /// An automatic step's apply returns an error starting with this when
 /// Microsoft is still settling what the step made (a new model deployment, a

@@ -561,7 +561,13 @@ pub fn view_lines(view: &ScenarioView) -> Vec<String> {
             findings::FindingState::Blocked => "NOT SET UP",
         };
         let note = if f.note.is_empty() { String::new() } else { format!(" | {}", f.note) };
-        lines.push(format!("FINDING  {state:<11} {}{note}", f.text));
+        // Said as it is now: a fixed finding must not read as one still open.
+        let text = match f.state {
+            findings::FindingState::Present => f.text.clone(),
+            findings::FindingState::Fixed => format!(r"No longer so: {}", f.text),
+            findings::FindingState::Blocked => format!(r"Not made: {}", f.text),
+        };
+        lines.push(format!("FINDING  {state:<11} {text}{note}"));
         // The playbooks that work on it, while it is there to find.
         if f.state == findings::FindingState::Present && !f.playbooks.is_empty() {
             lines.push(format!("  USED BY {}", f.playbooks.join(", ")));

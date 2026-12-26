@@ -110,7 +110,7 @@ pub async fn readiness(ctx: &StepCtx<'_>) -> Result<Vec<Check>, String> {
         Ok(v) => {
             let n = v.get("value").and_then(Value::as_array).map_or(0, Vec::len);
             if n > 0 {
-                Check { ok: true, line: format!("Perception answers: {n} playbook(s) available.") }
+                Check { ok: true, line: format!("Perception answers: Microsoft Graph lists {n} of its playbooks. The Perception portal can offer more.") }
             } else {
                 Check { ok: false, line: "Perception answers but offers no playbooks yet: set up its agents (Perception > Agents).".into() }
             }

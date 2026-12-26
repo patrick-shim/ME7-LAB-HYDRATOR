@@ -124,17 +124,19 @@ fn vm_deleting(instance_view: &Value) -> bool {
         .is_some_and(|a| a.iter().any(|x| x.get("code").and_then(Value::as_str).is_some_and(|c| c.eq_ignore_ascii_case("ProvisioningState/deleting"))))
 }
 
+/// The power state in a VM's instance view ("running", "deallocated", "stopped"…).
+pub(crate) fn power_of(instance_view: &Value) -> Option<String> {
+    let statuses = instance_view.get("statuses").and_then(Value::as_array)?;
+    statuses.iter().find_map(|x| x.get("code").and_then(Value::as_str).and_then(|c| c.strip_prefix("PowerState/")).map(str::to_owned))
+}
+
 pub async fn desktop_access(api: &dyn Api, lab: &crate::engine::LabContext, vm_name: &str) -> Result<DesktopAccess, String> {
     let view = format!("{}/providers/Microsoft.Compute/virtualMachines/{vm_name}/instanceView?api-version=2024-03-01", lab.rg_url());
     let power = match api.get_opt(&view).await? {
         None => "missing".to_owned(),
         // Save cost or Dehydrate is deleting it: neither Start nor Stop applies.
         Some(iv) if vm_deleting(&iv) => "deleting".to_owned(),
-        Some(iv) => iv
-            .get("statuses")
-            .and_then(Value::as_array)
-            .and_then(|a| a.iter().find_map(|x| x.get("code").and_then(Value::as_str).and_then(|c| c.strip_prefix("PowerState/")).map(str::to_owned)))
-            .unwrap_or_else(|| "unknown".to_owned()),
+        Some(iv) => power_of(&iv).unwrap_or_else(|| "unknown".to_owned()),
     };
     let host = if matches!(power.as_str(), "missing" | "deleting") { None } else { api.get_opt(&session_host_url(lab, vm_name)).await? };
     Ok(DesktopAccess {

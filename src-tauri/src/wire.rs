@@ -56,6 +56,9 @@ pub struct RawAnswer {
     /// How many seconds Microsoft asks to wait.
     pub retry_after: Option<u64>,
     pub request_id: String,
+    /// What a new token has to carry, as JSON, when Microsoft refused this
+    /// one for lack of it (a claims challenge).
+    pub claims: Option<String>,
     pub text: String,
 }
 
@@ -115,13 +118,29 @@ impl Wire for HttpWire {
         // Cost Management names its wait in its own header.
         let retry_after = ["retry-after", "x-ms-ratelimit-microsoft.consumption-retry-after"].iter().find_map(|name| header(&[*name]).as_deref().and_then(retry_after_seconds));
         let request_id = header(&["request-id", "x-ms-request-id", "x-ms-correlation-request-id"]).unwrap_or_default();
+        let claims = if matches!(status, 401 | 403) {
+            response.headers().get_all("www-authenticate").iter().filter_map(|v| v.to_str().ok()).find_map(challenge_claims)
+        } else {
+            None
+        };
         let text = match response.text().await {
             Ok(text) => text,
             Err(_) if (200..300).contains(&status) => return Err(Lost::CutOff),
             Err(_) => String::new(),
         };
-        Ok(RawAnswer { status, follow, retry_after, request_id, text })
+        Ok(RawAnswer { status, follow, retry_after, request_id, claims, text })
     }
+}
+
+/// The claims in a WWW-Authenticate header, decoded: `Bearer ...,
+/// error="insufficient_claims", claims="<base64 of JSON>"`.
+pub(crate) fn challenge_claims(header: &str) -> Option<String> {
+    use base64::Engine;
+    let (_, rest) = header.split_once("claims=\"")?;
+    let coded = rest.split('"').next()?.trim_end_matches('=');
+    let url_safe = coded.replace('+', "-").replace('/', "_");
+    let text = String::from_utf8(base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(url_safe).ok()?).ok()?;
+    serde_json::from_str::<Value>(&text).ok().filter(Value::is_object).map(|_| text)
 }
 
 /// Retry-After as seconds, given as a number or as an HTTP date.

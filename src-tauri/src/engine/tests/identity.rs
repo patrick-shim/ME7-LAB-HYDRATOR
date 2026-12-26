@@ -115,6 +115,34 @@ async fn a_pim_setting_the_app_cannot_meet_is_said_once_with_where_to_change_it(
     assert_eq!(api.remaining(), 0);
 }
 
+/// A PIM request that waits for an approval is not a role that was given.
+#[tokio::test]
+async fn a_role_that_waits_for_an_approval_is_said_so() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let mut lab = lab();
+    lab.options.personas = vec!["lab-secadmin".into()];
+    journal.set_output("abc123", "user:lab-secadmin", "u-sec").unwrap();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "directory-roles" };
+    let asks = |status: u16, answer: serde_json::Value| {
+        api.expect(Method::Get, "Security+Administrator", 200, json!({"value": [{"id": "sec", "displayName": "Security Administrator"}]}))
+            .expect(Method::Get, "roleAssignmentSchedules", 200, json!({"value": []}))
+            .expect(Method::Post, "roleAssignmentScheduleRequests", status, answer);
+    };
+    asks(201, json!({"status": "PendingApproval"}));
+    let error = steps::DirectoryRoles.apply(&ctx).await.unwrap_err();
+    assert!(error.starts_with(NEEDS_PORTAL) && error.contains("Security Administrator for ") && error.contains("Approve requests"), "{error}");
+    assert_eq!(journal.open_entries("abc123").unwrap().len(), 1, "it may still be given");
+    // Asked again while the first request waits: the same, and no second record.
+    asks(400, json!({"error": {"code": "PendingRoleAssignmentRequest", "message": "There is already an existing pending Role assignment request."}}));
+    assert_eq!(steps::DirectoryRoles.apply(&ctx).await.unwrap_err(), error);
+    assert_eq!(journal.open_entries("abc123").unwrap().len(), 1);
+    asks(201, json!({"status": "Denied"}));
+    let error = steps::DirectoryRoles.apply(&ctx).await.unwrap_err();
+    assert!(error.contains("did not give this role (request status: Denied)"), "{error}");
+    assert_eq!(api.remaining(), 0);
+}
+
 /// A role activated for some hours is held now, and the step says when it
 /// ends; one that ended but is listed still is not held.
 #[tokio::test]

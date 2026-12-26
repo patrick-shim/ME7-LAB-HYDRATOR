@@ -57,9 +57,30 @@ impl ApiResponse {
     /// as "gone", a Dehydrate would call a resource group removed while it
     /// still exists and bills.
     pub fn not_there(&self) -> bool {
-        self.status == 404 && self.body.pointer("/error/code").and_then(Value::as_str) != Some(NOT_FROM_MICROSOFT)
+        self.status == 404 && self.body.pointer("/error/code").and_then(Value::as_str) != Some(NOT_FROM_MICROSOFT) && !address_unknown(&self.body)
     }
 }
+
+/// Microsoft no longer knows the address or the API version that was asked,
+/// not the object behind it: read as "not there", a feature that Microsoft
+/// moved would show as off, and a Dehydrate would call its objects removed.
+fn address_unknown(body: &Value) -> bool {
+    let of = |key: &str| body.pointer(&format!("/error/{key}")).and_then(Value::as_str).unwrap_or_default();
+    unknown_address(of("code"), of("message"))
+}
+
+/// [`address_unknown`], from the error's code and message. Graph names the
+/// part of the address it does not know; one with a digit or a hyphen in it
+/// is an object's id, and that object is only gone.
+pub(crate) fn unknown_address(code: &str, message: &str) -> bool {
+    let named = message.split_once(r"Resource not found for the segment '").and_then(|(_, rest)| rest.split('\'').next());
+    named.is_some_and(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_alphabetic() || c == '.' || c == '_'))
+        || message.contains(r"No OData route exists that match template")
+        || ["UnsupportedApiVersionValue", "InvalidApiVersionParameter", "InvalidResourceType"].iter().any(|c| c.eq_ignore_ascii_case(code))
+}
+
+/// Said of a list whose answer holds none.
+pub(crate) const UNREADABLE_LIST: &str = "Microsoft sent a list in a form this version of the app does not know, so nothing was read from it. On App settings, choose Check for updates, then try again.";
 
 /// What went wrong, as the person reads it, and what the code needs to know
 /// about it without reading that text.
@@ -223,9 +244,10 @@ pub trait Api: Send + Sync {
                 return Err(ApiError::failed("Listing exceeded 50 pages."));
             }
             let page = self.get(&current).await?;
-            if let Some(values) = page.get("value").and_then(Value::as_array) {
-                items.extend(values.iter().cloned());
-            }
+            // An answer without its list is no empty list: what is not in a
+            // list is taken as gone.
+            let values = page.get("value").and_then(Value::as_array).ok_or_else(|| ApiError::failed(UNREADABLE_LIST))?;
+            items.extend(values.iter().cloned());
             next = page.get("@odata.nextLink").or_else(|| page.get("nextLink")).and_then(Value::as_str).filter(|link| !link.is_empty()).map(str::to_owned);
             if next.as_deref().is_some_and(|link| origin_of(link) != origin) {
                 return Err(ApiError::failed("The list continues at another address, so the app could not read all of it."));
@@ -275,7 +297,7 @@ pub(crate) fn classify(method: Method, url: &str, response: ApiResponse) -> Resu
     let code = response.body.get("error").and_then(|e| e.get("code")).and_then(Value::as_str).unwrap_or_default();
     let what = Failure { text: what, status: Some(response.status), maybe_applied: response.maybe_applied || busy };
     Err(match response.status {
-        _ if code == NOT_FROM_MICROSOFT => ApiError::Failed(what),
+        _ if code == NOT_FROM_MICROSOFT || address_unknown(&response.body) => ApiError::Failed(what),
         401 | 403 => ApiError::Permission(what),
         404 => ApiError::NotFound(what),
         _ => ApiError::Failed(what),
@@ -376,6 +398,13 @@ pub trait TokenSource: Send + Sync {
     async fn renew(&self, audience: Audience, refused: &str) -> Result<String, ApiError> {
         let _ = refused;
         self.token(audience).await
+    }
+    /// As [`TokenSource::renew`], when Microsoft also said what the new token
+    /// has to carry (`claims`, a claims challenge such as MFA). `again`: a
+    /// token renewed with them was refused too, so only a browser sign-in helps.
+    async fn answer_challenge(&self, audience: Audience, refused: &str, claims: &str, again: bool) -> Result<String, ApiError> {
+        let _ = (claims, again);
+        self.renew(audience, refused).await
     }
 }
 
@@ -586,6 +615,7 @@ impl HttpApi {
         let mut token = self.tokens.token(audience).await?;
         let change = method != Method::Get;
         let mut renewed = false;
+        let mut challenged = false;
         // A lost network and a busy Microsoft each have their own waits.
         let (mut lost, mut refused) = (0, 0);
         // An earlier try of this change may have been made (see
@@ -609,6 +639,16 @@ impl HttpApi {
             // the app was signed in): a fresh one from the saved sign-in
             // usually works, so it is tried once more with it.
             let not_authorized = app_not_authorized(status, &answer.text);
+            // Microsoft says what the token lacks, such as multifactor
+            // authentication for a change in Azure: the next one asks for it.
+            if let (401 | 403, Some(claims)) = (status, &answer.claims) {
+                crate::activitylog::note(&self.lab_id, "", &format!("{} {origin} returned {status} and asks for more verification (request-id {}).", method.as_str(), crate::activitylog::id_or_none(request_id)));
+                token = self.tokens.answer_challenge(audience, &token, claims, challenged).await.map_err(|e| e.after_a_lost_try(maybe_applied))?;
+                if !challenged {
+                    (challenged, renewed) = (true, true);
+                    continue;
+                }
+            }
             if !renewed && (status == 401 || missing_scope(status, &answer.text) || not_authorized) {
                 renewed = true;
                 if status == 401 {
@@ -976,6 +1016,21 @@ mod tests {
         api.delete("https://management.azure.com/subscriptions/s/resourceGroups/rg").await.unwrap();
     }
 
+    /// Microsoft withdrew the address itself: nothing is known about the
+    /// object. An id it does not know is an object that is gone.
+    #[tokio::test]
+    async fn an_address_microsoft_no_longer_knows_is_not_read_as_gone() {
+        let says = |segment: &str| json!({"error": {"code": "BadRequest", "message": format!("Resource not found for the segment '{segment}'.")}});
+        let url = "https://graph.microsoft.com/beta/networkAccess/x";
+        let api = FakeApi::new();
+        api.expect(Method::Get, "/x", 404, says("networkAccess")).expect(Method::Delete, "/x", 404, says("microsoft.graph.networkaccess")).expect(Method::Get, "/x", 404, says("0f5c-1"));
+        assert!(matches!(api.get_opt(url).await, Err(ApiError::Failed(_))));
+        assert!(matches!(api.delete(url).await, Err(ApiError::Failed(_))));
+        assert_eq!(api.get_opt(url).await.unwrap(), None);
+        api.expect(Method::Get, "/x", 404, json!({"error": {"code": "InvalidResourceType", "message": "The resource type could not be found for api version 'y'."}}));
+        assert!(api.get_opt(url).await.is_err());
+    }
+
     /// Sign-in that never answers.
     struct NoTokens;
 
@@ -1007,6 +1062,9 @@ mod tests {
         api.expect(Method::Get, "/v1.0/groups", 200, json!({"value": [{"id": "1"}], "@odata.nextLink": "https://graph.microsoft.com:443/v1.0/more"}))
             .expect(Method::Get, "/v1.0/more", 200, json!({"value": [{"id": "2"}], "nextLink": ""}));
         assert_eq!(api.list("https://graph.microsoft.com/v1.0/groups").await.unwrap().len(), 2);
+        // An answer without its list is not an empty one.
+        api.expect(Method::Get, "/v1.0/groups", 200, json!({"groups": []}));
+        assert_eq!(api.list("https://graph.microsoft.com/v1.0/groups").await.unwrap_err().to_string(), UNREADABLE_LIST);
         // Nothing is asked of the other address: it would get the token.
         api.expect(Method::Get, "/v1.0/groups", 200, json!({"value": [{"id": "1"}], "@odata.nextLink": "https://elsewhere.example/more"}));
         assert!(api.list("https://graph.microsoft.com/v1.0/groups").await.unwrap_err().to_string().contains("could not read all of it"));
@@ -1082,6 +1140,38 @@ mod resend_tests {
         async fn renew(&self, _: Audience, _: &str) -> Result<String, ApiError> {
             if self.0 { Ok("fresh".into()) } else { Err(ApiError::SignedOut("Microsoft asks you to sign in again for Microsoft Graph.".into())) }
         }
+    }
+
+    /// A claims challenge: the renewal gets what Microsoft asked for, once;
+    /// after that only a browser sign-in helps, and nothing more is sent.
+    #[tokio::test(start_paused = true)]
+    async fn a_claims_challenge_is_answered_once_by_a_renewal_and_then_by_the_browser() {
+        struct Asked(Mutex<Vec<(String, bool)>>);
+        #[async_trait]
+        impl TokenSource for Asked {
+            async fn token(&self, _: Audience) -> Result<String, ApiError> {
+                Ok("token".into())
+            }
+            async fn answer_challenge(&self, _: Audience, _: &str, claims: &str, again: bool) -> Result<String, ApiError> {
+                self.0.lock().unwrap().push((claims.into(), again));
+                if again { Err(ApiError::SignedOut("Sign in.".into())) } else { Ok("fresh".into()) }
+            }
+        }
+        let asks = || Ok(RawAnswer { status: 401, claims: Some("{\"c\":1}".into()), ..RawAnswer::default() });
+        for (script, sent, times) in [(vec![asks(), says(200, "{}")], 2, 1), (vec![asks(), asks(), says(200, "{}")], 2, 2)] {
+            let wire = std::sync::Arc::new(Scripted(Mutex::new(script.into()), Mutex::new(0)));
+            let tokens = std::sync::Arc::new(Asked(Mutex::default()));
+            let answer = HttpApi::over(Box::new(wire.clone()), tokens.clone(), "").call(Method::Put, &format!("{ARM}/x"), None).await;
+            let asked = tokens.0.lock().unwrap().clone();
+            assert_eq!((*wire.1.lock().unwrap(), asked.len()), (sent, times));
+            assert!(asked.iter().enumerate().all(|(n, (claims, again))| claims == "{\"c\":1}" && *again == (n == 1)));
+            assert_eq!(answer.is_ok(), times == 1);
+        }
+        // As Microsoft's header carries them.
+        let header = r#"Bearer realm="", authorization_uri="https://login.microsoftonline.com/common/oauth2/authorize", error="insufficient_claims", claims="eyJhY2Nlc3NfdG9rZW4iOnsiYWNycyI6eyJlc3NlbnRpYWwiOnRydWUsInZhbHVlIjoicDEifX19""#;
+        assert_eq!(crate::wire::challenge_claims(header).as_deref(), Some(r#"{"access_token":{"acrs":{"essential":true,"value":"p1"}}}"#));
+        assert_eq!(crate::wire::challenge_claims(r#"Bearer claims="bm90IGpzb24=""#), None);
+        assert_eq!(crate::wire::challenge_claims("Bearer error=\"invalid_token\""), None);
     }
 
     /// Sends one request over the script: its outcome, and how often it was sent.

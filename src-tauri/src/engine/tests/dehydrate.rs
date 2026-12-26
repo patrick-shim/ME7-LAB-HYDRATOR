@@ -189,7 +189,7 @@ async fn a_kept_tenant_wide_change_is_left_alone_and_lab_objects_still_go() {
     // Perception is read last (off now), after the lab's own objects are gone.
     api.expect(Method::Delete, "/groups/g1", 204, json!(null))
         .expect(Method::Post, "Microsoft.ResourceGraph", 200, json!({"data": []}))
-        .expect(Method::Get, "agenticSecurity/playbookDefinitions", 404, json!(null));
+        .expect(Method::Get, "agenticSecurity/playbookDefinitions", 403, json!(null));
     let report = dehydrate(&lab(), &api, &journal, &["tap-policy".to_owned()], |_| {}).await.unwrap();
     assert!(api.calls_matching(Method::Patch, "TemporaryAccessPass").is_empty());
     assert!(api.calls_matching(Method::Get, "TemporaryAccessPass").is_empty());

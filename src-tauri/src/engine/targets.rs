@@ -1035,7 +1035,7 @@ impl Step for RunTarget {
             } else if target.token(&ctx.lab.options).is_empty() {
                 format!("https://{host} serves {}. For a pen test by Perception, add {host} in Perception > Approved targets and paste its token on Web app attack and defense: the app writes the record.", target.name)
             } else {
-                format!("https://{host} serves {}, with Perception's record in DNS. In Perception > Approved targets, use the Verify button on {host}, then start the pen test.", target.name)
+                format!("https://{host} serves {}, with Perception's record in DNS. Before its first pen test, use the Verify button on {host} in Perception > Approved targets.", target.name)
             },
         })
     }

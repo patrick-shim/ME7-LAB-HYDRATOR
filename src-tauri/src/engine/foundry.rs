@@ -632,7 +632,7 @@ impl Step for FoundryAgent {
                 changes: vec![format!("Continue with agent {name}, already made for this lab (by an earlier run that was cut off, or on another computer)")],
             }),
             Ok(Some(agent)) => Ok(match Self::identity(ctx, &agent).await? {
-                Some(identity) => Inspection::Done { evidence: format!("Agent {name} exists; its Entra agent identity is '{identity}'. It appears in Agent 365 once Agent 365 is activated in the tenant.") },
+                Some(identity) => Inspection::Done { evidence: format!("Agent {name} exists; its Entra agent identity is '{identity}'. Agent 365 lists it too when Agent 365 is active in the tenant.") },
                 None => Inspection::Needed { changes: vec!["Wait for the agent's Entra agent identity".into()] },
             }),
             Ok(None) => Ok(Inspection::Needed { changes: vec![format!("Create agent {name} on {MODEL}, with an Entra agent identity")] }),

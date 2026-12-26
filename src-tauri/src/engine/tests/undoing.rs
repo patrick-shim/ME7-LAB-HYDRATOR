@@ -84,13 +84,58 @@ async fn a_role_someone_else_gave_after_the_labs_ended_is_left_as_is() {
     let api = FakeApi::new();
     api.expect(Method::Get, "roleAssignmentSchedules", 200, json!({"value": [{"id": "s3", "createdUsing": "req-old"}]}))
         .expect(Method::Get, "roleAssignmentScheduleRequests/req-old", 404, json!({"error": {"code": "NotFound"}}))
-        .expect(Method::Post, "roleAssignmentScheduleRequests", 201, json!({"id": "rm1"}));
+        .expect(Method::Post, "roleAssignmentScheduleRequests", 201, json!({"id": "rm1", "status": "Revoked"}));
     assert!(matches!(super::undo(&api, Some("abc123"), &change, false).await, Ok(super::UndoOutcome::Removed)));
     // A role no longer held is simply gone.
     let api = FakeApi::new();
     api.expect(Method::Get, "roleAssignmentSchedules", 200, json!({"value": []}))
         .expect(Method::Post, "roleAssignmentScheduleRequests", 400, json!({"error": {"code": "RoleAssignmentDoesNotExist"}}));
     assert!(matches!(super::undo(&api, Some("abc123"), &change, false).await, Ok(super::UndoOutcome::Removed)));
+}
+
+/// PIM answers 201 to a request it only wrote down: the role counts as taken
+/// back when PIM says so, or when it is no longer active.
+#[tokio::test]
+async fn a_role_is_only_taken_back_once_it_is_gone() {
+    let change = Change::RoleAssigned { label: "Security Administrator for you (operator)".into(), principal_id: "u1".into(), role_definition_id: "r1".into() };
+    let held = json!({"value": [{"id": "s1"}]});
+    let asked = |status: &str| {
+        let api = FakeApi::new();
+        api.expect(Method::Get, "roleAssignmentSchedules", 200, held.clone()).expect(Method::Post, "roleAssignmentScheduleRequests", 201, json!({"id": "rm1", "status": status}));
+        api
+    };
+    let api = asked("PendingProvisioning");
+    api.expect(Method::Get, "roleAssignmentSchedules", 200, held.clone()).expect(Method::Get, "roleAssignmentSchedules", 200, json!({"value": []}));
+    assert!(matches!(super::undo(&api, Some("abc123"), &change, false).await, Ok(super::UndoOutcome::Removed)));
+    assert_eq!(api.remaining(), 0);
+    let api = asked("PendingProvisioning");
+    for _ in 0..5 {
+        api.expect(Method::Get, "roleAssignmentSchedules", 200, held.clone());
+    }
+    assert!(super::undo(&api, Some("abc123"), &change, false).await.unwrap_err().contains("still active"));
+    for (status, said) in [("PendingApproval", "waits for an approval"), ("Failed", "did not remove this role (request status: Failed)")] {
+        let error = super::undo(&asked(status), Some("abc123"), &change, false).await.unwrap_err();
+        assert!(error.contains(said), "{error}");
+    }
+}
+
+/// Microsoft renamed or dropped the field the app compares: nobody changed
+/// the setting, nothing is written, and the record stays for a later version.
+#[tokio::test]
+async fn a_setting_whose_field_is_gone_is_not_blamed_on_someone() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    tap_entry(&journal);
+    api.expect(Method::Get, "policies/tap", 200, json!({"status": "enabled"}));
+    let report = dehydrate(&lab(), &api, &journal, &[], |_| {}).await.unwrap();
+    assert!(report.residuals[0].reason.contains("no longer holds the setting 'state'") && !report.residuals[0].reason.contains("someone changed this setting"), "{report:?}");
+    assert_eq!(journal.open_entries("abc123").unwrap().len(), 1);
+    assert!(api.calls_matching(Method::Patch, "").is_empty());
+    // An address Microsoft no longer knows is not a setting that is gone.
+    api.expect(Method::Get, "policies/tap", 404, json!({"error": {"code": "BadRequest", "message": "Resource not found for the segment 'tap'."}}));
+    let report = dehydrate(&lab(), &api, &journal, &[], |_| {}).await.unwrap();
+    assert!(report.residuals[0].reason.starts_with("Microsoft no longer answers at the address"), "{report:?}");
+    assert_eq!(journal.open_entries("abc123").unwrap().len(), 1);
 }
 
 #[tokio::test]

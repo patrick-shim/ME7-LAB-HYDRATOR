@@ -175,7 +175,7 @@ export function isProse(text) {
   const plain = text.replace(/\{\d+\}/g, "");
   const words = plain.match(/[A-Za-z][A-Za-z'’-]*/g) ?? [];
   if (words.length < 2) return false;
-  if (/^(https?:|\/|\$|[a-z][a-z0-9]*[.:/_-][a-z0-9])/.test(text)) return false;
+  if (/^(https?:\S*$|\/|\$|[a-z][a-z0-9]*[.:/_-][a-z0-9])/.test(text)) return false;
   // A sentence may open with what it names ("{0} is running on {1} since {2}. Wait for ..."):
   // the code test looks at what follows, which must read as a sentence of its own
   // (three words or more, two of them lower-case in a row), not as a value around a name.

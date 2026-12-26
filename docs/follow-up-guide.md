@@ -259,9 +259,9 @@ AgentsInfo
 | summarize arg_max(Timestamp, *) by AgentId
 | where tostring(LifecycleStatus) !in~ ("Deleted", "Uninstalled")
 | extend AgentMetadata = RawAgentInfo.localAgentMetadata
-| extend Device = tostring(AgentMetadata.deviceName)
+| extend Device = tostring(AgentMetadata.deviceName), Agent = column_ifexists("AgentName", column_ifexists("Name", ""))
 | where Device startswith "me7-MMDD-HHMM"
-| project LastSeen = Timestamp, Agent = Name, Vendor = tostring(AgentMetadata.vendor), Version, Device,
+| project LastSeen = Timestamp, Agent, Vendor = tostring(AgentMetadata.vendor), Version, Device,
           Process = tostring(AgentMetadata.relatedProcess), Account = tostring(AgentMetadata.accountName)
 | sort by Agent asc
 ```
@@ -276,7 +276,7 @@ AgentsInfo
 | summarize arg_max(Timestamp, *) by AgentId
 | where tostring(LifecycleStatus) !in~ ("Deleted", "Uninstalled")
 | extend AgentMetadata = RawAgentInfo.localAgentMetadata
-| project LastSeen = Timestamp, Device = tostring(AgentMetadata.deviceName), Agent = Name,
+| project LastSeen = Timestamp, Device = tostring(AgentMetadata.deviceName), Agent = column_ifexists("AgentName", column_ifexists("Name", "")),
           Vendor = tostring(AgentMetadata.vendor), Version, Process = tostring(AgentMetadata.relatedProcess)
 | sort by Device asc, Agent asc
 ```

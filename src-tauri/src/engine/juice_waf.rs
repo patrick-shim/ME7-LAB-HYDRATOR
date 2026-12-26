@@ -372,6 +372,12 @@ fn lists_all(resource: &Value, pointer: &str, ids: &[String]) -> bool {
     ids.iter().all(|id| listed.contains(&id.to_ascii_lowercase()))
 }
 
+/// Whether the policy still is as the lab made it: it blocks nothing, and
+/// nobody added a rule.
+pub fn as_made(policy: &Value) -> bool {
+    policy.pointer("/properties/customRules/rules").and_then(Value::as_array).is_none_or(Vec::is_empty) && ["", "Detection"].contains(&text(policy, "/properties/policySettings/mode").as_str())
+}
+
 /// What the WAF policy does now, in plain words.
 pub fn policy_summary(policy: &Value) -> String {
     let mode = match text(policy, "/properties/policySettings/mode").as_str() {
@@ -1167,7 +1173,7 @@ impl Step for JuiceWafDomain {
 }
 
 pub fn done_text(host: &str) -> String {
-    format!("Juice Shop answers at https://{host} through Azure Front Door's WAF. In Perception > Approved targets, add {host} and verify it, then run Protect web app on it.")
+    format!("Juice Shop answers at https://{host} through Azure Front Door's WAF. Before Protect web app runs on it for the first time, add {host} in Perception > Approved targets and verify it.")
 }
 
 #[cfg(test)]
@@ -1225,6 +1231,7 @@ mod tests {
         changed["properties"]["customRules"]["rules"] = json!([{ "name": "BlockSqli" }]);
         assert!(!at_start(&changed));
         assert_eq!(policy_summary(&changed), "Mode: Prevention, custom rules: 1");
+        assert!(!as_made(&changed) && as_made(&premium));
         assert_eq!(policy_summary(&premium), "Mode: Detection, custom rules: 0, managed rule sets: 2");
         assert!(door().policy().chars().all(|c| c.is_ascii_alphanumeric()) && door().policy().starts_with(char::is_alphabetic));
     }

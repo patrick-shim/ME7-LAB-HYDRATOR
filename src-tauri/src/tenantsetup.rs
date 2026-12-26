@@ -98,12 +98,15 @@ fn array<'a>(value: &'a Value, key: &str) -> &'a [Value] {
     value.get(key).and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[])
 }
 
-fn first(page: Value) -> Option<Value> {
-    page.get("value").and_then(Value::as_array).and_then(|v| v.first().cloned())
+/// The first of a list. An answer without its list is an error: taken for an
+/// empty one, setup would make a second object.
+fn first(page: Value) -> Result<Option<Value>, ApiError> {
+    let list = page.get("value").and_then(Value::as_array).ok_or_else(|| ApiError::failed(crate::api::UNREADABLE_LIST))?;
+    Ok(list.first().cloned())
 }
 
 async fn get_sp(api: &dyn Api, app_id: &str) -> Result<Option<Value>, ApiError> {
-    Ok(first(api.get(&url(&format!("servicePrincipals?$filter=appId eq '{app_id}'&$select=id,appId,oauth2PermissionScopes"))).await?))
+    first(api.get(&url(&format!("servicePrincipals?$filter=appId eq '{app_id}'&$select=id,appId,oauth2PermissionScopes"))).await?)
 }
 
 /// Adds a Microsoft service principal to the tenant. A new one may not be
@@ -268,7 +271,7 @@ async fn remove<F>(api: &dyn Api, admin: &Admin, app_id: &str, keep: &[String], 
 where
     F: FnMut(String) + Send,
 {
-    let app = first(api.get(&url(&format!("applications?$filter=appId eq '{app_id}'&$select=id,appId,displayName,tags"))).await?);
+    let app = first(api.get(&url(&format!("applications?$filter=appId eq '{app_id}'&$select=id,appId,displayName,tags"))).await?)?;
     let mut kept = String::new();
     let app = app.filter(is_ours);
     if let Some(app) = app.as_ref().filter(|_| keep.iter().any(|k| k.eq_ignore_ascii_case(app_id))) {
@@ -479,7 +482,7 @@ async fn saved_registration<F>(api: &dyn Api, me: &str, app_id: &str, progress: 
 where
     F: FnMut(String) + Send,
 {
-    let Some(app) = first(api.get(&url(&format!("applications?$filter=appId eq '{app_id}'&$select={APP_SELECT}"))).await?) else {
+    let Some(app) = first(api.get(&url(&format!("applications?$filter=appId eq '{app_id}'&$select={APP_SELECT}"))).await?)? else {
         // Removed since, by Remove tenant setup on another computer or by hand.
         progress(format!("The app registration this computer had saved ({app_id}) is no longer in the tenant."));
         return Ok((None, None));
@@ -647,7 +650,7 @@ where
 
     // The tenant's name is only shown; without it the tenant ID from the sign-in does.
     let org = match api.get(&url("organization?$select=id,displayName")).await {
-        Ok(page) => first(page),
+        Ok(page) => first(page).or_else(|e| if admin.tenant_id.is_empty() { Err(e) } else { Ok(None) })?,
         Err(e) if admin.tenant_id.is_empty() => return Err(e),
         Err(_) => None,
     };
@@ -668,7 +671,7 @@ where
 /// Consent for the admin only (consentType Principal), never for the whole tenant.
 async fn set_grant(api: &dyn Api, client_id: &str, resource_id: &str, me: &str, scope: &str) -> Result<(), ApiError> {
     let filter = format!("oauth2PermissionGrants?$filter=clientId eq '{client_id}' and resourceId eq '{resource_id}' and principalId eq '{me}'");
-    match first(api.get(&url(&filter)).await?) {
+    match first(api.get(&url(&filter)).await?)? {
         Some(grant) => {
             api.call(crate::api::Method::Patch, &url(&format!("oauth2PermissionGrants/{}", text(&grant, "id"))), Some(json!({ "scope": scope }))).await?;
         }

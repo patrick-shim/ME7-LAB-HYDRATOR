@@ -5,7 +5,7 @@
 use super::journal::Change;
 use super::juice::Home;
 use super::juice_waf::FrontDoor;
-use super::{ledger, licenses, sweep, targets};
+use super::{ledger, licenses, pim, sweep, targets};
 use crate::api::{Api, ApiError, Method};
 use serde_json::Value;
 use std::time::Duration;
@@ -60,6 +60,9 @@ async fn surgical_restore(api: &dyn Api, url: &str, prior: &serde_json::Value, a
     }
     if applied.get("assignmentRules").is_some() {
         let lab_group = applied.get("labGroupId").and_then(serde_json::Value::as_str).unwrap_or_default();
+        if super::gsa::reach_by_rules(current, lab_group).is_none() {
+            return Err(another_form("assignmentRules"));
+        }
         if let Some(rules) = super::gsa::rules_without_lab(current, prior, lab_group) {
             api.call(Method::Patch, url, Some(rules)).await?;
         }
@@ -244,9 +247,8 @@ async fn persona_is_labs(api: &dyn Api, user_id: &str, lab_id: &str) -> Result<b
 async fn release_directory_roles(api: &dyn Api, user_id: &str) -> Result<usize, String> {
     let graph = crate::api::GRAPH;
     let list = format!("{graph}/v1.0/roleManagement/directory/roleAssignments?$filter=principalId%20eq%20'{user_id}'");
-    let found = api.get(&list).await.map_err(|e| e.to_string())?;
     let mut released = 0;
-    for assignment in found.get("value").and_then(Value::as_array).cloned().unwrap_or_default() {
+    for assignment in api.list(&list).await.map_err(|e| e.to_string())? {
         let role = assignment.get("roleDefinitionId").and_then(Value::as_str).unwrap_or_default();
         let scope = assignment.get("directoryScopeId").and_then(Value::as_str).unwrap_or("/");
         let body = serde_json::json!({
@@ -254,7 +256,16 @@ async fn release_directory_roles(api: &dyn Api, user_id: &str) -> Result<usize, 
             "justification": "ME7 lab dehydration",
         });
         let requests = format!("{graph}/v1.0/roleManagement/directory/roleAssignmentScheduleRequests");
-        if api.call(Method::Post, &requests, Some(body)).await.is_err() {
+        let refused = match api.call(Method::Post, &requests, Some(body)).await {
+            Ok(answer) => {
+                pim::check(&answer, pim::Asked::Remove)?;
+                false
+            }
+            // Without an answer nothing is known: the next Dehydrate asks again.
+            Err(e) if !e.definitely_refused() => return Err(e.to_string()),
+            Err(_) => true,
+        };
+        if refused {
             // Not a PIM assignment: remove it directly.
             let id = assignment.get("id").and_then(Value::as_str).ok_or("Microsoft listed a role assignment without an id.")?;
             match api.delete(&format!("{graph}/v1.0/roleManagement/directory/roleAssignments/{id}")).await {
@@ -486,6 +497,12 @@ async fn purge_from_bin(api: &dyn Api, purge: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Said when Microsoft's answer holds a setting the lab changed no longer, or
+/// in a form this version does not know. The record stays.
+fn another_form(setting: &str) -> String {
+    format!("Microsoft's answer no longer holds the setting '{setting}', so the app cannot tell whether someone changed it since, and left it as it is. The app keeps it on its list. On App settings, choose Check for updates, then choose Dehydrate lab again.")
+}
+
 /// Puts a setting back as it was before the lab, unless someone changed it since.
 async fn put_back(api: &dyn Api, url: &str, restore_method: &str, prior: &Value, applied: &Value, compare_keys: &[String]) -> Result<UndoOutcome, String> {
     let Some(current) = api.get_opt(url).await? else {
@@ -493,6 +510,11 @@ async fn put_back(api: &dyn Api, url: &str, restore_method: &str, prior: &Value,
     };
     // A key that starts with / is a JSON pointer into the setting.
     let at = |value: &'_ serde_json::Value, key: &str| if key.starts_with('/') { value.pointer(key).cloned() } else { value.get(key).cloned() };
+    // Microsoft always gives these fields: without one, its answer has another
+    // form, which says nothing about who changed what. The record stays.
+    if let Some(missing) = compare_keys.iter().find(|k| at(&current, k).is_none() && at(applied, k).is_some_and(|v| !v.is_null())) {
+        return Err(another_form(missing.rsplit('/').next().unwrap_or(missing)));
+    }
     let drifted = compare_keys.iter().any(|k| at(&current, k) != at(applied, k));
     // Already back at the value from before the lab: an earlier run
     // restored it, or the change was recorded but never made.
@@ -537,12 +559,31 @@ async fn take_role_back(api: &dyn Api, owner: Option<&str>, principal_id: &str, 
         .call(Method::Post, &format!("{}/v1.0/roleManagement/directory/roleAssignmentScheduleRequests", crate::api::GRAPH), Some(body))
         .await
     {
-        Ok(_) => Ok(UndoOutcome::Removed),
+        Ok(answer) => {
+            if pim::check(&answer, pim::Asked::Remove)? != pim::State::Finished {
+                role_is_gone(api, principal_id, role_definition_id).await?;
+            }
+            Ok(UndoOutcome::Removed)
+        }
         // Already gone, e.g. the user was deleted first or the grant expired.
         Err(ApiError::NotFound(_)) => Ok(UndoOutcome::Removed),
         Err(ApiError::Failed(m)) if ["RoleAssignmentDoesNotExist", "RoleAssignmentScheduleDoesNotExist", "\"code\":\"NotFound\"", "ResourceNotFound"].iter().any(|code| m.contains(code)) => Ok(UndoOutcome::Removed),
         Err(e) => Err(e.to_string()),
     }
+}
+
+/// PIM took the request to remove a role without saying that it is done:
+/// reads until the role is no longer active.
+async fn role_is_gone(api: &dyn Api, principal: &str, role: &str) -> Result<(), String> {
+    for attempt in 0..5 {
+        if attempt > 0 {
+            tokio::time::sleep(PURGE_WAIT).await;
+        }
+        if ledger::given_by(api, principal, role).await?.is_empty() {
+            return Ok(());
+        }
+    }
+    Err("Entra PIM took the request to remove this role, but the role is still active. Choose Dehydrate lab again in a few minutes.".into())
 }
 
 /// Finds what an interrupted create may have made, by its name (field and

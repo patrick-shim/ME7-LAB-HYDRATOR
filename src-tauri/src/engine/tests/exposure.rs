@@ -58,6 +58,33 @@ async fn the_hosts_show_their_last_perception_run() {
     assert!(lines.iter().any(|l| l.contains("finished with no report")), "{lines:?}");
 }
 
+/// Seen 2026-12-26: Perception called a Protect web app run succeeded that
+/// proposed no WAF change, and nothing said so.
+#[tokio::test]
+async fn a_protect_run_that_left_the_waf_as_it_was_says_so() {
+    let lab = exposure_lab();
+    let policy = |mode: &str, rules: Value| json!({ "properties": { "policySettings": { "mode": mode }, "customRules": { "rules": rules }, "managedRules": { "managedRuleSets": [{}] } } });
+    let read = async |name: &str, output: &str, policy: Value| {
+        let api = FakeApi::lenient();
+        api.expect(Method::Get, "agenticSecurity/sessions?$top=15", 200, json!({ "value": [{ "id": "s-1", "displayName": name, "status": "succeeded", "createdDateTime": "2026-12-26T10:25:37Z" }] }));
+        api.expect(Method::Get, "sessions/s-1/inputs", 200, json!({ "value": [{ "kind": "target", "value": "juice-waf.contoso.com" }] }));
+        api.expect(Method::Get, "sessions/s-1/outputs", 200, json!({ "value": [{ "id": "a", "kind": output }] }));
+        api.expect(Method::Get, "FrontDoorWebApplicationFirewallPolicies", 200, policy);
+        exposure::view(&api, &lab, None).await
+    };
+    let unchanged = read("Protect web app", "artifact", policy("Detection", json!([]))).await;
+    assert!(unchanged.hosts[1].waf_unchanged && !unchanged.hosts[0].waf_unchanged, "{:?}", unchanged.hosts);
+    assert!(exposure::lines(&unchanged).iter().any(|l| l.starts_with("WAF UNCHANGED juice-waf.contoso.com")));
+    for other in [
+        read("Protect web app", "artifact", policy("Detection", json!([{ "name": "r1" }]))).await,
+        read("Protect web app", "artifact", policy("Prevention", json!([]))).await,
+        read("Protect web app", "summary", policy("Detection", json!([]))).await,
+        read("Run web pen test", "artifact", policy("Detection", json!([]))).await,
+    ] {
+        assert!(!other.hosts[1].waf_unchanged, "{:?}", other.hosts[1]);
+    }
+}
+
 /// Answers what is scripted, and never answers an address that holds `silent`.
 struct Silent(FakeApi, &'static str);
 

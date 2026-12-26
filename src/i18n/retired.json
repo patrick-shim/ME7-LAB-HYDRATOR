@@ -110,5 +110,8 @@
  "After the lab workspace is deleted, check Defender portal > Settings > Microsoft Sentinel > Workspaces: if it still lists the lab workspace, select it and choose Disconnect workspace. The app cannot read or change this connection.",
  "Defender portal > System > Settings > Microsoft Sentinel > Workspaces: the lab workspace must show Primary. If another workspace is Primary, Perception still runs, but agents that read the data lake use that workspace.",
  "Entra diagnostic setting exists.",
- "Microsoft offers no way for an app to take a published agent back. Dehydrate deletes the agent itself, so '{0}' stops answering. To take it out of your own list: Microsoft 365 Copilot > Agents > '{1}' > Remove, and in Teams: Apps > Manage your apps > '{2}' > Remove."
+ "Microsoft offers no way for an app to take a published agent back. Dehydrate deletes the agent itself, so '{0}' stops answering. To take it out of your own list: Microsoft 365 Copilot > Agents > '{1}' > Remove, and in Teams: Apps > Manage your apps > '{2}' > Remove.",
+ "Agent {0} exists; its Entra agent identity is '{1}'. It appears in Agent 365 once Agent 365 is activated in the tenant.",
+ "Juice Shop answers at https://{0} through Azure Front Door's WAF. In Perception > Approved targets, add {1} and verify it, then run Protect web app on it.",
+ "Perception answers: {0} playbook(s) available."
 ]

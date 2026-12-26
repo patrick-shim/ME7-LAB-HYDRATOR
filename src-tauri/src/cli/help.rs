@@ -87,7 +87,7 @@ pub(super) fn usage(asked: bool) {
         text.push_str(&format!("  {command:<70} {}\n", action.replace('_', " ")));
     }
     text.push_str("Also: confirm --step <step> (I've done it), forget-sign-ins (every lab on this computer), cost (same as billable), prereqs [--check-only] [--only <item>] [--skip-powershell] (PowerShell 7, modules, network), update [--check-only] [--auto on|off], version, hydrate --yes --until-ready, hydrate --yes --only <step,step> (just those steps), retry [--step <step>], log [--since 30m] [--follow], queries [--step <step>], juice-dns [--waf|--targets] [--wait], identity (the lab's Active Directory: 0 watched, 3 waiting, 1 failed or off), get --url [--write], check-edr-api, sign-in --remember.\n");
-    text.push_str("While the app is open, these run through its window (you see them there); --local runs here instead.");
+    text.push_str("While the app is open, these run through its window (you see them there); --local runs here instead. portal, session and readiness need the open window.");
     if asked {
         println!("{text}");
     } else {

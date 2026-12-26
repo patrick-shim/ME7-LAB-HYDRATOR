@@ -1115,11 +1115,15 @@ fn a_check_that_waits_asks_for_what_is_missing_now() {
 /// said as such, never taken for a tenant without it.
 #[tokio::test]
 async fn a_perception_read_that_failed_is_not_perception_off() {
-    for (status, answers) in [(200, Some(true)), (404, Some(false)), (403, Some(false)), (503, None), (401, None)] {
+    for (status, answers) in [(200, Some(true)), (404, None), (403, Some(false)), (503, None), (401, None)] {
         let api = FakeApi::lenient();
         api.expect(Method::Get, "agenticSecurity/playbookDefinitions", status, json!({ "value": [{ "id": "p1" }] }));
         assert_eq!(secops::perception_answers(&api).await.ok(), answers, "{status}");
     }
+    // An answer without a list says nothing either.
+    let api = FakeApi::lenient();
+    api.expect(Method::Get, "agenticSecurity/playbookDefinitions", 200, json!({ "items": [] }));
+    assert!(secops::perception_answers(&api).await.unwrap_err().to_string().contains("in a form this version of the app does not know"));
     // A refusal says nothing about Perception while the lab app may not read it.
     for (granted, answers) in [("User.Read", None), ("Perception.Read.All", Some(false))] {
         let api = FakeApi::lenient();

@@ -690,6 +690,8 @@ export interface ExposureHost {
   record?: DnsRecord | null;
   lastRun?: PerceptionRun | null;
   waf?: string | null;
+  /** Protect web app ended here, and the WAF policy still is as the lab made it. */
+  wafUnchanged?: boolean;
   /** DVWA or WebGoat, stopped by you: it answers nobody. */
   stopped?: boolean;
 }

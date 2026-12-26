@@ -189,6 +189,8 @@ pub struct Observed {
     pub missing: Vec<String>,
     /// The web server's Azure id (vmId): a server built again is set up again.
     pub vm_id: Option<String>,
+    /// The web server is there but switched off.
+    pub server_off: bool,
     /// The key vault has purge protection, which Azure never turns off again.
     pub purge_protected: bool,
 }
@@ -223,7 +225,7 @@ pub async fn observe(ctx: &StepCtx<'_>, names: &Names<'_>) -> Result<Observed, S
     let storage = ctx.api.get_opt(&in_rg(ctx, &format!("Microsoft.Storage/storageAccounts/{}?api-version=2023-05-01", names.storage))).await?;
     let vault = ctx.api.get_opt(&in_rg(ctx, &format!("Microsoft.KeyVault/vaults/{}?api-version=2026-02-01", names.vault))).await?;
     let nsg = ctx.api.get_opt(&in_rg(ctx, &super::naming::named(id, format!("Microsoft.Network/networkSecurityGroups/nsg-me7lab-{id}-web?api-version=2023-09-01")))).await?;
-    let vm = ctx.api.get_opt(&in_rg(ctx, &format!("Microsoft.Compute/virtualMachines/{}?api-version=2024-03-01", vm_name(id)))).await?;
+    let vm = ctx.api.get_opt(&in_rg(ctx, &format!("Microsoft.Compute/virtualMachines/{}?$expand=instanceView&api-version=2024-03-01", vm_name(id)))).await?;
     if let Some(account) = &storage {
         found(Finding::StorageHttp, flag(account, "/properties/supportsHttpsTrafficOnly") == Some(false));
         let public = flag(account, "/properties/allowBlobPublicAccess") == Some(true) && {
@@ -260,6 +262,7 @@ pub async fn observe(ctx: &StepCtx<'_>, names: &Names<'_>) -> Result<Observed, S
         let assignments = ctx.api.list(&url).await?;
         found(Finding::OverPrivilegedIdentity, assignments.iter().any(|a| text(a, "/properties/roleDefinitionId").ends_with(CONTRIBUTOR)));
     }
+    seen.server_off = vm.as_ref().and_then(|v| v.pointer("/properties/instanceView")).and_then(super::steps::power_of).is_some_and(|p| ["deallocated", "deallocating", "stopped", "stopping"].contains(&p.as_str()));
     seen.vm_id = vm.as_ref().map(|v| text(v, "/properties/vmId")).filter(|v| !v.is_empty());
     if let Some(server) = server_run(ctx)?.filter(|run| run.vm_id.is_some() && run.vm_id == seen.vm_id) {
         found(Finding::VulnerableLibrary, server.library == "ok");

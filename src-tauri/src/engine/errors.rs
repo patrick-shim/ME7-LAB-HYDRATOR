@@ -87,6 +87,7 @@ pub(crate) fn known_reason(code: &str) -> Option<&'static str> {
         "ReadOnlyDisabledSubscription" | "SubscriptionNotFound" => "The Azure subscription is disabled or no longer exists.",
         "ScopeLocked" => "A lock on the resource or its resource group stops the change.",
         "ResourceGroupBeingDeleted" => "Azure is still deleting the resource group.",
+        "PendingRoleAssignmentRequest" => "An earlier request for this role still waits for a decision in Entra PIM.",
         "MailboxNotEnabledForRESTAPI" | "MailboxNotFound" => "The account has no Exchange Online mailbox.",
         _ => return None,
     })
@@ -98,11 +99,26 @@ pub(crate) fn known_reason(code: &str) -> Option<&'static str> {
 /// list is the app's to fix.
 fn api_version_retired(code: &str, message: &str) -> bool {
     let quoted = |after: &str| message.split_once(after).and_then(|(_, rest)| rest.split('\'').next()).map(str::trim);
-    code == "NoRegisteredProviderFound"
+    ["UnsupportedApiVersionValue", "InvalidApiVersionParameter", "InvalidResourceType"].iter().any(|c| c.eq_ignore_ascii_case(code)) || code == "NoRegisteredProviderFound"
         && match (quoted("API version '"), quoted("supported api-versions are '")) {
             (Some(asked), Some(taken)) if !asked.is_empty() => !taken.split(',').any(|v| v.trim().eq_ignore_ascii_case(asked)),
             _ => false,
         }
+}
+
+/// Microsoft no longer knows the address the app asked: a feature that moved
+/// or was withdrawn, which says nothing about whether it is on.
+pub(crate) const MOVED: &str = "Microsoft no longer answers at the address this version of the app uses for this, so the app could not check it and changed nothing here. On App settings, choose Check for updates, then try again.";
+
+/// Azure refuses changes from a sign-in without multifactor authentication
+/// with the codes it also uses for an Azure Policy: its message tells them apart.
+const MFA_NEEDED: &str = "Azure asks for multifactor authentication (MFA) for this change, and this sign-in did not use it. On Connect, choose Sign in again and finish the MFA check, then try again. If Microsoft does not ask for one, add an MFA method to your account first (your account page > Security info).";
+
+/// What to say of Azure's whole answer when it refused for lack of MFA.
+pub(crate) fn mfa_refusal(answer: &str) -> Option<&'static str> {
+    let refused = ["RequestDisallowedByPolicy", "RequestDisallowedByAzure"].iter().any(|code| answer.contains(code));
+    let answer = answer.to_ascii_lowercase();
+    (refused && ["multi-factor", "multifactor", "mfa"].iter().any(|word| answer.contains(word))).then_some(MFA_NEEDED)
 }
 
 const RETIRED_API: &str = "Azure no longer takes the API version this version of the app uses for it: on App settings, choose Check for updates, then try again.";
@@ -129,7 +145,13 @@ pub fn summarize_error(error: &str) -> String {
         let permission = status == 403 && code != crate::api::NOT_FROM_MICROSOFT && (code.is_empty() || PERMISSION_CODES.iter().any(|c| c.eq_ignore_ascii_case(code)));
         // Azure often names the real reason in Details ("Details: SkuNotAvailable: ...").
         let inner = details.and_then(|d| d.split_once(':')).map(|(c, _)| c.trim()).filter(|c| !c.contains(' '));
-        let reason = if api_version_retired(code, message) { Some(RETIRED_API) } else { known_reason(code).or_else(|| inner.and_then(known_reason)) };
+        let reason = if api_version_retired(code, message) {
+            Some(RETIRED_API)
+        } else if crate::api::unknown_address(code, message) {
+            Some(MOVED)
+        } else if let Some(mfa) = mfa_refusal(&format!("{code} {message}")) {
+            Some(mfa)
+        } else { known_reason(code).or_else(|| inner.and_then(known_reason)) };
         // The API layer adds its advice once it has tried again; an older
         // record carries only Microsoft's words.
         let busy = status == 409 && (error.contains(crate::api::BUSY_ADVICE) || crate::api::busy_conflict(409, message));

@@ -66,6 +66,10 @@ pub struct HostRow {
     pub last_run: Option<RunRow>,
     /// The WAF policy in front of it, in plain words; none without a WAF.
     pub waf: Option<String>,
+    /// Protect web app ended here, and that policy still is as the lab made
+    /// it: Perception calls a run succeeded also when it changed nothing.
+    #[serde(default)]
+    pub waf_unchanged: bool,
     /// DVWA or WebGoat, stopped by you: it answers nobody.
     #[serde(default)]
     pub stopped: bool,
@@ -265,16 +269,22 @@ async fn details(api: &dyn Api, host: String, mut row: RunRow) -> ((String, RunR
     ((host, row), complete)
 }
 
-/// The WAF policy in plain words; none when the lab has not made it.
-async fn waf_summary(api: &dyn Api, lab: &LabContext) -> Option<String> {
+/// The WAF policy in plain words, and whether it still is as the lab made
+/// it; none when the lab has not made it.
+async fn waf_summary(api: &dyn Api, lab: &LabContext) -> Option<(String, bool)> {
     let policy = async {
         let door = juice_waf::FrontDoor::of(api, lab).await?;
         api.get_opt(&door.policy_url()).await.map_err(|e| e.to_string())
     };
     match timeout(PATIENCE, policy).await {
-        Ok(Ok(policy)) => policy.map(|policy| juice_waf::policy_summary(&policy)),
-        _ => Some("Could not be read".into()),
+        Ok(Ok(policy)) => policy.map(|policy| (juice_waf::policy_summary(&policy), juice_waf::as_made(&policy))),
+        _ => Some(("Could not be read".into(), false)),
     }
+}
+
+/// A Protect web app run that did its work to the end.
+fn protected(run: &RunRow) -> bool {
+    run.name == playbook_title(PROTECT) && run.status == "succeeded" && !run.no_report
 }
 
 /// Everything the panel shows. Reads only.
@@ -340,15 +350,20 @@ pub async fn view(api: &dyn Api, lab: &LabContext, endpoint: Option<String>) -> 
     view.hosts = hosts
         .into_iter()
         .zip(records)
-        .map(|((host, origin), record)| HostRow {
-            seen: seen.contains(&host),
-            stopped: built.iter().any(|app| app.stopped && app.host == host),
-            owner: owner_id(lab, &host, &record, runs.iter().any(|(h, _)| *h == host)).to_owned(),
-            last_run: runs.iter().find(|(h, _)| *h == host).map(|(_, r)| r.clone()),
-            waf: (origin == "juice-waf").then(|| waf.clone()).flatten(),
-            record: Some(record),
-            origin: origin.to_owned(),
-            host,
+        .map(|((host, origin), record)| {
+            let policy = waf.as_ref().filter(|_| origin == "juice-waf");
+            let last_run = runs.iter().find(|(h, _)| *h == host).map(|(_, r)| r.clone());
+            HostRow {
+                seen: seen.contains(&host),
+                stopped: built.iter().any(|app| app.stopped && app.host == host),
+                owner: owner_id(lab, &host, &record, last_run.is_some()).to_owned(),
+                waf: policy.map(|(summary, _)| summary.clone()),
+                waf_unchanged: policy.is_some_and(|(_, as_made)| *as_made) && last_run.as_ref().is_some_and(protected),
+                last_run,
+                record: Some(record),
+                origin: origin.to_owned(),
+                host,
+            }
         })
         .collect();
     view
@@ -527,6 +542,9 @@ pub fn lines(view: &ExposureView) -> Vec<String> {
             run,
             row.waf.as_ref().map(|w| format!(" WAF: {w}")).unwrap_or_default()
         ));
+        if row.waf_unchanged {
+            out.push(format!(r"WAF UNCHANGED {}: Protect web app ended, and the WAF policy has no rule from it. Open the run in the Defender portal to read why.", row.host));
+        }
     }
     if let Some(problem) = &view.perception_problem {
         out.push(format!("PERCEPTION PROBLEM {problem}"));

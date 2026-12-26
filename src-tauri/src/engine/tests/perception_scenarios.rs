@@ -449,6 +449,29 @@ async fn a_narrowed_ssh_rule_and_a_private_container_count_as_fixed() {
     }
 }
 
+/// Defender for Cloud scans only machines that run: a web server someone
+/// switched off is said, one that runs or has no state yet is not.
+#[tokio::test]
+async fn a_web_server_that_is_switched_off_is_said() {
+    let lab = scenario_lab();
+    for (power, off) in [(json!({"statuses": [{"code": "ProvisioningState/succeeded"}, {"code": "PowerState/deallocated"}]}), true), (json!({"statuses": [{"code": "PowerState/running"}]}), false), (Value::Null, false)] {
+        let api = FakeApi::lenient();
+        let journal = Journal::in_memory().unwrap();
+        journal.set_output("abc123", crate::engine::scenario_findings::SERVER_KEY, r#"{"vmId":"vm-1","library":"ok","data":"ok","vault":"ok"}"#).unwrap();
+        for (key, value) in [("scenarioStorage", "ste7abc123aaaa"), ("scenarioVault", "kv-e7lab-abc123-bbbb"), (crate::engine::scenario_findings::PRINCIPAL_KEY, "p1")] {
+            journal.set_output("abc123", key, value).unwrap();
+        }
+        api.expect(Method::Get, "resourceGroups/rg-e7lab-abc123-scenario?", 200, json!({"tags": {"e7lab": "abc123"}}))
+            .expect(Method::Get, "vaults/kv-e7lab-abc123-bbbb?", 200, json!({}))
+            .expect(Method::Get, "deployments/e7lab-scenario", 200, json!({"properties": {"provisioningState": "Succeeded"}}))
+            .expect(Method::Get, "virtualMachines/vm-e7lab-abc123-web?$expand=instanceView&", 200, json!({"properties": {"vmId": "vm-1", "instanceView": power}}));
+        policy_world(&api, false);
+        let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: scenarios::CLOUD_STEP };
+        let Inspection::Done { evidence } = scenarios::ScenarioCloud.inspect(&ctx).await.unwrap() else { panic!("built and set up") };
+        assert_eq!(evidence.contains("Web server vm-e7lab-abc123-web is switched off."), off, "{evidence}");
+    }
+}
+
 #[test]
 fn a_vault_with_purge_protection_is_not_blamed_on_azure_policy() {
     use crate::engine::scenario_findings::{self as findings, Finding, Observed};

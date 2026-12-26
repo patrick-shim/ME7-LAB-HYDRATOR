@@ -332,6 +332,7 @@ export function Hosts({ exposure, locked, why, onPrepare, onHydrate, onError }: 
             {row.lastRun && <button className="button small ghost" onClick={() => openLink(sessionPage(row.lastRun!.id)).catch(onError)}>{t("Open the run")}<Icon name="external" size={12} /></button>}
           </span>
           {row.lastRun?.noReport && <div className="notice turn exposure-confirm"><Icon name="warning" size={17} /><div>{t("Perception finished this run without a report, so it did not test. Open it in the Defender portal to see why, then start it again.")}</div></div>}
+          {row.wafUnchanged && <div className="notice exposure-confirm"><Icon name="info" size={17} /><div>{t("Protect web app ended, and the WAF policy has no rule from it. Open the run to read what the agent found, and why it changed nothing.")}</div></div>}
         </div>;
       })}
     </div>}

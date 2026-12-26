@@ -845,7 +845,7 @@ impl Step for JuiceDomain {
         let others: Vec<String> = app.iter().flat_map(custom_domains).map(|d| text(&d, "/name")).filter(|n| !n.eq_ignore_ascii_case(&host)).collect();
         let bound = app.as_ref().is_some_and(|a| host_bound(a, &host));
         if bound && others.is_empty() {
-            return Ok(Inspection::Done { evidence: format!("https://{host} serves Juice Shop with Azure's free certificate. In Perception > Approved targets, use the Verify button on {host}, then start the pen test.") });
+            return Ok(Inspection::Done { evidence: format!("https://{host} serves Juice Shop with Azure's free certificate. Before its first pen test, use the Verify button on {host} in Perception > Approved targets.") });
         }
         let mut changes: Vec<String> = others.iter().map(|o| format!("Disconnect the earlier host name {o}")).collect();
         if !bound {
