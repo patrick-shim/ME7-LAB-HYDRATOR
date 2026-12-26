@@ -4,7 +4,6 @@ import { dateLocale, t, tx } from "../i18n";
 import { useOneRead } from "../one-read";
 import { Icon, useCopy, engineError, openLink } from "../ui";
 import { OwnerSteps } from "./OwnerSteps";
-import { MissingPermissions } from "../components/MissingPermissions";
 import { NeedSignIn, ReadProblem } from "../components/PageParts";
 import { Confirm, NotBuilt, OptionOff, Part, PracticeHeading, Row, StateChip, type PracticeProps } from "../components/Practice";
 import { juiceHostName, juiceWafHostName, targetsZone } from "../lab-options";
@@ -227,7 +226,6 @@ export function WebAppPage({ lab, signedIn, operation, locked, why, runOperation
   return <>
     {heading}
     {!signedIn && <NeedSignIn onGo={onConnect} />}
-    {easm && <MissingPermissions page="webapp" labId={lab.labId} signedIn={signedIn} onConnect={onConnect} />}
     {scenarioProblem && <ReadProblem text={tx(scenarioProblem)} onAgain={() => void readScenario()} />}
     <Part name="ready">
       {easm ? signedIn ? <Hosts exposure={exposure} locked={locked} why={why} onPrepare={prepare} onHydrate={onHydrate} onError={onError} /> : <p className="panel-copy">{t("Sign in on Connect to see what Defender EASM found.")}</p>

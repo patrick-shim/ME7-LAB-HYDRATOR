@@ -46,17 +46,114 @@ pub enum Action {
     UnifiedRbac,
 }
 
-#[derive(Debug, Deserialize)]
+/// How an action went, said in sentences the window can translate.
+#[derive(Debug)]
 pub struct Outcome {
     pub ok: bool,
-    #[serde(default)]
     pub message: String,
     /// Unified RBAC: the workloads the portal shows as active afterwards (Mde, Mdo, Mdi, Mda).
-    #[serde(default)]
     pub active: Vec<String>,
+    /// Unified RBAC: the names of the fields Defender answered with, when it
+    /// shows nothing as active. For the log, so a changed answer is visible.
+    pub fields: String,
     /// The tenant the window was checked to be signed in to (set by the app, never by the page).
-    #[serde(skip)]
     pub tenant: String,
+}
+
+/// What a script answers through the page's title: facts only. The sentences
+/// are made here ([`said`]), where they can be translated.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct Answer {
+    ok: bool,
+    changed: bool,
+    /// ConnectWorkspace: it is (or became) the tenant's primary workspace.
+    primary: bool,
+    /// UnifiedRbac: codes of the workloads active afterwards, switched on by
+    /// this run, and left alone because their roles could not be read.
+    active: Vec<String>,
+    activated: Vec<String>,
+    unread: Vec<String>,
+    refused: Vec<Refused>,
+    fields: String,
+    /// The script stopped: Defender's HTTP status, or the page's own error.
+    status: u16,
+    error: String,
+}
+
+/// A workload Defender did not switch on.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct Refused {
+    workload: String,
+    status: u16,
+    error: String,
+}
+
+/// Every Defender workload Perception reads, in the portal's order: the
+/// portal's code, and its name. Microsoft Sentinel is activated per workspace.
+const WORKLOADS: &[(&str, &str)] = &[("Mde", "Defender for Endpoint"), ("Mdo", "Defender for Office 365"), ("Mdi", "Defender for Identity"), ("Mda", "Defender for Cloud Apps")];
+
+fn workload_names<'a>(codes: impl IntoIterator<Item = &'a String>) -> String {
+    let codes: Vec<&String> = codes.into_iter().collect();
+    WORKLOADS.iter().filter(|(code, _)| codes.iter().any(|c| c.as_str() == *code)).map(|(_, name)| *name).collect::<Vec<_>>().join(", ")
+}
+
+/// Why a call to the portal failed: its status, or the page's words.
+fn why(status: u16, error: &str) -> String {
+    match (status, error.trim().trim_end_matches('.')) {
+        (0, "") => "Defender gave no reason.".into(),
+        (0, error) => format!("The page reported this error: {error}."),
+        (status, _) => format!("Defender answered with HTTP {status}."),
+    }
+}
+
+/// The script's answer in whole sentences.
+fn said(action: &Action, answer: &Answer) -> String {
+    if answer.status != 0 || !answer.error.is_empty() {
+        return ["Defender did not make the change.".to_owned(), why(answer.status, &answer.error)].join(" ");
+    }
+    match action {
+        Action::IntuneConnection => match (answer.ok, answer.changed) {
+            (true, false) => "Microsoft Intune connection was already on.".into(),
+            (true, true) => "Turned on Microsoft Intune connection.".into(),
+            (false, _) => "Defender accepted the change but the connection is not on yet.".into(),
+        },
+        Action::ConnectWorkspace(ws) => {
+            let name = &ws.name;
+            match (answer.ok, answer.changed, answer.primary) {
+                (true, false, _) => format!("Workspace {name} was already connected to the Defender portal."),
+                (true, true, true) => format!("Connected workspace {name} to the Defender portal as the primary workspace."),
+                (true, true, false) => format!("Connected workspace {name} to the Defender portal as a secondary workspace."),
+                (false, ..) => format!("Defender accepted the connection but does not list workspace {name} yet. Check again in a few minutes."),
+            }
+        }
+        Action::UnifiedRbac => {
+            let mut lines = vec![];
+            if !answer.ok && !answer.activated.is_empty() {
+                lines.push("Defender accepted the change but shows no workload as active yet. Check Workload settings in a few minutes.".to_owned());
+            }
+            if !answer.active.is_empty() {
+                lines.push(format!("Unified RBAC is active for {}.", workload_names(&answer.active)));
+            }
+            let (shown, waiting): (Vec<&String>, Vec<&String>) = answer.activated.iter().partition(|c| answer.active.contains(c));
+            if !shown.is_empty() {
+                lines.push(format!("The app just turned it on for {}.", workload_names(shown)));
+            }
+            if !waiting.is_empty() && answer.ok {
+                lines.push(format!("Defender accepted it but does not show it yet for {}.", workload_names(waiting)));
+            }
+            if !answer.unread.is_empty() {
+                lines.push(format!("The app left {} as it was, because it does not recognize the form of the roles to import.", workload_names(&answer.unread)));
+            }
+            for refused in &answer.refused {
+                lines.push(format!("Defender did not turn it on for {}, usually because this tenant's license does not include it.", workload_names([&refused.workload])));
+                lines.push(why(refused.status, &refused.error));
+            }
+            lines.push("Microsoft Sentinel is activated per workspace in Workload settings.".to_owned());
+            lines.join(" ")
+        }
+    }
 }
 
 /// Reads the signed-in portal's own tenant id from the top level of the
@@ -89,9 +186,11 @@ const __call = async (method, path, body, extra) => {
   const r = await fetch(path, { method, credentials: "include", headers: Object.assign({ "X-XSRF-TOKEN": __xsrf(), "Accept": "application/json", "Content-Type": "application/json" }, extra || {}), body: body === undefined ? undefined : JSON.stringify(body) });
   const text = await r.text();
   let data = null; try { data = JSON.parse(text); } catch (_) { data = text; }
-  if (r.status >= 400) throw new Error("Defender answered " + r.status + ".");
+  if (r.status >= 400) throw Object.assign(new Error("HTTP " + r.status), { status: r.status });
   return data;
 };
+// Why a call failed, as facts: the app makes the sentences.
+const __why = e => ({ status: Number(e && e.status) || 0, error: String(e && e.message || e).slice(0, 300) });
 const __reply = (id, value) => { const t = "ME7RESULT:" + id + ":" + JSON.stringify(value); let n = 0; const set = () => { document.title = t; if (++n < 40) setTimeout(set, 250); }; set(); };
 "#;
 
@@ -100,8 +199,7 @@ const __reply = (id, value) => { const t = "ME7RESULT:" + id + ":" + JSON.string
 /// reply lists key names only, never values, so a changed shape is visible.
 const URBAC_SCRIPT: &str = r#"
   const BASE = "/apiproxy/mtp/urbacConfiguration/gw/unifiedrbac/configuration";
-  // Every Defender workload Perception reads, in the portal's order. Microsoft Sentinel is activated per workspace in Workload settings.
-  const WORKLOADS = [["Mde", "Defender for Endpoint"], ["Mdo", "Defender for Office 365"], ["Mdi", "Defender for Identity"], ["Mda", "Defender for Cloud Apps"]];
+  const WORKLOADS = ["Mde", "Mdo", "Mdi", "Mda"];
   const on = x => x === true || /^(enabled|active|on|true)$/i.test(String(x));
   const enabledFor = (info, code) => {
     let hit = false;
@@ -123,11 +221,10 @@ const URBAC_SCRIPT: &str = r#"
   const meta = k => k === "value" || k.startsWith("@odata");
   const empty = p => p === null || p === undefined || p === "" || (Array.isArray(p) && p.length === 0)
     || (typeof p === "object" && !Array.isArray(p) && Object.keys(p).every(meta) && (p.value === undefined || (Array.isArray(p.value) && p.value.length === 0)));
-  const names = list => list.map(c => WORKLOADS.find(w => w[0] === c)[1]).join(", ");
   const before = await read();
-  const already = WORKLOADS.filter(([c]) => enabledFor(before, c.toLowerCase())).map(([c]) => c);
-  const activated = [], skipped = [];
-  for (const [code, name] of WORKLOADS) {
+  const already = WORKLOADS.filter(c => enabledFor(before, c.toLowerCase()));
+  const activated = [], unread = [], refused = [];
+  for (const code of WORKLOADS) {
     if (already.includes(code)) continue;
     try {
       // Import the workload's existing roles first, so nobody loses access.
@@ -136,13 +233,13 @@ const URBAC_SCRIPT: &str = r#"
       const collect = v => { if (Array.isArray(v)) v.forEach(collect); else if (v && typeof v === "object") { if (v.originalRoleId || v.originalId) items.push(v); else Object.values(v).forEach(collect); } };
       collect(pending);
       // Activate only after an explicit empty list or recognised roles: anything else could take access away.
-      if (!empty(pending) && items.length === 0) { skipped.push(name + " (its roles to import are in a form the app does not recognise, so it was left as it is)"); continue; }
+      if (!empty(pending) && items.length === 0) { unread.push(code); continue; }
       const ids = items.filter(i => !on(i.isImported) && !on(i.imported)).map(i => String(i.originalRoleId || i.originalId));
       if (ids.length) { const body = { originalRoleIdsPerWorkload: {} }; body.originalRoleIdsPerWorkload[code] = ids; await __call("POST", BASE + "/migration/importedRoleDefinitions/", body, { "api-version": "1.0" }); }
       await __call("POST", BASE + "/enablement/?workload=" + code, undefined, { "api-version": "2.0" });
       activated.push(code);
     } catch (e) {
-      skipped.push(name + " (Defender did not accept it: " + String(e && e.message || e).replace(/\.$/, "") + "; usually not part of this tenant's licence)");
+      refused.push(Object.assign({ workload: code }, __why(e)));
     }
   }
   // Wait until the portal shows what was just activated.
@@ -151,24 +248,17 @@ const URBAC_SCRIPT: &str = r#"
     await new Promise(r => setTimeout(r, 5000));
     info = await read();
   }
-  const active = WORKLOADS.filter(([c]) => enabledFor(info, c.toLowerCase())).map(([c]) => c);
-  const waiting = activated.filter(c => !active.includes(c));
-  const parts = [];
-  if (active.length) parts.push("Unified RBAC is active for " + names(active) + ".");
-  if (activated.length) parts.push("Activated now: " + names(activated) + (waiting.length ? " (" + names(waiting) + " not shown as active yet)" : "") + ".");
-  if (skipped.length) parts.push("Not activated: " + skipped.join("; ") + ".");
-  parts.push("Microsoft Sentinel is activated per workspace in Workload settings.");
-  if (!active.length) return { ok: false, active, skipped: skipped.length, message: (activated.length ? "Defender accepted the change but shows no workload as active yet (it reports: " + keys(info) + "). Check Workload settings in a few minutes. " : "") + parts.join(" ") };
-  return { ok: true, changed: activated.length > 0, active, skipped: skipped.length, message: parts.join(" ") };
+  const active = WORKLOADS.filter(c => enabledFor(info, c.toLowerCase()));
+  return { ok: active.length > 0, changed: activated.length > 0, active, activated, unread, refused, fields: active.length ? "" : keys(info) };
 "#;
 
 pub fn script(id: &str, action: &Action) -> String {
     let body = match action {
         Action::IntuneConnection => r#"
   const status = async () => (await __call("GET", "/apiproxy/mtp/responseApiPortal/onboarding/intune/status")) === 1;
-  if (await status()) return { ok: true, changed: false, message: "Microsoft Intune connection was already on." };
+  if (await status()) return { ok: true, changed: false };
   await __call("POST", "/apiproxy/mtp/responseApiPortal/onboarding/intune/provision", {});
-  return (await status()) ? { ok: true, changed: true, message: "Turned on Microsoft Intune connection." } : { ok: false, message: "Defender accepted the change but the connection is not on yet." };
+  return { ok: await status(), changed: true };
 "#
         .to_owned(),
         Action::UnifiedRbac => URBAC_SCRIPT.to_owned(),
@@ -182,23 +272,23 @@ pub fn script(id: &str, action: &Action) -> String {
   const list = async () => Object.values(((await __call("GET", "/apiproxy/mtp/urbacConfiguration/gw/unifiedrbac/configuration/workspaces?includeCanWorkspaceBeEnabled=false&includeWorkspaceSyncStatus=true")) || {{}}).workspaces || {{}});
   const before = await list();
   const mine = before.find(w => (w.workspaceId || "").toLowerCase() === ws.id.toLowerCase());
-  if (mine) return {{ ok: true, changed: false, message: ws.name + " was already connected (" + mine.workspaceType + ")." }};
+  if (mine) return {{ ok: true, changed: false, primary: mine.workspaceType === "Primary" }};
   const type = before.some(w => w.workspaceType === "Primary") ? "Secondary" : "Primary";
   const connect = {{}};
   connect[ws.id] = {{ WorkspaceName: ws.name, SubscriptionId: ws.sub, WorkspaceId: ws.id, ResourceGroup: ws.rg, WorkspaceRegion: ws.region, WorkspaceType: type, WorkspaceStatus: null }};
   await __call("PUT", "/apiproxy/mtp/sentinelOnboarding/sentinel/onboarding/usercontext", {{ workspacesToConnect: connect, workspacesToDisconnect: [], importIncidentCreationRules: false, isocOnboarding: false }});
   for (let i = 0; i < 48; i++) {{
     const now = (await list()).find(w => (w.workspaceId || "").toLowerCase() === ws.id.toLowerCase());
-    if (now) return {{ ok: true, changed: true, message: "Connected " + ws.name + " to the Defender portal as " + type.toLowerCase() + "." }};
+    if (now) return {{ ok: true, changed: true, primary: type === "Primary" }};
     await new Promise(r => setTimeout(r, 5000));
   }}
-  return {{ ok: false, message: "Defender accepted the connection but " + ws.name + " is not listed yet. Check again in a few minutes." }};
+  return {{ ok: false, changed: true }};
 "#
             )
         }
     };
     format!(
-        "(async () => {{ {PRELUDE}\n try {{ const out = await (async () => {{ {body} }})(); __reply({id:?}, out); }} catch (e) {{ __reply({id:?}, {{ ok: false, message: String(e && e.message || e) }}); }} }})();",
+        "(async () => {{ {PRELUDE}\n try {{ const out = await (async () => {{ {body} }})(); __reply({id:?}, out); }} catch (e) {{ __reply({id:?}, Object.assign({{ ok: false }}, __why(e))); }} }})();",
     )
 }
 
@@ -299,10 +389,9 @@ pub async fn run(app: &tauri::AppHandle, tenant: &str, action: Action) -> Result
     let deadline = tokio::time::Instant::now() + ACTION_TIMEOUT;
     loop {
         if let Some(raw) = answer_to(&marker) {
-            let mut outcome: Outcome = serde_json::from_str(&raw).map_err(|_| "The portal returned an unreadable answer.".to_string())?;
-            outcome.tenant = signed_in_to;
+            let answer: Answer = serde_json::from_str(&raw).map_err(|_| "The portal returned an unreadable answer.".to_string())?;
             let _ = window.hide();
-            return Ok(outcome);
+            return Ok(Outcome { ok: answer.ok, message: said(&action, &answer), active: answer.active, fields: answer.fields, tenant: signed_in_to });
         }
         if app.get_webview_window(WINDOW).is_none() {
             return Err(format!("The Defender window was closed before it reported back, {UNSURE}"));
@@ -394,7 +483,8 @@ mod tests {
         // Already active: nothing is sent for that workload.
         assert!(s.find("already.includes(code)) continue").unwrap() < import);
         for w in ["Mde", "Mdo", "Mdi", "Mda"] {
-            assert!(s.contains(&format!("[\"{w}\"")), "{w}");
+            assert!(s.contains(&format!("\"{w}\"")), "{w}");
+            assert!(WORKLOADS.iter().any(|(code, _)| *code == w), "{w}");
         }
         assert!(!s.to_lowercase().contains("disable") && !s.contains("\"DELETE\""));
     }
@@ -408,8 +498,44 @@ mod tests {
 }
 
 #[cfg(test)]
+mod sentences {
+    use super::*;
+
+    fn answer(json: Value) -> Answer {
+        serde_json::from_value(json).unwrap()
+    }
+
+    /// The scripts answer facts; no sentence is made in the page, where the
+    /// window could not translate it.
+    #[test]
+    fn the_app_makes_the_sentences() {
+        let ws = || Action::ConnectWorkspace(Workspace { name: "law-me7lab-1".into(), customer_id: "c".into(), subscription_id: "s".into(), resource_group: "r".into(), region: "x".into() });
+        for action in [Action::IntuneConnection, ws(), Action::UnifiedRbac] {
+            assert!(!script("a", &action).contains("message:"), "{action:?}");
+        }
+        for (action, reply, says) in [
+            (Action::IntuneConnection, json!({"ok": true, "changed": false}), "Microsoft Intune connection was already on."),
+            (Action::IntuneConnection, json!({"ok": true, "changed": true}), "Turned on Microsoft Intune connection."),
+            (ws(), json!({"ok": true, "changed": true, "primary": false}), "Connected workspace law-me7lab-1 to the Defender portal as a secondary workspace."),
+            (ws(), json!({"ok": false, "changed": true}), "Defender accepted the connection but does not list workspace law-me7lab-1 yet. Check again in a few minutes."),
+            (ws(), json!({"ok": false, "status": 403, "error": "HTTP 403"}), "Defender did not make the change. Defender answered with HTTP 403."),
+            (Action::IntuneConnection, json!({"ok": false, "status": 0, "error": "Failed to fetch"}), "Defender did not make the change. The page reported this error: Failed to fetch."),
+            (Action::UnifiedRbac, json!({"ok": false, "activated": ["Mde"], "fields": "a, b"}), "Defender accepted the change but shows no workload as active yet. Check Workload settings in a few minutes. Microsoft Sentinel is activated per workspace in Workload settings."),
+        ] {
+            assert_eq!(said(&action, &answer(reply)), says);
+        }
+    }
+}
+
+#[cfg(test)]
 mod urbac_behaviour {
-    use super::URBAC_SCRIPT;
+    use super::{said, Action, Answer, PRELUDE, URBAC_SCRIPT};
+
+    /// The answer the script gave, as the app says it.
+    fn told(out: &str) -> String {
+        let out: serde_json::Value = serde_json::from_str(out).unwrap();
+        said(&Action::UnifiedRbac, &serde_json::from_value::<Answer>(out["r"].clone()).unwrap())
+    }
 
     /// Runs the script in node against a fake portal. None when node is not installed.
     fn run(pending: &str) -> Option<String> {
@@ -417,11 +543,13 @@ mod urbac_behaviour {
     }
 
     fn run_with(pending: &str, already: &str, refuse: &str) -> Option<String> {
+        let why = PRELUDE.split_once("const __why = ").unwrap().1.split_once(";\n").unwrap().0;
         let harness = format!(r#"
+const __why = {why};
 const calls = []; const enabled = new Set({already}); const refuse = {refuse};
 const __call = async (m, p, b) => {{ calls.push(m + " " + p + (b ? " " + JSON.stringify(b) : ""));
   const w = (p.match(/workload=(\w+)/) || [])[1];
-  if (p.includes("/enablement/")) {{ if (refuse.includes(w)) throw new Error("Defender answered 400."); enabled.add(w); }}
+  if (p.includes("/enablement/")) {{ if (refuse.includes(w)) throw Object.assign(new Error("HTTP 400"), {{ status: 400 }}); enabled.add(w); }}
   if (p.includes("tenantinfo")) return {{ workloads: ["Mde", "Mdo", "Mdi", "Mda"].map(x => ({{ workload: x, isEnabled: enabled.has(x) }})) }};
   if (m === "GET" && p.includes("importedRoleDefinitions")) return {pending}; return {{}}; }};
 const setTimeout = f => f();
@@ -436,6 +564,7 @@ const setTimeout = f => f();
         let Some(out) = run(r#"{ Mde: { roles: [{ id: "1", name: "Tier 1" }] } }"#) else { return };
         assert!(out.contains(r#""ok":false"#), "{out}");
         assert!(!out.contains("enablement"), "must not activate: {out}");
+        assert!(told(&out).starts_with("The app left Defender for Endpoint, Defender for Office 365, Defender for Identity, Defender for Cloud Apps as it was, because"), "{}", told(&out));
     }
 
     #[test]
@@ -446,7 +575,7 @@ const setTimeout = f => f();
             assert!(out.contains(&format!("enablement/?workload={w}")), "{w}: {out}");
         }
         assert!(out.contains(r#""ok":true"#) && out.contains(r#""active":["Mde","Mdo","Mda"]"#), "{out}");
-        assert!(out.contains("Not activated: Defender for Identity (Defender did not accept it: Defender answered 400; usually"), "{out}");
+        assert_eq!(told(&out), "Unified RBAC is active for Defender for Endpoint, Defender for Office 365, Defender for Cloud Apps. The app just turned it on for Defender for Office 365, Defender for Cloud Apps. Defender did not turn it on for Defender for Identity, usually because this tenant's license does not include it. Defender answered with HTTP 400. Microsoft Sentinel is activated per workspace in Workload settings.");
     }
 
     #[test]

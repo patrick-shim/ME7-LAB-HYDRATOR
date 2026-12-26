@@ -182,6 +182,15 @@ async fn each_playbook_shows_its_newest_run_and_its_agents() {
     assert!(sent["id"] == "s-new" && sent["playbook"] == TRIAGE, "the window reads the run's fields beside the playbook's: {sent}");
 }
 
+#[tokio::test]
+async fn a_web_test_that_left_no_report_is_not_shown_as_done() {
+    let protect = find(PROTECT_WEB).unwrap();
+    let api = perception(vec![json!({ "value": [session("s-1", protect.unique, "succeeded", "2026-12-20T00:00:00Z")] })]);
+    api.expect(Method::Get, "sessions/s-1/outputs", 200, json!({ "value": [{ "id": "a", "kind": "summary" }] }));
+    let runs = runs(&api).await.unwrap();
+    assert!(runs[0].run.no_report && run_line(&runs[0]).starts_with("RUN Protect web app | ended without a test report"), "{}", run_line(&runs[0]));
+}
+
 #[test]
 fn an_offer_names_the_cost_before_the_start() {
     let offer = Offer { playbook: POSTURE.into(), targets: vec![], usd_from: 2, usd_to: 10, minutes: 20 };

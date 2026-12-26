@@ -308,6 +308,10 @@ pub(crate) async fn run_in_portal(lab_id: String, step_id: String, app: tauri::A
         Ok(outcome) if outcome.ok => outcome,
         Ok(outcome) => {
             activitylog::write(&lab_id, "portal", &step_id, &format!("Not done: {}", outcome.message));
+            if !outcome.fields.is_empty() {
+                // Names only, never values: they show when Microsoft changed the answer.
+                activitylog::write(&lab_id, "portal", &step_id, &format!(r"defender answer fields: {}", outcome.fields));
+            }
             let _ = state.journal.set_step(&lab_id, &step_id, engine::journal::StepState::WaitingForUser, &outcome.message);
             return Err(format!("{NOT_CONFIRMED}{}", outcome.message));
         }

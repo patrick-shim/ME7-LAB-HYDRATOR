@@ -1,6 +1,7 @@
 //! Perception's own MCP server, which starts a playbook the way the Defender
-//! portal does. Microsoft Graph can make a Run web pen test session too, but
-//! has no way to say it is started by hand, and that session never runs.
+//! portal does. Microsoft Graph can make a Run web pen test or Protect web app
+//! session too, but has no way to say it is started by hand, and the pen test
+//! agent of such a session ends within seconds without testing.
 //!
 //! The app calls four of its tools: `list_playbooks` (what a playbook takes),
 //! `list_sessions`, `list_agent_runs` and `start_session`. It signs in as you, with
@@ -11,7 +12,7 @@ use super::arm::text;
 use crate::api::{Api, ApiError, Method, MCP_VERSION, PERCEPTION_MCP};
 use serde_json::{json, Value};
 
-/// The checks Run web pen test offers; a playbook definition that lists its
+/// The checks of the Web App Pen Test Agent; a playbook definition that lists its
 /// own values wins.
 const ALL_TESTS: [&str; 9] = ["injection", "client-side", "access-control", "auth-session", "server-side", "cloud", "logic-timing", "crypto-encoding", "protocol"];
 

@@ -3,11 +3,10 @@
 //! host, its last Perception run, and the WAF in front of it. From there the
 //! person starts Perception's Run web pen test or Protect web app on a host.
 //!
-//! Protect web app is started through Microsoft Graph
-//! (security/agenticSecurity/sessions), the same API the app reads
-//! Perception's sessions with; it needs Perception.Manage.All. Run web pen
-//! test is started through Perception's MCP server (perception_mcp.rs),
-//! because a session Graph makes for it never runs.
+//! Both are started through Perception's MCP server (perception_mcp.rs). In a
+//! session made through Microsoft Graph the pen test agent ends within
+//! seconds without testing (seen December 2026), so Graph
+//! (security/agenticSecurity/sessions) only reads them here.
 
 use super::arm::text;
 use super::dns::DnsRecord;
@@ -18,10 +17,10 @@ use super::ownership::{self, Proof};
 use super::perception_mcp;
 use super::targets;
 use super::LabContext;
-use crate::api::{Api, ApiError, Method, GRAPH};
+use crate::api::{Api, ApiError, GRAPH};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::Value;
 use std::sync::Mutex;
 use std::time::Duration;
 use tokio::time::{timeout, timeout_at};
@@ -82,7 +81,7 @@ pub struct RunRow {
     pub status_detail: String,
     pub created: String,
     pub modified: String,
-    /// Done, but with no output at all: Perception ended it without testing
+    /// Done, but with no test report: Perception ended it without testing
     /// (its page in the Defender portal says why).
     #[serde(default)]
     pub no_report: bool,
@@ -237,11 +236,18 @@ async fn last_sessions(api: &dyn Api, sessions: Vec<Value>, hosts: &[String]) ->
     last
 }
 
+/// Whether a web playbook's finished session holds no test report.
+/// Perception can call a run done whose test never began, and leaves only its
+/// own short summary of it then.
+pub(super) async fn without_report(api: &dyn Api, id: &str) -> Result<bool, ApiError> {
+    let outputs = api.get(&format!("{GRAPH}/{SESSIONS}/{id}/outputs")).await?;
+    Ok(outputs.get("value").and_then(Value::as_array).is_some_and(|left| left.iter().all(|one| text(one, "/kind") == "summary")))
+}
+
 /// The session as its agents left it, and whether it left a report. False
 /// when an answer is missing: the session's own state still shows.
 async fn details(api: &dyn Api, host: String, mut row: RunRow) -> ((String, RunRow), bool) {
-    let url = |part: &str| format!("{GRAPH}/{SESSIONS}/{}/{part}", row.id);
-    let (agents, outputs) = (url("agentRuns"), url("outputs"));
+    let agents = format!("{GRAPH}/{SESSIONS}/{}/agentRuns", row.id);
     let mut complete = true;
     if row.running() || row.status == "succeeded" {
         match timeout(DETAILS, api.list(&agents)).await {
@@ -251,9 +257,8 @@ async fn details(api: &dyn Api, host: String, mut row: RunRow) -> ((String, RunR
         }
     }
     if row.status == "succeeded" {
-        // A finished run leaves its report as outputs; none means it did not test.
-        match timeout(DETAILS, api.get(&outputs)).await {
-            Ok(Ok(outputs)) => row.no_report = outputs.get("value").and_then(Value::as_array).is_some_and(|v| v.is_empty()),
+        match timeout(DETAILS, without_report(api, &row.id)).await {
+            Ok(Ok(none)) => row.no_report = none,
             _ => complete = false,
         }
     }
@@ -356,19 +361,6 @@ pub async fn targets_only(api: &dyn Api, lab: &LabContext) -> Vec<HostRow> {
     built.into_iter().map(|app| HostRow { host: app.host, origin: app.id.to_owned(), stopped: app.stopped, owner: "unchecked".into(), ..Default::default() }).collect()
 }
 
-/// Perception's playbook id for its unique name.
-async fn playbook_id(api: &dyn Api, unique: &str) -> Result<String, String> {
-    let page = api.get(&format!("{GRAPH}/beta/security/agenticSecurity/playbookDefinitions")).await?;
-    page.get("value")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .find(|p| text(p, "/uniqueName") == unique)
-        .map(|p| text(p, "/id"))
-        .filter(|id| !id.is_empty())
-        .ok_or_else(|| format!("Perception does not offer the playbook {} in this tenant. Check Perception > Playbooks in the Defender portal.", playbook_title(unique)))
-}
-
 pub fn playbook_title(unique: &str) -> &'static str {
     if unique == PROTECT { "Protect web app" } else { "Run web pen test" }
 }
@@ -378,11 +370,6 @@ pub fn playbook_title(unique: &str) -> &'static str {
 /// and those EASM found under them.
 pub fn allowed_host(lab: &LabContext, discovery: Option<&Discovery>, host: &str) -> bool {
     host_list(&lab.options, discovery).iter().any(|(h, _)| h == host) || targets::is_host(&lab.options, host)
-}
-
-/// What the session is given: Protect web app takes the target only.
-pub fn inputs(host: &str) -> Value {
-    json!([{ "kind": "target", "value": host }])
 }
 
 /// What to say when Perception's answer to a start was lost: each run is
@@ -487,27 +474,7 @@ pub async fn start(api: &dyn Api, lab: &LabContext, playbook: &str, host: &str, 
     }
     let _starting = Starting::on(lab, host)?;
     refuse_if_running(api, host).await?;
-    if playbook == PEN_TEST {
-        let session = perception_mcp::start(api, PEN_TEST, playbook_title(PEN_TEST), host).await.map_err(|said| if ownership::refused_for_owner(&said) { ownership::not_verified(host) } else { said })?;
-        return Ok(session_row(&session));
-    }
-    let id = playbook_id(api, playbook).await?;
-    let body = json!({
-        "playbookDefinition@odata.bind": format!("{GRAPH}/beta/security/agenticSecurity/playbookDefinitions/{id}"),
-        "inputs": inputs(host),
-    });
-    let session = api.call(Method::Post, &format!("{GRAPH}/{SESSIONS}"), Some(body)).await.map_err(|e| {
-        let said = e.to_string();
-        if may_have_started(&e) {
-            MAYBE_STARTED.to_owned()
-        } else if ownership::refused_for_owner(&said) {
-            ownership::not_verified(host)
-        } else if e.status() == Some(403) || said.to_ascii_lowercase().contains("forbidden") {
-            format!("Perception refused to start {}: {said} The lab app needs Perception.Manage.All: choose Set up this tenant again on Connect, then Sign in again there.", playbook_title(playbook))
-        } else {
-            format!("Perception did not start {}: {said}", playbook_title(playbook))
-        }
-    })?;
+    let session = perception_mcp::start(api, playbook, playbook_title(playbook), host).await.map_err(|said| if ownership::refused_for_owner(&said) { ownership::not_verified(host) } else { said })?;
     Ok(session_row(&session))
 }
 
@@ -519,6 +486,9 @@ pub async fn session(api: &dyn Api, id: &str) -> Result<RunRow, String> {
     let mut row = session_row(&api.get(&format!("{GRAPH}/{SESSIONS}/{id}")).await?);
     // Without them a session can look done while an agent still works.
     by_agent_runs(&mut row, &api.list(&format!("{GRAPH}/{SESSIONS}/{id}/agentRuns")).await?);
+    if row.status == "succeeded" {
+        row.no_report = without_report(api, id).await?;
+    }
     Ok(row)
 }
 

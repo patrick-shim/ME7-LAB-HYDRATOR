@@ -34,6 +34,10 @@ describe("the runs of the playbooks", () => {
     expect(show(run("a", "running", { statusDetail: "waitingForInput" }))).toContain("Answer it in Perception");
     expect(show(run("a", "succeeded"))).toContain("See the result in Perception");
     expect(show(run("a", "failed"))).toContain("Stopped");
+    const untested = show(run("a", "succeeded", { noReport: true }));
+    expect(untested).toContain("No test report");
+    expect(untested).toContain("so it did not test");
+    expect(untested).not.toContain("Done");
   });
 });
 

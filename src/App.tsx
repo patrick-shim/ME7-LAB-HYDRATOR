@@ -105,7 +105,7 @@ export default function App() {
     if (look.sessionId) notify(t("Perception started Protect against a threat on a new article: {title}", { title: look.article.title }));
   }, []));
   const playbookRuns = usePlaybookRuns(signedIn ? lab.labId : null, page === "playbooks", useCallback((run: PlaybookRun) => {
-    notify(run.status === "succeeded" ? t("{playbook} is done. See the result in Perception.", { playbook: run.playbook }) : t("{playbook} stopped before it was done. See why in Perception.", { playbook: run.playbook }));
+    notify(run.status === "succeeded" && !run.noReport ? t("{playbook} is done. See the result in Perception.", { playbook: run.playbook }) : t("{playbook} stopped before it was done. See why in Perception.", { playbook: run.playbook }));
   }, []));
   const [closing, setClosing] = useState<string | null>(null);
   useEvent<string>("closing-after-run", useCallback(label => setClosing(label), []));
