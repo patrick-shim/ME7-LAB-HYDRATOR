@@ -53,7 +53,21 @@ A desktop app for Windows (x64 and ARM64) and macOS (Apple silicon), its window 
 | Windows, one chip only | [Intel or AMD (x64)](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest/download/ME7-Lab-Hydrator-windows-x64-setup.exe) or [ARM64](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest/download/ME7-Lab-Hydrator-windows-arm64-setup.exe) |
 | Mac with Apple silicon | [ME7-Lab-Hydrator-macos-apple-silicon.dmg](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest/download/ME7-Lab-Hydrator-macos-apple-silicon.dmg) |
 
-The installers are not code-signed yet, so Windows and macOS warn once: choose **Keep anyway** and **Run anyway** on Windows, or run one Terminal line on a Mac. The [install guide](docs/install-for-colleagues.md) shows each click. After that the app updates itself.
+Your computer warns you before it runs the installer, because the installers are not code-signed. That is expected. You get past it once, as shown here, and from then on the app updates itself. The same pictures are in [한국어](docs/quick-start.ko.md#windows에-설치) and [日本語](docs/quick-start.ja.md#windows-へのインストール).
+
+**On Windows**, four clicks:
+
+![Four steps past the Windows warnings: in Edge's downloads choose the three dots, then Keep; open the arrow next to Delete and choose Keep anyway; in Windows protected your PC choose More info; then choose Run anyway](docs/img/windows-first-run.png)
+
+**On a Mac**, drag the app onto Applications, then run one line in Terminal and open the app:
+
+```
+xattr -cr "/Applications/Microsoft ME7 Lab Hydrator.app"
+```
+
+![On a Mac: drag Microsoft ME7 Lab Hydrator onto Applications, then in Terminal run xattr -cr "/Applications/Microsoft ME7 Lab Hydrator.app"; if macOS says the app is damaged, choose Cancel](docs/img/mac-first-run.png)
+
+A button is missing, you use Chrome, or nothing happens? See [If your screen looks different](docs/install-for-colleagues.md#if-your-screen-looks-different).
 
 **2. Connect.** On **Labs**, add the lab tenant. On **Connect**, choose **Set up tenant** once as a Global Administrator, sign in, and pick the subscription.
 
@@ -117,14 +131,11 @@ This overview is also available as [Word](docs/ME7-Lab-Overview.docx) and [PDF](
 
 ## Code signing policy
 
-Windows releases: free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+The installers are not code-signed: Windows shows their publisher as unknown, and Apple has not notarized the Mac app. The [install guide](docs/install-for-colleagues.md#first-run-on-windows) shows how to open them, and what you can rely on instead:
 
-Status: the application to SignPath Foundation is pending, so current Windows installers are not code-signed yet (see the [install guide](docs/install-for-colleagues.md#first-run-on-windows)).
-
-- Committers and reviewers: [Patrick Shim](https://github.com/patrick-shim)
-- Approvers: [Patrick Shim](https://github.com/patrick-shim)
-
-Only installers built by this repository's GitHub Actions release workflow, from the tagged source, are signed, and each signing request is approved by hand. Updates are also signed with the project's own update key, which the app checks before installing anything.
+- Every installer is built by this repository's GitHub Actions release workflow, from the tagged source.
+- Each release lists the checksum of every file in `SHA256SUMS`, so you can [check a download](docs/install-for-colleagues.md#check-the-download).
+- Updates are signed with the project's own update key, which the app checks before it installs anything.
 
 ## Author
 

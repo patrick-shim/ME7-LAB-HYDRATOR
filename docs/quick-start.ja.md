@@ -15,21 +15,34 @@
 このアプリは、Windows 10 または 11 (S モードを除く)、または Apple シリコンの Mac で使えます。さらに詳しい手順は、英語のインストール ガイドの「[Windows での初回起動](install-for-colleagues.md#first-run-on-windows)」と「[Mac](install-for-colleagues.md#on-a-mac)」をご覧ください。
 
 1. [ME7-Lab-Hydrator-windows-setup.exe](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest/download/ME7-Lab-Hydrator-windows-setup.exe) をダウンロードします。1 つのインストーラーで Intel、AMD、ARM の PC に対応しています。このリンクからは常に最新バージョンがダウンロードされます。
-2. インストーラーにはまだコード署名がないため、Edge と Windows がそれぞれ 1 回ずつ警告を表示します。
-   1. Edge のダウンロード一覧でファイルにマウス ポインターを合わせ、**…** (その他のアクション、More actions) を選んでから、**保存 (Keep)** を選びます。
+2. インストーラーにはコード署名がないため、Edge と Windows がそれぞれ 1 回ずつ警告を表示します。これは正常な動作で、図の順に 4 回選ぶだけで進めます。
+
+   ![Windows の警告を進める 4 つの手順: Edge のダウンロード一覧で 3 つの点から保存を選ぶ、削除の横の矢印を開いて保持するを選ぶ、Windows によって PC が保護されましたの画面で詳細情報を選ぶ、実行を選ぶ](img/windows-first-run.ja.png)
+
+   1. Edge のダウンロード一覧でファイルにマウス ポインターを合わせ、**…** (その他のアクション、More actions) を選んでから、**保存 (Keep)** を選びます。一覧を閉じたときは Ctrl+J を押します。
    2. **削除 (Delete)** の横にある矢印を開き、**保持する (Keep anyway)** を選びます。
    3. インストーラーを開きます。**Windows によって PC が保護されました (Windows protected your PC)** と表示されたら、**詳細情報 (More info)** を選びます。
    4. アプリが **ME7-Lab-Hydrator-windows-setup.exe** であることを確認してから、**実行 (Run anyway)** を選びます。
-   これらの警告は Edge と Windows の表示言語で表示されます。画面と照らし合わせられるよう、英語の名前も併記しています。
-   **保持する (Keep anyway)** や **実行 (Run anyway)** が表示されない場合は、この PC のポリシーによって署名のないダウンロードがブロックされています。IT 部門にインストーラーの許可を依頼するか、別のコンピューターを使用してください。
+
+   画面が図と違うときは、次を確認してください。警告は Edge と Windows の表示言語で表示されます。
+
+   | 画面の状態 | 対処 |
+   | --- | --- |
+   | **Windows によって PC が保護されました** の画面に **実行しない (Don't run)** しかない | 先に本文の **詳細情報 (More info)** を選ぶと、**実行 (Run anyway)** が表示されます |
+   | Chrome を使っていて、ダウンロードが止まる | Ctrl+J を押し、ファイルで **不審なファイルをダウンロード (Download suspicious file)** または **未確認のファイルをダウンロード (Download unverified file)** を選びます |
+   | ファイルを開いても何も起こらない | ダウンロード フォルダーでファイルを右クリックして **プロパティ (Properties)** を選び、**許可する (Unblock)** にチェックを入れて **OK** を選んでから、もう一度開きます |
+   | **保持する (Keep anyway)** や **実行 (Run anyway)** が最後まで表示されない | この PC のポリシーによって、署名のないダウンロードがブロックされています。IT 部門にインストーラーの許可を依頼するか、別のコンピューターを使用してください |
+
 3. インストーラーの最初の画面で言語 (English、한국어、日本語) を選びます。インストーラーとアプリのウィンドウは、選んだ言語で表示されます。
 4. 画面に従ってインストーラーを進めます。アプリは自分のユーザー アカウントにのみインストールされます。続いて **PC の準備 (Getting your PC ready)** の画面で、アプリに必要なもの (WebView2。ない場合のみ) と、省略可能な追加機能 2 つ (PowerShell 7 と 2 つの PowerShell モジュール) が追加されます。Windows が管理者の承認を求めるのは PowerShell 7 の場合だけです。PowerShell 7 は省略可能なので、拒否してもかまいません。1 分ほどたつと、チェックが続いている間でも **次へ (Next)** を選べるようになります。
 5. スタート メニューから **Microsoft ME7 Lab Hydrator** を起動します。以降は、アプリが自動的に更新されます。
 
 ## Mac (Apple シリコン) へのインストール
 
+![Mac へのインストール: アプリをアプリケーションにドラッグし、ターミナルで xattr の 1 行を実行。アプリが壊れているという画面が出たらキャンセルを選ぶ](img/mac-first-run.ja.png)
+
 1. [ME7-Lab-Hydrator-macos-apple-silicon.dmg](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest/download/ME7-Lab-Hydrator-macos-apple-silicon.dmg) をダウンロードして開き、**Microsoft ME7 Lab Hydrator** を **アプリケーション (Applications)** にドラッグします。
-2. このアプリはまだ Apple の公証を受けていないため、ダウンロードの印を取り除くまで macOS がブロックします。**ターミナル (Terminal)** (アプリケーション > ユーティリティ) を開き、次の行を 1 回実行します。
+2. このアプリは Apple の公証を受けていないため、ダウンロードの印を取り除くまで macOS がブロックします。**ターミナル (Terminal)** (アプリケーション > ユーティリティ) を開き、次の行を 1 回実行します。
 
    ```
    xattr -cr "/Applications/Microsoft ME7 Lab Hydrator.app"
@@ -37,7 +50,8 @@
 
    アプリをホーム フォルダーの Applications フォルダーに入れた場合は、パスを `~/Applications/"Microsoft ME7 Lab Hydrator.app"` にしてください。
 
-   成功した場合は何も表示されません。その後、アプリを開きます。
+   成功した場合は何も表示されません。その後、アプリを開きます。この行より先にアプリを開いて「壊れているため開けません」と表示されたときは、**ゴミ箱に入れる** ではなく **キャンセル** を選び、この行を実行してください。アプリは壊れていません。
+
    .dmg の代わりに、ターミナルで次の 1 行を実行してインストールすることもできます (`xattr` の手順は不要です)。
 
    ```

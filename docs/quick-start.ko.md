@@ -15,21 +15,34 @@
 이 앱은 Windows 10 또는 11(S 모드 제외)이나 Apple silicon Mac에서 사용할 수 있습니다. 더 자세한 도움말은 영어 설치 안내의 [Windows 첫 실행](install-for-colleagues.md#first-run-on-windows)과 [Mac](install-for-colleagues.md#on-a-mac) 부분을 참고하세요.
 
 1. [ME7-Lab-Hydrator-windows-setup.exe](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest/download/ME7-Lab-Hydrator-windows-setup.exe)를 다운로드합니다. 설치 프로그램 하나로 Intel, AMD, ARM PC를 모두 지원합니다. 이 링크는 항상 최신 버전을 내려받습니다.
-2. 설치 프로그램에 아직 코드 서명이 없어서 Edge와 Windows가 각각 한 번씩 경고합니다.
-   1. Edge의 다운로드 목록에서 파일 위에 마우스를 올리고 **…**(기타 작업, More actions)를 선택한 다음 **유지**(Keep)를 선택합니다.
-   2. **삭제**(Delete) 옆의 화살표를 열고 **그래도 유지**(Keep anyway)를 선택합니다.
+2. 설치 프로그램에 코드 서명이 없어서 Edge와 Windows가 각각 한 번씩 경고합니다. 정상이며, 그림의 순서대로 네 번만 선택하면 됩니다.
+
+   ![Windows 경고를 넘기는 네 단계: Edge 다운로드 목록에서 점 세 개를 누르고 유지 선택, 삭제 옆의 화살표를 열고 그래도 계속 선택, Windows의 PC 보호 창에서 추가 정보 선택, 실행 선택](img/windows-first-run.ko.png)
+
+   1. Edge의 다운로드 목록에서 파일 위에 마우스를 올리고 **…**(추가 작업, More actions)을 선택한 다음 **유지**(Keep)를 선택합니다. 목록을 닫았다면 Ctrl+J를 누르세요.
+   2. **삭제**(Delete) 옆의 화살표를 열고 **그래도 계속**(Keep anyway)을 선택합니다.
    3. 설치 프로그램을 엽니다. **Windows의 PC 보호**(Windows protected your PC) 창이 나타나면 **추가 정보**(More info)를 선택합니다.
    4. 앱 이름이 **ME7-Lab-Hydrator-windows-setup.exe**인지 확인한 다음 **실행**(Run anyway)을 선택합니다.
-   이 경고는 Edge와 Windows의 표시 언어로 나타납니다. 영어 이름을 함께 적어 두었으니 화면과 맞춰 보세요.
-   **그래도 유지**(Keep anyway)나 **실행**(Run anyway)이 보이지 않나요? 이 PC의 정책이 서명되지 않은 다운로드를 차단하고 있는 것입니다. IT 부서에 설치 프로그램을 허용해 달라고 요청하거나 다른 컴퓨터를 사용하세요.
+
+   화면이 그림과 다르면 다음을 확인하세요. 경고는 Edge와 Windows의 표시 언어로 나타납니다.
+
+   | 이렇게 보이면 | 이렇게 하세요 |
+   | --- | --- |
+   | **Windows의 PC 보호** 창에 **실행 안 함**(Don't run) 단추만 있음 | 본문의 **추가 정보**(More info) 링크를 먼저 선택하면 **실행**(Run anyway)이 나타납니다 |
+   | Chrome을 쓰는데 다운로드가 멈춤 | Ctrl+J를 누르고 파일에서 **의심스러운 파일 다운로드**(Download suspicious file)나 **확인되지 않은 파일 다운로드**(Download unverified file)를 선택합니다 |
+   | 파일을 열어도 아무 일도 일어나지 않음 | 다운로드 폴더에서 파일을 마우스 오른쪽 단추로 클릭하고 **속성**(Properties)을 선택한 다음, **차단 해제**(Unblock)를 선택하고 **확인**을 누른 뒤 다시 엽니다 |
+   | **그래도 계속**(Keep anyway)이나 **실행**(Run anyway)이 끝까지 나오지 않음 | 이 PC의 정책이 서명되지 않은 다운로드를 차단하고 있습니다. IT 부서에 설치 프로그램을 허용해 달라고 요청하거나 다른 컴퓨터를 사용하세요 |
+
 3. 설치 프로그램의 첫 화면에서 언어를 고릅니다: English, 한국어, 日本語. 설치 프로그램과 앱 창 모두 여기서 고른 언어로 표시됩니다.
 4. 설치 프로그램의 안내에 따라 진행합니다. 앱은 현재 사용자 계정에만 설치됩니다. 이어서 **PC 준비**(Getting your PC ready) 단계에서 앱에 필요한 구성 요소(없는 경우 WebView2)와 선택 사항인 추가 항목 두 가지(PowerShell 7과 PowerShell 모듈 두 개)를 설치합니다. Windows가 관리자 승인을 요청하는 것은 선택 사항인 PowerShell 7뿐이므로 거부해도 됩니다. 1분쯤 지나면 점검이 계속되는 동안에도 **다음**(Next)을 선택할 수 있습니다.
 5. 시작 메뉴에서 **Microsoft ME7 Lab Hydrator**를 시작합니다. 그 후로는 앱이 스스로 업데이트됩니다.
 
 ## Mac(Apple silicon)에 설치
 
+![Mac에 설치: 앱을 응용 프로그램으로 끌어다 놓고, 터미널에서 xattr 한 줄을 실행. 앱이 손상되었다는 창이 나오면 취소 선택](img/mac-first-run.ko.png)
+
 1. [ME7-Lab-Hydrator-macos-apple-silicon.dmg](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest/download/ME7-Lab-Hydrator-macos-apple-silicon.dmg)를 다운로드하여 열고, **Microsoft ME7 Lab Hydrator**를 **응용 프로그램**(Applications)으로 끌어다 놓습니다.
-2. 앱이 아직 Apple의 공증을 받지 않아서, 다운로드 표시를 제거할 때까지 macOS가 앱 실행을 차단합니다. **터미널**(Terminal)을 열고(응용 프로그램 > 유틸리티) 다음 명령을 한 번 실행합니다.
+2. 앱이 Apple의 공증을 받지 않아서, 다운로드 표시를 제거할 때까지 macOS가 앱 실행을 차단합니다. **터미널**(Terminal)을 열고(응용 프로그램 > 유틸리티) 다음 명령을 한 번 실행합니다.
 
    ```
    xattr -cr "/Applications/Microsoft ME7 Lab Hydrator.app"
@@ -37,7 +50,8 @@
 
    앱을 홈 폴더의 Applications 폴더에 넣었다면 경로를 `~/Applications/"Microsoft ME7 Lab Hydrator.app"`으로 바꾸세요.
 
-   제대로 실행되면 아무것도 출력되지 않습니다. 그런 다음 앱을 엽니다.
+   제대로 실행되면 아무것도 출력되지 않습니다. 그런 다음 앱을 엽니다. 이 명령보다 먼저 앱을 열어서 "손상되었기 때문에 열 수 없습니다"라는 창이 나왔다면 **휴지통으로 이동**이 아니라 **취소**를 선택하고 이 명령을 실행하세요. 앱은 손상되지 않았습니다.
+
    .dmg 대신 터미널 명령 한 줄로 설치할 수도 있습니다(`xattr` 단계가 필요 없습니다).
 
    ```

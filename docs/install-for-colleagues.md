@@ -8,50 +8,72 @@
 
 You don't need any developer tools. You also need a Windows 10 or 11 PC (Intel, AMD or ARM; one installer covers them all), or a Mac with Apple silicon.
 
-## Install
+## Download
 
-1. Download the installer for your PC. These links always give the newest version:
-   - Windows (Intel, AMD or ARM; it picks the right version for your PC): https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest/download/ME7-Lab-Hydrator-windows-setup.exe
-   - Mac with Apple silicon: https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest/download/ME7-Lab-Hydrator-macos-apple-silicon.dmg
+These links always give the newest version:
 
-   Release notes and checksums: https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest. Run the file you downloaded.
-2. Edge and Windows each warn about the download once, because the installer is not code-signed yet (signing through SignPath Foundation is on its way). Follow [First run on Windows](#first-run-on-windows) below: **Keep → Keep anyway** in Edge, then **More info → Run anyway** in Windows. **On a Mac, follow [On a Mac](#on-a-mac) below instead.**
-3. Click through the installer. Its first screen asks for a language: English, 한국어 (Korean) or 日本語 (Japanese). The installer's pages and the app's window use the one you pick; you can change the window's language later under **App settings** in the app's left menu. The installer installs the app for your user only, and nothing that is missing on the PC stops it part-way. Then it gets your PC ready, so you don't install anything else:
-   - The **Microsoft Edge WebView2** runtime, which draws the app's window, if your PC lacks it (rare on Windows 11). It is the only one the app needs. Microsoft's WebView2 installer comes inside the setup; if it cannot add the runtime, the last page says how to get it and does not start the app.
-   - **PowerShell 7** (optional), the latest long-term release, if it is missing or older than 7.2. Windows asks for administrator approval for this one step, once; if you decline, the app uses the Windows PowerShell that comes with Windows. The app uses PowerShell only to read the Purview settings itself.
-   - The **Microsoft Graph** and **Exchange Online** PowerShell modules, for your user only, if they are missing. They come from the package feed your PC is set up with: your organisation's own feed first when it has one, the public PowerShell Gallery otherwise. Both are optional, and the app works without them.
+- **Windows** (Intel, AMD or ARM; it picks the right version for your PC): https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest/download/ME7-Lab-Hydrator-windows-setup.exe
+- **Mac with Apple silicon**: https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest/download/ME7-Lab-Hydrator-macos-apple-silicon.dmg
 
-   After copying the app, the installer shows **Getting your PC ready** with one row for each of these: a spinner while it works, then a tick or a cross with the reason. Each install is checked afterwards (PowerShell 7 must start, each module must load) and tried up to three times. **Try again** repeats what failed, **Open the log** shows the details, and you can always finish: after a minute **Next** works while the check carries on, and the app's **This computer** check picks up anything left. After 25 minutes the page stops waiting and says setup is still working in the background (an administrator prompt may be waiting behind another window); finish, and the app checks again when it starts.
+Release notes and checksums: https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest.
 
-   The installer's details list what it found and did, and so do `install.log` and `prerequisites.log` in `%LOCALAPPDATA%\ME7LabHydrator\logs`. To skip these checks, run the installer with `/NOPREREQS`. Silent installs (`/S`) never show the administrator prompt: they add WebView2 when it is missing and the modules, never PowerShell 7. To check again later without reinstalling, run `& "$env:LOCALAPPDATA\Microsoft ME7 Lab Hydrator\me7lab.cmd" prereqs` in PowerShell (add `--check-only` to only look); it ends with `READY` or what is still missing. The modules are optional, so a blocked PowerShell Gallery still ends with `READY`.
-4. Start **Microsoft ME7 Lab Hydrator** from the Start menu.
-
-**You install once.** From then on the app updates itself: when it starts and no lab run is going on, it installs the newest published version and restarts, then shows what changed. It installs only an update signed with the project's update key, and a download that fails installs nothing. While the app stays open it retries a failed check a few times and looks again every 6 hours, and installs at the next start (or at once with **Check for updates**), never in the middle of your work. When it cannot update by itself, it offers **Download the newest version**. Your labs, sign-ins and logs stay as they are. To stay on a version, untick **Install updates automatically** under **App settings** (or `cli update --auto off`).
-
-**Installing while a lab runs.** If a Hydrate, Dehydrate or cleanup is still working, in the window or the command line, the installer and the uninstaller say so and ask first: choose **No**, let the run finish, then run the setup again. A silent (`/S`) or passive (`/P`) install or uninstall stops instead and changes nothing. The installer then exits with code 5; the uninstaller does too only when started as `uninstall.exe /S _?=<install folder>`, because otherwise it hands over to a copy of itself and returns at once. Automatic updates never install during a run. A note left by a run that crashed is cleared without asking.
-
-**Uninstalling.** Uninstall from **Settings > Apps**. Uninstalling never changes the tenant, so dehydrate a lab you no longer want first. If you choose to delete the app's data, the uninstaller first forgets the sign-ins kept on this computer, then asks before it deletes your labs: their record of changes is what Dehydrate uses, so keep them while a lab is still built, and a new install continues them. A silent or passive uninstall with `/DELETEAPPDATA` keeps the labs unless you also pass `/DELETELABS`.
-
-## This computer
-
-**Check this computer**, under **This computer** on the **Readiness** page, checks what the app needs on this computer: whether it reaches Microsoft's sign-in, Microsoft Graph and Azure Resource Manager (required), the PowerShell Gallery and GitHub (optional), and the optional PowerShell 7 and the Microsoft.Graph.Authentication and ExchangeOnlineManagement modules. **Fix everything** adds what is missing; on Windows, PowerShell 7 has its own **Install** button, because Windows asks for administrator approval. A network row counts only the service's own answer: when a proxy or firewall answers in its place, the row says so and names the address to ask IT to allow. When this computer gets its proxy from an auto-configuration (PAC) script, which the app cannot use, see [Support](support.md#a-proxy-auto-configuration-pac-script). The check opens by itself at start only when something required is missing.
+Your computer warns you before it runs the file, because the installers are not code-signed. That is expected, and it happens once: the app updates itself after that. Go on with [Windows](#first-run-on-windows) or [Mac](#on-a-mac).
 
 ## First run on Windows
 
-Until the installer is code-signed, Edge and Windows each warn about it once. To get past both:
+Edge asks first, when the download ends. Windows asks once more, when you open the file. Four clicks get you past both:
 
-![Four steps to open the Windows installer: in Edge's downloads choose Keep, then Keep anyway; in Windows protected your PC choose More info, then Run anyway](img/windows-first-run.png)
+![Four steps past the Windows warnings: in Edge's downloads choose the three dots, then Keep; open the arrow next to Delete and choose Keep anyway; in Windows protected your PC choose More info; then choose Run anyway](img/windows-first-run.png)
 
-1. In Edge's downloads, point at the file and choose **…** (More actions), then **Keep**.
-2. In **Make sure you trust ME7-Lab-Hydrator-windows-setup.exe before you open it**, open the arrow next to **Delete** and choose **Keep anyway**. Older versions of Edge show **Show more → Keep anyway** instead.
-3. Open the installer. When **Windows protected your PC** appears, choose **More info**.
+1. In Edge's downloads, point at the file and choose **…** (More actions), then **Keep**. If the list is closed, press Ctrl+J.
+2. In **Make sure you trust ME7-Lab-Hydrator-windows-setup.exe before you open it**, open the arrow next to **Delete** and choose **Keep anyway**.
+3. Open the installer from the downloads list or your Downloads folder. When **Windows protected your PC** appears, choose **More info**.
 4. Check that the app is **ME7-Lab-Hydrator-windows-setup.exe**, then choose **Run anyway**.
+
+The warnings are in the language of Edge and Windows. The same pictures with the Korean and Japanese buttons are in the quick starts: [한국어](quick-start.ko.md#windows에-설치), [日本語](quick-start.ja.md#windows-へのインストール).
+
+### If your screen looks different
+
+| What you see | What to do |
+| --- | --- |
+| The download ends without a warning | Go on with step 3 |
+| Edge shows **Show more** instead of the arrow next to **Delete** (older versions) | Choose **Show more**, then **Keep anyway** |
+| You use Chrome, and it holds the download back | Press Ctrl+J. On the file, choose **Download suspicious file** or **Download unverified file**, whichever Chrome offers |
+| **Windows protected your PC** has only the button **Don't run** | Choose the link **More info** in the text first; **Run anyway** appears after that |
+| Nothing happens when you open the file, or you closed the warning | Right-click the file in your Downloads folder, choose **Properties**, tick **Unblock**, choose **OK**, and open it again |
+| Still no **Keep anyway**, or no **Run anyway** after **More info** | A policy on this PC blocks unsigned downloads (SmartScreen set so that its warnings cannot be bypassed), and there is no way past it on that PC. Ask IT to allow the installer, or use another computer |
+| Windows says Smart App Control blocked the app | Smart App Control has no exception for one app. Use another computer |
+| Windows says it runs only apps from the Microsoft Store | The PC is in S mode. Use another computer, or switch out of S mode, which is free but cannot be undone (Settings, under Activation) |
+| Windows asks **Do you want to allow this app to make changes to your device?** | This is for PowerShell 7 only, which is optional. **No** is fine |
+
+### Check the download
+
+To make sure the file is the one from the release, compare its checksum with the line for it in `SHA256SUMS` on the [release page](https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest). In PowerShell:
+
+```
+Get-FileHash "$HOME\Downloads\ME7-Lab-Hydrator-windows-setup.exe"
+```
+
+On a Mac, in Terminal: `shasum -a 256 ~/Downloads/ME7-Lab-Hydrator-macos-apple-silicon.dmg`.
+
+### What the installer does
+
+Click through the installer. Its first screen asks for a language: English, 한국어 (Korean) or 日本語 (Japanese). The installer's pages and the app's window use the one you pick; you can change the window's language later under **App settings** in the app's left menu. The installer installs the app for your user only, and nothing that is missing on the PC stops it part-way. Then it gets your PC ready, so you don't install anything else:
+- The **Microsoft Edge WebView2** runtime, which draws the app's window, if your PC lacks it (rare on Windows 11). It is the only one the app needs. Microsoft's WebView2 installer comes inside the setup; if it cannot add the runtime, the last page says how to get it and does not start the app.
+- **PowerShell 7** (optional), the latest long-term release, if it is missing or older than 7.2. Windows asks for administrator approval for this one step, once; if you decline, the app uses the Windows PowerShell that comes with Windows. The app uses PowerShell only to read the Purview settings itself.
+- The **Microsoft Graph** and **Exchange Online** PowerShell modules, for your user only, if they are missing. They come from the package feed your PC is set up with: your organisation's own feed first when it has one, the public PowerShell Gallery otherwise. Both are optional, and the app works without them.
+
+After copying the app, the installer shows **Getting your PC ready** with one row for each of these: a spinner while it works, then a tick or a cross with the reason. Each install is checked afterwards (PowerShell 7 must start, each module must load) and tried up to three times. **Try again** repeats what failed, **Open the log** shows the details, and you can always finish: after a minute **Next** works while the check carries on, and the app's **This computer** check picks up anything left. After 25 minutes the page stops waiting and says setup is still working in the background (an administrator prompt may be waiting behind another window); finish, and the app checks again when it starts.
+
+The installer's details list what it found and did, and so do `install.log` and `prerequisites.log` in `%LOCALAPPDATA%\ME7LabHydrator\logs`. To skip these checks, run the installer with `/NOPREREQS`. Silent installs (`/S`) never show the administrator prompt: they add WebView2 when it is missing and the modules, never PowerShell 7. To check again later without reinstalling, run `& "$env:LOCALAPPDATA\Microsoft ME7 Lab Hydrator\me7lab.cmd" prereqs` in PowerShell (add `--check-only` to only look); it ends with `READY` or what is still missing. The modules are optional, so a blocked PowerShell Gallery still ends with `READY`.
+
+Then start **Microsoft ME7 Lab Hydrator** from the Start menu.
 
 ## On a Mac
 
 The Mac app is signed, but not by an Apple Developer ID, and it is not notarized by Apple. Your browser marks every file it downloads as "downloaded from the internet", and macOS blocks a marked app that Apple has not notarized. So the Terminal line in step 2 is required on every Mac, once per download. After that the app opens normally.
 
-![Two steps on a Mac: drag Microsoft ME7 Lab Hydrator onto Applications in the disk image window, then in Terminal run xattr -cr "/Applications/Microsoft ME7 Lab Hydrator.app"](img/mac-first-run.png)
+![On a Mac: drag Microsoft ME7 Lab Hydrator onto Applications, then in Terminal run xattr -cr "/Applications/Microsoft ME7 Lab Hydrator.app"; if macOS says the app is damaged, choose Cancel](img/mac-first-run.png)
 
 1. Open the `.dmg` you downloaded. Its window shows the app on the left and the Applications folder on the right: drag the app onto **Applications**. If Applications still has **E7 Lab Hydrator**, the app's name before 1.0.62, quit it first and drag it to the Trash: your labs, settings and sign-ins move to the new app.
 2. Open **Terminal** (Applications > Utilities) and run this one line:
@@ -100,6 +122,17 @@ Logs and settings are in `~/Library/Application Support/ME7LabHydrator`.
 3. Drag **Microsoft ME7 Lab Hydrator** from Applications (or Applications in your home folder) to the Trash.
 4. To remove its data too, delete `~/Library/Application Support/ME7LabHydrator`. It holds your labs' record of changes, which Dehydrate uses: keep it while a lab is still built, and a new install continues those labs. macOS keeps the window's web data under the app's ID in `~/Library/WebKit/com.me7labs.hydrator` and `~/Library/Caches/com.me7labs.hydrator`; delete those folders too if they are there.
 
+## Updating and uninstalling
+
+**You install once.** From then on the app updates itself: when it starts and no lab run is going on, it installs the newest published version and restarts, then shows what changed. It installs only an update signed with the project's update key, and a download that fails installs nothing. While the app stays open it retries a failed check a few times and looks again every 6 hours, and installs at the next start (or at once with **Check for updates**), never in the middle of your work. When it cannot update by itself, it offers **Download the newest version**. Your labs, sign-ins and logs stay as they are. To stay on a version, untick **Install updates automatically** under **App settings** (or `cli update --auto off`).
+
+**Installing while a lab runs.** If a Hydrate, Dehydrate or cleanup is still working, in the window or the command line, the installer and the uninstaller say so and ask first: choose **No**, let the run finish, then run the setup again. A silent (`/S`) or passive (`/P`) install or uninstall stops instead and changes nothing. The installer then exits with code 5; the uninstaller does too only when started as `uninstall.exe /S _?=<install folder>`, because otherwise it hands over to a copy of itself and returns at once. Automatic updates never install during a run. A note left by a run that crashed is cleared without asking.
+
+**Uninstalling.** Uninstall from **Settings > Apps**. Uninstalling never changes the tenant, so dehydrate a lab you no longer want first. If you choose to delete the app's data, the uninstaller first forgets the sign-ins kept on this computer, then asks before it deletes your labs: their record of changes is what Dehydrate uses, so keep them while a lab is still built, and a new install continues them. A silent or passive uninstall with `/DELETEAPPDATA` keeps the labs unless you also pass `/DELETELABS`.
+
+## This computer
+
+**Check this computer**, under **This computer** on the **Readiness** page, checks what the app needs on this computer: whether it reaches Microsoft's sign-in, Microsoft Graph and Azure Resource Manager (required), the PowerShell Gallery and GitHub (optional), and the optional PowerShell 7 and the Microsoft.Graph.Authentication and ExchangeOnlineManagement modules. **Fix everything** adds what is missing; on Windows, PowerShell 7 has its own **Install** button, because Windows asks for administrator approval. A network row counts only the service's own answer: when a proxy or firewall answers in its place, the row says so and names the address to ask IT to allow. When this computer gets its proxy from an auto-configuration (PAC) script, which the app cannot use, see [Support](support.md#a-proxy-auto-configuration-pac-script). The check opens by itself at start only when something required is missing.
 
 ## First run (about 10 minutes, plus waiting time for the VM)
 
@@ -116,7 +149,7 @@ When you're finished with the lab, use **Dehydrate**. It removes everything the 
 
 ## If something goes wrong
 
-- **Edge has no Keep anyway, or Windows has no Run anyway** (only **Don't run**): a policy on this PC blocks unsigned downloads (SmartScreen set so that its warnings cannot be bypassed, or Smart App Control), and there is no way past it on that PC. Ask IT to allow the installer, or use another computer. A PC in Windows S mode runs only apps from the Microsoft Store and cannot run the installer at all; switching out of S mode is free but cannot be undone (Settings, under Activation).
+- **Edge or Windows does not let you keep or run the installer**: see [If your screen looks different](#if-your-screen-looks-different).
 - **The installer finished but the app does not open, or something on Getting your PC ready failed**: `install.log` and `prerequisites.log` in `%LOCALAPPDATA%\ME7LabHydrator\logs` say what happened. In the app, **Readiness** > **Check this computer** > **Save diagnostics** puts them in one zip to send, no lab needed.
 - **A module shows a cross, or Windows Security says the PowerShell Gallery is blocked**: your organisation blocks the public Gallery. The app installs the modules from your organisation's own package feed when your PC has one (in PowerShell, `Get-PSRepository` lists it), so open **Readiness > Check this computer** and choose **Fix everything** again. If no feed is listed, ask IT for the approved source: the app never adds the PowerShell Gallery back to a PC where it was removed. The app works without the modules: tenant setup needs none, and the Purview step reads its settings directly.
 - **The app says your organisation's PowerShell policy blocks its scripts**: only the optional Purview check is affected. Confirm the Purview step in the portal instead (the step lists what to turn on). Tenant setup and the lab do not use PowerShell.

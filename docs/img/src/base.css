@@ -27,7 +27,8 @@
 }
 * { box-sizing: border-box; margin: 0; padding: 0; }
 html, body { background: var(--paper); }
-body { font-family: "Barlow SC", "Segoe UI", sans-serif; color: var(--ink); font-size: 17px; line-height: 1.35; -webkit-font-smoothing: antialiased; }
+:lang(ja) body, body:lang(ja) { font-family: "Barlow SC", "Segoe UI", "Noto Sans CJK JP", sans-serif; }
+body { font-family: "Barlow SC", "Segoe UI", "Noto Sans CJK KR", sans-serif; color: var(--ink); font-size: 17px; line-height: 1.35; -webkit-font-smoothing: antialiased; }
 #frame { width: 1600px; padding: 44px 48px 40px; background: var(--paper); position: relative; }
 h1 { font-size: 40px; font-weight: 700; letter-spacing: -0.2px; line-height: 1.1; }
 .lede { color: var(--muted); font-size: 19px; margin-top: 8px; max-width: 1240px; }

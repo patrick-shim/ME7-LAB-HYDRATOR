@@ -95,9 +95,9 @@ Assets are named `ME7-Lab-Hydrator-<version>-windows-setup.exe` (one installer f
 - `tauri build` itself, locally and in the release, makes no update signature and needs no key.
 - Debug builds (`npm run desktop`) never check for updates.
 
-**Code signing.** The release build signs the installers as soon as the settings exist, and skips signing without them:
+**Code signing.** The installers are not code-signed today. The release build signs them as soon as one of these settings exists, and skips signing without it:
 
-- **Windows, SignPath Foundation** (see the README's Code signing policy). In the repository's **Settings > Secrets and variables > Actions**: the secret `SIGNPATH_API_TOKEN` (a SignPath user with the Submitter role), and the variables `SIGNPATH_ORGANIZATION_ID`, `SIGNPATH_PROJECT_SLUG`, `SIGNPATH_POLICY_SLUG` and, if the project has more than one, `SIGNPATH_ARTIFACT_CONFIGURATION_SLUG`. The artifact configuration on SignPath signs the one installer inside the zip GitHub hands over:
+- **Windows, through SignPath.** In the repository's **Settings > Secrets and variables > Actions**: the secret `SIGNPATH_API_TOKEN` (a SignPath user with the Submitter role), and the variables `SIGNPATH_ORGANIZATION_ID`, `SIGNPATH_PROJECT_SLUG`, `SIGNPATH_POLICY_SLUG` and, if the project has more than one, `SIGNPATH_ARTIFACT_CONFIGURATION_SLUG`. The artifact configuration on SignPath signs the one installer inside the zip GitHub hands over:
 
   ```xml
   <artifact-configuration xmlns="http://signpath.io/artifact-configuration/v1">

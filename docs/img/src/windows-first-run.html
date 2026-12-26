@@ -16,37 +16,86 @@
   .button { padding: 9px 18px; border-radius: 6px; display: inline-block; }
   .red { background: #c42b1c; }
   .red h2 { font-weight: 400; font-size: 38px; position: absolute; left: 30px; top: 36px; }
+  :lang(ja) .red h2 { font-size: 31px; }
   .red > p, .red dl { position: absolute; left: 30px; }
   .red dl { display: grid; grid-template-columns: 110px 1fr; row-gap: 8px; font-size: 17px; }
   .red .x { position: absolute; right: 0; top: 0; width: 48px; height: 40px; background: #fff; color: #222; text-align: center; font-size: 26px; line-height: 38px; }
   .red .run { position: absolute; bottom: 26px; right: 28px; display: flex; gap: 14px; }
+  .where { position: absolute; left: 22px; bottom: 16px; color: #b8b8b8; font-size: 15px; }
   .red .run span { background: #fff; color: #1b1b1b; padding: 10px 26px; font-size: 17px; }
 </style></head>
-<body><div id="frame">
-  <section><div class="title"><span class="num">1</span><div><p>In the browser's downloads, choose <b>…</b> then <b>Keep</b></p><small>Edge holds the installer back because few people have downloaded it yet.</small></div></div>
-    <div class="screen"><div class="card" style="inset:22px"><p style="font-size:21px;font-weight:600;padding:20px 22px">Downloads</p>
-      <div style="margin:0 20px;background:#333;border-radius:6px;padding:16px 18px;display:flex;gap:16px;align-items:flex-start">
-        <svg width="28" height="28" viewBox="0 0 28 28" style="flex:none"><circle cx="14" cy="14" r="12" fill="none" stroke="#f2c94c" stroke-width="2"/><path d="M14 7.5v8" stroke="#f2c94c" stroke-width="2.4" stroke-linecap="round"/><circle cx="14" cy="20" r="1.5" fill="#f2c94c"/></svg>
-        <p style="font-weight:600;flex:1">ME7-Lab-Hydrator-windows-setup.exe isn't commonly downloaded. Make sure you trust ME7-Lab-Hydrator-windows-setup.exe before you open it.</p>
-        <span class="button" style="background:#414141;padding:5px 12px">…</span></div>
-      <div class="menu"><p class="mark">Keep</p><p>Report this file as safe</p><p>Learn more</p><p>Copy download link</p></div></div></div></section>
-  <section><div class="title"><span class="num">2</span><div><p>Open the arrow next to <b>Delete</b> and choose <b>Keep anyway</b></p><small>The installer is now saved in your Downloads folder.</small></div></div>
-    <div class="screen"><div class="card" style="inset:26px 34px;padding:22px 26px">
-      <p style="font-size:21px;font-weight:600;line-height:1.25;display:flex;gap:12px"><svg width="24" height="24" viewBox="0 0 24 24" style="flex:none"><path d="M12 3 22 21H2Z" fill="none" stroke="#f2c94c" stroke-width="2" stroke-linejoin="round"/><path d="M12 10v5" stroke="#f2c94c" stroke-width="2" stroke-linecap="round"/><circle cx="12" cy="18" r="1.2" fill="#f2c94c"/></svg>Make sure you trust ME7-Lab-Hydrator-windows-setup.exe before you open it</p>
-      <p style="margin-top:12px;color:#d0d0d0">Microsoft Defender SmartScreen couldn't verify if this file is safe because it isn't commonly downloaded. Make sure you trust the file you're downloading or its source before you open it.</p>
-      <p style="margin-top:12px;color:#d0d0d0">Name: ME7-Lab-Hydrator-windows-setup.exe<br>Publisher: Unknown</p>
-      <p style="margin-top:12px;color:#8ab4ff;font-weight:600;line-height:1.8">Report this app as safe<br>Learn more</p>
-      <span class="button mark" style="position:absolute;right:26px;bottom:78px;width:204px;background:#333">Keep anyway</span>
-      <span class="button" style="position:absolute;right:154px;bottom:22px;background:#383838;border:1px solid #555">Cancel</span>
-      <span class="button" style="position:absolute;right:26px;bottom:22px;background:#e6e8f4;color:#1b1b1b">Delete&ensp;|&ensp;<svg width="12" height="8" viewBox="0 0 12 8"><path d="m1 1 5 5 5-5" fill="none" stroke="#1b1b1b" stroke-width="2"/></svg></span></div></div></section>
-  <section><div class="title"><span class="num">3</span><div><p>Open the installer and choose <b>More info</b></p><small>Windows shows this for apps that are not code-signed yet.</small></div></div>
-    <div class="screen red"><span class="x">×</span><h2>Windows protected your PC</h2>
-      <p style="top:104px;font-size:18px">Microsoft Defender SmartScreen prevented an unrecognized app from<br>starting. Running this app might put your PC at risk.</p>
-      <p class="mark" style="top:160px;padding:3px 8px;font-size:18px;text-decoration:underline">More info</p>
-      <div class="run"><span>Don't run</span></div></div></section>
-  <section><div class="title"><span class="num">4</span><div><p>Check the app name, then choose <b>Run anyway</b></p><small>The installer starts and picks the version for your PC's processor.</small></div></div>
-    <div class="screen red"><span class="x">×</span><h2>Windows protected your PC</h2>
-      <p style="top:104px;font-size:18px">Microsoft Defender SmartScreen prevented an unrecognized app from<br>starting. Running this app might put your PC at risk.</p>
-      <dl style="top:176px"><dt>App:</dt><dd>ME7-Lab-Hydrator-windows-setup.exe</dd><dt>Publisher:</dt><dd>Unknown publisher</dd></dl>
-      <div class="run"><span class="mark">Run anyway</span><span>Don't run</span></div></div></section>
-</div></body></html>
+<body><div id="frame"></div>
+<script>
+// One picture per language. Each text is what Edge and Windows show in that
+// language; the step titles name the same buttons.
+const file = "ME7-Lab-Hydrator-windows-setup.exe";
+const texts = {
+  en: {
+    t1: "In the browser's downloads, choose <b>…</b> then <b>Keep</b>", s1: "Edge holds the installer back because few people have downloaded it yet.",
+    downloads: "Downloads", uncommon: `${file} isn't commonly downloaded. Make sure you trust ${file} before you open it.`,
+    keep: "Keep", safe: "Report this file as safe", more: "Learn more", copy: "Copy download link", where: "Closed the list? Press Ctrl+J.",
+    t2: "Open the arrow next to <b>Delete</b> and choose <b>Keep anyway</b>", s2: "The installer is now saved in your Downloads folder.",
+    trust: `Make sure you trust ${file} before you open it`,
+    verify: "Microsoft Defender SmartScreen couldn't verify if this file is safe because it isn't commonly downloaded. Make sure you trust the file you're downloading or its source before you open it.",
+    name: "Name", publisher: "Publisher", unknown: "Unknown", safeApp: "Report this app as safe", anyway: "Keep anyway", cancel: "Cancel", del: "Delete",
+    t3: "Open the installer and choose <b>More info</b>", s3: "Windows shows this for apps that are not code-signed.",
+    title: "Windows protected your PC", blocked: "Microsoft Defender SmartScreen prevented an unrecognized app from starting. Running this app might put your PC at risk.",
+    info: "More info", dont: "Don't run",
+    t4: "Check the app name, then choose <b>Run anyway</b>", s4: "The installer starts and picks the version for your PC's processor.",
+    app: "App:", by: "Publisher:", nobody: "Unknown publisher", run: "Run anyway",
+  },
+  ko: {
+    t1: "다운로드 목록에서 <b>…</b>을 누르고 <b>유지</b>를 선택", s1: "아직 받은 사람이 적은 파일이라 Edge가 설치 파일을 잡아 둡니다.",
+    downloads: "다운로드", uncommon: `${file}은(는) 일반적으로 다운로드되지 않습니다. 열기 전에 ${file}을(를) 신뢰하는지 확인합니다.`,
+    keep: "유지", safe: "이 파일을 안전한 것으로 보고", more: "자세히 알아보기", copy: "다운로드 링크 복사", where: "목록을 닫았다면 Ctrl+J를 누르세요.",
+    t2: "<b>삭제</b> 옆의 화살표를 열고 <b>그래도 계속</b>을 선택", s2: "이제 설치 파일이 다운로드 폴더에 저장됩니다.",
+    trust: `열기 전에 ${file}을(를) 신뢰할 수 있는지 확인합니다.`,
+    verify: "이 파일이 일반적으로 다운로드되지 않기 때문에 Microsoft Defender SmartScreen은 이 파일이 안전한지 확인할 수 없습니다. 다운로드 중인 파일이나 파일을 열기 전에 출처를 신뢰할 수 있는지 확인합니다.",
+    name: "이름", publisher: "게시자", unknown: "알 수 없음", safeApp: "이 앱을 안전한 것으로 보고", anyway: "그래도 계속", cancel: "취소", del: "삭제",
+    t3: "설치 파일을 열고 <b>추가 정보</b>를 선택", s3: "코드 서명이 없는 앱에 Windows가 보여 주는 화면입니다.",
+    title: "Windows의 PC 보호", blocked: "Microsoft Defender SmartScreen에서 인식할 수 없는 앱의 시작을 차단했습니다. 이 앱을 실행하면 PC가 위험에 노출될 수 있습니다.",
+    info: "추가 정보", dont: "실행 안 함",
+    t4: "앱 이름을 확인하고 <b>실행</b>을 선택", s4: "설치 프로그램이 시작되고, PC의 프로세서에 맞는 버전을 고릅니다.",
+    app: "앱:", by: "게시자:", nobody: "알 수 없는 게시자", run: "실행",
+  },
+  ja: {
+    t1: "ダウンロード一覧で <b>…</b> を選び、<b>保存</b> を選ぶ", s1: "ダウンロードした人がまだ少ないため、Edge がファイルを保留します。",
+    downloads: "ダウンロード", uncommon: `${file}は一般的にダウンロードされていません。${file}を開く前に、信頼できることを確認してください。`,
+    keep: "保存", safe: "このファイルは安全であることを報告する", more: "詳細情報", copy: "ダウンロード リンクのコピー", where: "一覧を閉じたときは Ctrl+J を押します。",
+    t2: "<b>削除</b> の横の矢印を開き、<b>保持する</b> を選ぶ", s2: "これでインストーラーがダウンロード フォルダーに保存されます。",
+    trust: `${file}を開く前に、信頼できることを確認してください`,
+    verify: "このファイルは一般的にダウンロードされていないため、Microsoft Defender SmartScreen はこのファイルが安全かどうかを確認できませんでした。ダウンロードしているファイルまたはそのソースが信頼できることを確認してから、ファイルを開いてください。",
+    name: "名前", publisher: "発行元", unknown: "不明", safeApp: "このアプリは安全であることを報告する", anyway: "保持する", cancel: "キャンセル", del: "削除",
+    t3: "インストーラーを開き、<b>詳細情報</b> を選ぶ", s3: "コード署名のないアプリに Windows が表示する画面です。",
+    title: "Windows によって PC が保護されました", blocked: "Microsoft Defender SmartScreen は認識されないアプリの起動を停止しました。このアプリを実行すると、PC が危険にさらされる可能性があります。",
+    info: "詳細情報", dont: "実行しない",
+    t4: "アプリ名を確認し、<b>実行</b> を選ぶ", s4: "インストーラーが起動し、PC のプロセッサに合うバージョンを選びます。",
+    app: "アプリ:", by: "発行元:", nobody: "不明な発行元", run: "実行",
+  },
+};
+window.languages = Object.keys(texts);
+const lang = location.hash.slice(1) || "en";
+document.documentElement.lang = lang;
+if (lang === "ko") document.body.style.wordBreak = "keep-all";
+const x = texts[lang];
+const step = (n, title, small, screen) => `<section><div class="title"><span class="num">${n}</span><div><p>${title}</p><small>${small}</small></div></div>${screen}</section>`;
+const red = inner => `<div class="screen red"><span class="x">×</span><h2>${x.title}</h2><p style="top:98px;right:30px;font-size:18px">${x.blocked}</p>${inner}</div>`;
+document.getElementById("frame").innerHTML =
+  step(1, x.t1, x.s1, `<div class="screen"><div class="card" style="inset:22px"><p style="font-size:21px;font-weight:600;padding:20px 22px">${x.downloads}</p>
+    <div style="margin:0 20px;background:#333;border-radius:6px;padding:16px 18px;display:flex;gap:16px;align-items:flex-start">
+      <svg width="28" height="28" viewBox="0 0 28 28" style="flex:none"><circle cx="14" cy="14" r="12" fill="none" stroke="#f2c94c" stroke-width="2"/><path d="M14 7.5v8" stroke="#f2c94c" stroke-width="2.4" stroke-linecap="round"/><circle cx="14" cy="20" r="1.5" fill="#f2c94c"/></svg>
+      <p style="font-weight:600;flex:1">${x.uncommon}</p>
+      <span class="button mark" style="background:#414141;padding:5px 12px">…</span></div>
+    <div class="menu"><p class="mark">${x.keep}</p><p>${x.safe}</p><p>${x.more}</p><p>${x.copy}</p></div>
+    <p class="where">${x.where}</p></div></div>`) +
+  step(2, x.t2, x.s2, `<div class="screen"><div class="card" style="inset:26px 34px;padding:22px 26px">
+    <p style="font-size:21px;font-weight:600;line-height:1.25;display:flex;gap:12px"><svg width="24" height="24" viewBox="0 0 24 24" style="flex:none"><path d="M12 3 22 21H2Z" fill="none" stroke="#f2c94c" stroke-width="2" stroke-linejoin="round"/><path d="M12 10v5" stroke="#f2c94c" stroke-width="2" stroke-linecap="round"/><circle cx="12" cy="18" r="1.2" fill="#f2c94c"/></svg><span>${x.trust}</span></p>
+    <p style="margin-top:12px;color:#d0d0d0">${x.verify}</p>
+    <p style="margin-top:12px;color:#d0d0d0">${x.name}: ${file}<br>${x.publisher}: ${x.unknown}</p>
+    <p style="margin-top:12px;color:#8ab4ff;font-weight:600;line-height:1.8">${x.safeApp}<br>${x.more}</p>
+    <span class="button mark" style="position:absolute;right:26px;bottom:78px;width:204px;background:#333">${x.anyway}</span>
+    <div style="position:absolute;right:26px;bottom:22px;display:flex;gap:20px"><span class="button" style="background:#383838;border:1px solid #555">${x.cancel}</span>
+    <span class="button mark" style="background:#e6e8f4;color:#1b1b1b">${x.del}&ensp;|&ensp;<svg width="12" height="8" viewBox="0 0 12 8"><path d="m1 1 5 5 5-5" fill="none" stroke="#1b1b1b" stroke-width="2"/></svg></span></div></div></div>`) +
+  step(3, x.t3, x.s3, red(`<p class="mark" style="top:172px;padding:3px 8px;font-size:18px;text-decoration:underline">${x.info}</p><div class="run"><span>${x.dont}</span></div>`)) +
+  step(4, x.t4, x.s4, red(`<dl style="top:182px"><dt>${x.app}</dt><dd>${file}</dd><dt>${x.by}</dt><dd>${x.nobody}</dd></dl><div class="run"><span class="mark">${x.run}</span><span>${x.dont}</span></div>`));
+</script></body></html>

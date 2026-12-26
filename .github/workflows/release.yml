@@ -569,7 +569,7 @@ jobs:
 
           $signing
 
-          - **Windows:** in Edge's downloads choose **Keep → Keep anyway**; when Windows says "Windows protected your PC", choose **More info → Run anyway**. Without those buttons, a policy on the PC blocks unsigned apps: see the install guide.
+          - **Windows:** in Edge's downloads choose **Keep → Keep anyway**; when Windows says "Windows protected your PC", choose **More info → Run anyway**. [Pictures of each click, and what to do when your screen looks different](https://github.com/${GITHUB_REPOSITORY}/blob/main/docs/install-for-colleagues.md#first-run-on-windows).
           - $macnote
           - **Updates:** from 0.3.33 on, the app installs newer published versions by itself when it starts (never during a lab run). To turn it off, untick **Install updates automatically** under **App settings**, or run \`cli update --auto off\`.
           - PowerShell is optional: tenant setup and the lab do not use it. The app uses it only to read the Purview settings itself; the Windows installer adds PowerShell 7 and two modules where it can, and **This computer** in the app adds them later.
@@ -578,7 +578,7 @@ jobs:
 
           What changed: [docs/releases/$version.md](https://github.com/${GITHUB_REPOSITORY}/blob/v$version/docs/releases/$version.md).
 
-          Code signing policy and privacy: see the README sections [Code signing policy](https://github.com/${GITHUB_REPOSITORY}#code-signing-policy) and [Safety and privacy](https://github.com/${GITHUB_REPOSITORY}#safety-and-privacy).
+          Code signing and privacy: see the README sections [Code signing policy](https://github.com/${GITHUB_REPOSITORY}#code-signing-policy) and [Safety and privacy](https://github.com/${GITHUB_REPOSITORY}#safety-and-privacy).
 
           See README.md for what the app does (including what has been verified live so far) and docs/build.md to build it yourself.
           NOTES
