@@ -2,6 +2,7 @@
 //! Virtual Desktop host pool, its size and daily shutdown, and what a failed
 //! deployment means.
 
+use crate::engine::OrNoted;
 use super::personas::random_password;
 use super::{enc, field};
 use crate::api::{ApiError, Method, ARM, GRAPH};
@@ -396,7 +397,7 @@ impl SessionHost {
     /// says nothing: the build itself then tells.
     async fn capacity_problem(ctx: &StepCtx<'_>) -> Option<String> {
         let region = &ctx.lab.options.region;
-        let skus = ctx.api.list(&format!("{ARM}/subscriptions/{}/providers/Microsoft.Compute/skus?api-version=2021-07-01&$filter=location%20eq%20'{region}'", ctx.lab.subscription_id)).await.ok()?;
+        let skus = ctx.api.list(&format!("{ARM}/subscriptions/{}/providers/Microsoft.Compute/skus?api-version=2021-07-01&$filter=location%20eq%20'{region}'", ctx.lab.subscription_id)).await.or_noted(&ctx.lab.lab_id, ctx.step_id, r"the region's VM sizes; Azure says at the build if the size is not open")?;
         if pick_vm_size(&ctx.lab.options.vm_size, &skus).is_none() {
             return Some(Self::no_size(ctx));
         }
@@ -410,7 +411,7 @@ impl SessionHost {
     /// The subscription's core quota in the lab region; None when it cannot be read.
     async fn usages(ctx: &StepCtx<'_>) -> Option<Vec<Value>> {
         let region = &ctx.lab.options.region;
-        ctx.api.list(&format!("{ARM}/subscriptions/{}/providers/Microsoft.Compute/locations/{region}/usages?api-version=2023-07-01", ctx.lab.subscription_id)).await.ok()
+        ctx.api.list(&format!("{ARM}/subscriptions/{}/providers/Microsoft.Compute/locations/{region}/usages?api-version=2023-07-01", ctx.lab.subscription_id)).await.or_noted(&ctx.lab.lab_id, ctx.step_id, r"the subscription's free cores; Azure says if there are too few")
     }
 
     fn no_size(ctx: &StepCtx<'_>) -> String {

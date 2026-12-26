@@ -22,6 +22,7 @@ mod tenantsetup;
 mod prereqs;
 mod purview;
 mod readiness;
+mod record_copies;
 mod secretclip;
 mod signin_wait;
 mod timezone;
@@ -211,10 +212,31 @@ fn take_todays_name() {
     }
 }
 
+/// A damaged journal with a good copy: asks whether to restore it. No closes
+/// the app; without a copy the start fails below and says what to do.
+fn offer_a_copy_of_the_journal() {
+    let path = record_copies::journal();
+    if !record_copies::damaged(&path) {
+        return;
+    }
+    let Some((copy, made)) = record_copies::newest_good(&path) else { return };
+    if !ask_yes_no(&record_copies::question(window_language().as_deref(), made, cfg!(windows))) {
+        std::process::exit(0);
+    }
+    match record_copies::restore(&path, &copy) {
+        Ok(aside) => activitylog::write("", "decision", "", &format!(r"The damaged lab journal was put back from the copy of {made}; the damaged file is {}.", aside.display())),
+        Err(e) => {
+            startup_error(&e);
+            std::process::exit(1);
+        }
+    }
+}
+
 pub fn run() {
     #[cfg(target_os = "macos")]
     take_todays_name();
     install_panic_log();
+    offer_a_copy_of_the_journal();
     let state = match AppState::new() {
         Ok(state) => state,
         Err(e) => {

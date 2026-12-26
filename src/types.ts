@@ -529,7 +529,9 @@ export type Change =
   | { kind: "pending"; label: string; delete_url: string; purge_url: string | null }
   | { kind: "patched"; label: string; url: string }
   | { kind: "role_assigned"; label: string }
-  | { kind: "manual"; label: string; undo_hint: string; portal_url: string };
+  | { kind: "manual"; label: string; undo_hint: string; portal_url: string }
+  /** Recorded by a newer version of the app: kept until a version that knows it runs. */
+  | { kind: "unknown"; label: string };
 
 export interface JournalEntry {
   id: number;

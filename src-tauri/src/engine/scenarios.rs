@@ -18,6 +18,7 @@
 //!   and Defender for Cloud's sample alerts. Sent once by Hydrate; Send the
 //!   signals again sends a new set.
 
+use super::OrNoted;
 use super::arm::{deleting, text, Group, GROUP_API};
 use super::deployment::{self, no_room, said_by_azure};
 use super::journal::{Change, Journal, StepState};
@@ -306,9 +307,9 @@ impl ScenarioCloud {
     async fn sizes(ctx: &StepCtx<'_>, vm: Option<&Value>) -> Result<Vec<VmSize>, String> {
         let existing = vm.and_then(Self::size_of);
         let (subscription, region) = (&ctx.lab.subscription_id, &ctx.lab.options.region);
-        let skus = ctx.api.list(&format!("{ARM}/subscriptions/{subscription}/providers/Microsoft.Compute/skus?api-version=2021-07-01&$filter=location%20eq%20'{region}'")).await.ok().filter(|s| !s.is_empty());
+        let skus = ctx.api.list(&format!("{ARM}/subscriptions/{subscription}/providers/Microsoft.Compute/skus?api-version=2021-07-01&$filter=location%20eq%20'{region}'")).await.or_noted(&ctx.lab.lab_id, ctx.step_id, r"the region's VM sizes; the usual sizes are tried").filter(|s| !s.is_empty());
         let usages = match skus {
-            Some(_) => ctx.api.list(&format!("{ARM}/subscriptions/{subscription}/providers/Microsoft.Compute/locations/{region}/usages?api-version=2023-07-01")).await.unwrap_or_default(),
+            Some(_) => ctx.api.list(&format!("{ARM}/subscriptions/{subscription}/providers/Microsoft.Compute/locations/{region}/usages?api-version=2023-07-01")).await.or_noted(&ctx.lab.lab_id, ctx.step_id, r"the subscription's free cores; Azure says if there are too few").unwrap_or_default(),
             None => Vec::new(),
         };
         Ok(sizes_to_try(existing, skus.as_deref(), &usages))
@@ -317,7 +318,7 @@ impl ScenarioCloud {
     /// The plan's lines for a build, with what it costs here: the region's
     /// sizes are read only for this, and a failed read plans the usual size.
     async fn plan_build(ctx: &StepCtx<'_>) -> Vec<String> {
-        let vm = Self::existing_vm(ctx).await.ok().flatten();
+        let vm = Self::existing_vm(ctx).await.or_noted(&ctx.lab.lab_id, ctx.step_id, r"the scenario server; the plan is shown as for a new one").flatten();
         let sizes = Self::sizes(ctx, vm.as_ref()).await.ok();
         Self::build_lines(ctx, sizes.as_deref())
     }
@@ -732,7 +733,7 @@ async fn billable_count(ctx: &StepCtx<'_>) -> Option<u64> {
         "subscriptions": [ctx.lab.subscription_id],
         "query": "resources | where type in~ ('microsoft.compute/virtualmachines', 'microsoft.storage/storageaccounts', 'microsoft.sql/servers/databases', 'microsoft.dbforpostgresql/flexibleservers', 'microsoft.dbformysql/flexibleservers', 'microsoft.documentdb/databaseaccounts') | count"
     });
-    let result = ctx.api.call(Method::Post, &format!("{ARM}/providers/Microsoft.ResourceGraph/resources?api-version=2022-10-01"), Some(query)).await.ok()?;
+    let result = ctx.api.call(Method::Post, &format!("{ARM}/providers/Microsoft.ResourceGraph/resources?api-version=2022-10-01"), Some(query)).await.or_noted(&ctx.lab.lab_id, ctx.step_id, r"how many resources Defender CSPM bills; no number is shown")?;
     result.pointer("/data/0/Count").or_else(|| result.pointer("/data/0/count")).and_then(Value::as_u64)
 }
 

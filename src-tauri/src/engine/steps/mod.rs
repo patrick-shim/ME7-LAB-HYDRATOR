@@ -20,6 +20,7 @@ pub use personas::*;
 pub use roles::*;
 pub use session_host::*;
 
+use crate::engine::OrNoted;
 use super::answers::field;
 use super::Step;
 use crate::api::{Api, ApiError, Method, GRAPH};
@@ -149,7 +150,7 @@ pub async fn desktop_access(api: &dyn Api, lab: &crate::engine::LabContext, vm_n
 /// pass policy (a policy set by hand may allow only one-time or shorter
 /// passes). The pass is returned once and never stored or logged.
 pub async fn issue_access_pass(api: &dyn Api, user_id: &str) -> Result<String, String> {
-    let policy = api.get_opt(&format!("{GRAPH}{TAP_URL}")).await.ok().flatten().unwrap_or_default();
+    let policy = api.get_opt(&format!("{GRAPH}{TAP_URL}")).await.or_noted("", "", r"the Temporary Access Pass policy; Microsoft's usual limits are used").flatten().unwrap_or_default();
     let number = |key: &str, default: i64| policy.get(key).and_then(Value::as_i64).unwrap_or(default);
     let (min, max) = (number("minimumLifetimeInMinutes", 60), number("maximumLifetimeInMinutes", 480));
     let lifetime = 480.clamp(min.min(max), max.max(min));

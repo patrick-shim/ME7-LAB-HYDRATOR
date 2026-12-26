@@ -26,6 +26,7 @@
 //! and the employee's are made by the app, sent as protected values and
 //! forgotten; the others are made on the domain controller and kept nowhere.
 
+use super::OrNoted;
 use super::answers::text;
 use super::arm::{Group, GROUP_API};
 use super::deployment::{self, no_room, said_by_azure};
@@ -506,9 +507,9 @@ impl IdentityServers {
     /// The region's sizes and the free cores, for the plan and the build.
     async fn region_sizes(ctx: &StepCtx<'_>, role: Role, vm: Option<&Value>) -> Vec<VmSize> {
         let (subscription, region) = (&ctx.lab.subscription_id, &ctx.lab.options.region);
-        let skus = ctx.api.list(&format!("{ARM}/subscriptions/{subscription}/providers/Microsoft.Compute/skus?api-version=2021-07-01&$filter=location%20eq%20'{region}'")).await.ok().filter(|s| !s.is_empty());
+        let skus = ctx.api.list(&format!("{ARM}/subscriptions/{subscription}/providers/Microsoft.Compute/skus?api-version=2021-07-01&$filter=location%20eq%20'{region}'")).await.or_noted(&ctx.lab.lab_id, ctx.step_id, r"the region's VM sizes; the usual sizes are tried").filter(|s| !s.is_empty());
         let usages = match skus {
-            Some(_) => ctx.api.list(&format!("{ARM}/subscriptions/{subscription}/providers/Microsoft.Compute/locations/{region}/usages?api-version=2023-07-01")).await.unwrap_or_default(),
+            Some(_) => ctx.api.list(&format!("{ARM}/subscriptions/{subscription}/providers/Microsoft.Compute/locations/{region}/usages?api-version=2023-07-01")).await.or_noted(&ctx.lab.lab_id, ctx.step_id, r"the subscription's free cores; Azure says if there are too few").unwrap_or_default(),
             None => Vec::new(),
         };
         sizes_to_try(role, vm.and_then(size_of), skus.as_deref(), &usages)
@@ -521,7 +522,7 @@ impl IdentityServers {
             (Some(dc), Some(ws)) => Some((dc.name.clone(), ws.name.clone())),
             _ => None,
         };
-        let plan = subscription_plan(ctx).await.ok().flatten();
+        let plan = subscription_plan(ctx).await.or_noted(&ctx.lab.lab_id, ctx.step_id, r"the subscription's Defender for Servers plan; the plan is shown as if it were off").flatten();
         Self::lines(ctx, first.as_ref().map(|(d, w)| (d.as_str(), w.as_str())), plan.as_deref())
     }
 
@@ -646,7 +647,7 @@ impl IdentityServers {
         for role in [Role::Dc, Role::Ws] {
             let name = vm_name(&ctx.lab.lab_id, role);
             let url = format!("{}/providers/Microsoft.Security/pricings/virtualMachines?{PRICING_API}", vm_url(ctx, role));
-            let has = ctx.api.get_opt(&url).await.ok().flatten().is_some_and(|p| text(&p, "/properties/pricingTier") == "Standard");
+            let has = ctx.api.get_opt(&url).await.or_noted(&ctx.lab.lab_id, ctx.step_id, r"the server's Defender for Servers plan; it is turned on again").flatten().is_some_and(|p| text(&p, "/properties/pricingTier") == "Standard");
             if has {
                 on.push(name);
                 continue;
@@ -739,7 +740,7 @@ impl Step for IdentityServers {
         if !plan_on {
             for role in [Role::Dc, Role::Ws] {
                 let url = format!("{}/providers/Microsoft.Security/pricings/virtualMachines?{PRICING_API}", vm_url(ctx, role));
-                let on = ctx.api.get_opt(&url).await.ok().flatten().is_some_and(|p| text(&p, "/properties/pricingTier") == "Standard");
+                let on = ctx.api.get_opt(&url).await.or_noted(&ctx.lab.lab_id, ctx.step_id, r"the server's Defender for Servers plan; it is turned on again").flatten().is_some_and(|p| text(&p, "/properties/pricingTier") == "Standard");
                 if !on && ctx.output(MDE_KEY)?.as_deref() != Some("onboarded") {
                     return Ok(Inspection::Needed { changes: vec!["Turn on Defender for Servers Plan 1 on the two servers only (not on the subscription), so Defender for Endpoint covers them".into()] });
                 }

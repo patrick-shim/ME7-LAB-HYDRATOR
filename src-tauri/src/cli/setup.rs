@@ -314,3 +314,23 @@ pub(super) fn set_browser_profile(state: &AppState, lab_id: &str, wanted: &str) 
     state.profiles.upsert(profile)?;
     Ok(())
 }
+
+/// Puts a damaged lab journal back from its newest good copy: what the
+/// window offers when it opens. A journal that works is left alone.
+pub(super) fn restore_record(args: &super::args::Args) -> Result<(), String> {
+    use crate::record_copies as copies;
+    let path = copies::journal();
+    if !copies::damaged(&path) {
+        println!("OK {} is not damaged; nothing to restore.", path.display());
+        return Ok(());
+    }
+    let Some((copy, made)) = copies::newest_good(&path) else { return Err(copies::advice(&path)) };
+    println!("COPY {} {}", made.format("%Y-%m-%d %H:%M"), copy.display());
+    if !args.flag("yes") {
+        return Err("The lab journal is damaged. Add --yes to restore this copy; changes made after it are not in it.".into());
+    }
+    let aside = copies::restore(&path, &copy)?;
+    println!("RESTORED {}", path.display());
+    println!("NOTE The damaged file is kept as {}.", aside.display());
+    Ok(())
+}

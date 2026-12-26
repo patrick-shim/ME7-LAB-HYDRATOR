@@ -1,6 +1,7 @@
 //! Devices: the lab VM enrolled in Intune, the Defender for Endpoint
 //! connection in Intune, and the EDR policy that onboards the VM.
 
+use crate::engine::OrNoted;
 use super::session_host::SessionHost;
 use super::{enc, field};
 use crate::api::{Api, ApiError, Method, GRAPH};
@@ -489,7 +490,7 @@ fn windows_edr(policy: &Value) -> bool {
 /// package type): autofromconnector, onboard or offboard. None when the
 /// policy cannot be read.
 async fn edr_package(api: &dyn Api, id: &str) -> Option<String> {
-    let settings = api.list(&format!("{GRAPH}/beta/deviceManagement/configurationPolicies/{id}/settings")).await.ok()?;
+    let settings = api.list(&format!("{GRAPH}/beta/deviceManagement/configurationPolicies/{id}/settings")).await.or_noted("", "", r"an EDR policy's settings; it is not taken as the lab's way to onboard")?;
     edr_package_of(&settings)
 }
 

@@ -197,3 +197,16 @@ fn an_offer_names_the_cost_before_the_start() {
     let lines = offer_lines(&offer);
     assert!(lines[0].contains("roughly US$2 to US$10") && lines[1].contains("--yes"), "{lines:?}");
 }
+
+#[tokio::test]
+async fn the_agents_of_a_run_are_read_to_the_end_of_the_list() {
+    use crate::engine::perception_mcp::Perception;
+    let api = perception(vec![json!({ "value": [{ "id": "a" }], "continuationToken": "t1" }), json!({ "value": [{ "id": "b" }] })]);
+    let runs = Perception::connect(&api).await.unwrap().agent_runs("s-1").await.unwrap();
+    assert_eq!(runs.len(), 2);
+    assert_eq!(called(&api, "list_agent_runs"), [json!({ "sessionId": "s-1" }), json!({ "sessionId": "s-1", "continuationToken": "t1" })]);
+    // A list that goes round is not taken as whole.
+    let page = || json!({ "value": [{ "id": "a" }], "continuationToken": "t1" });
+    let api = perception(vec![page(), page()]);
+    assert!(Perception::connect(&api).await.unwrap().agent_runs("s-1").await.is_err());
+}

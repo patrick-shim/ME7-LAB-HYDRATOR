@@ -4,6 +4,7 @@
 //! Foundry agents get an Entra Agent ID and appear in Agent 365 once Agent 365
 //! is activated in the tenant.
 
+use super::OrNoted;
 use super::answers::field;
 use super::arm::{state, wait_ready};
 use super::journal::Change;
@@ -19,6 +20,26 @@ pub const FOUNDRY_USER: &str = "53ca6127-db72-4b80-b1b0-d745d6d5456d";
 pub const READER: &str = "acdd72a7-3385-48ef-bd42-f606fba81ae7";
 pub const MODEL: &str = "gpt-5.4-mini";
 pub const MODEL_VERSION: &str = "2026-03-17";
+/// When Microsoft retires that version, from its list of model retirements.
+/// Change it together with the version.
+const MODEL_RETIRES: (i32, u32, u32) = (2027, 9, 21);
+/// How long before, in days, the first step of a run says so.
+const MODEL_NOTICE_DAYS: i64 = 90;
+
+/// The note for the first step once the model's end is near or past.
+pub fn model_ends(today: chrono::NaiveDate) -> Option<String> {
+    let (year, month, day) = MODEL_RETIRES;
+    let ends = chrono::NaiveDate::from_ymd_opt(year, month, day)?;
+    let left = (ends - today).num_days();
+    if left > MODEL_NOTICE_DAYS {
+        return None;
+    }
+    Some(if left > 0 {
+        format!("Microsoft retires the model of the lab's agent, {MODEL} version {MODEL_VERSION}, on {ends}. Before then, choose Check for updates on App settings: a newer version of the app deploys a current model.")
+    } else {
+        format!("Microsoft retired the model of the lab's agent, {MODEL} version {MODEL_VERSION}, on {ends}, so the agent may not answer. On App settings, choose Check for updates: a newer version of the app deploys a current model.")
+    })
+}
 const FOUNDRY_PORTAL: &str = "https://ai.azure.com/";
 
 /// The Foundry resource: its name is also its address
@@ -400,7 +421,7 @@ fn agent_url(ctx: &StepCtx<'_>) -> Result<String, String> {
 
 /// The lab's Foundry project, if Azure lists it.
 async fn read_project(ctx: &StepCtx<'_>) -> Option<Value> {
-    ctx.api.get_opt(&format!("{}?{API}", project_url(ctx))).await.ok().flatten()
+    ctx.api.get_opt(&format!("{}?{API}", project_url(ctx))).await.or_noted(&ctx.lab.lab_id, ctx.step_id, r"the lab's Foundry project; it is taken as not ready, of unknown age").flatten()
 }
 
 /// When Azure made the project.
@@ -1058,6 +1079,17 @@ impl Step for AgentApproval {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_models_end_is_said_ninety_days_ahead_and_after() {
+        let (year, month, day) = MODEL_RETIRES;
+        let ends = chrono::NaiveDate::from_ymd_opt(year, month, day).unwrap();
+        let said = |days: i64| model_ends(ends + chrono::Duration::days(days));
+        assert_eq!(said(-MODEL_NOTICE_DAYS - 1), None);
+        assert!(said(-MODEL_NOTICE_DAYS).unwrap().contains("retires the model"));
+        assert!(said(0).unwrap().contains("retired the model"));
+    }
+
 
     #[test]
     fn account_body_enables_projects_with_a_unique_subdomain() {

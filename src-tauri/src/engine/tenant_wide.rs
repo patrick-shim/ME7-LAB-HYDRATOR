@@ -65,7 +65,7 @@ pub(super) fn subscription_of(entry: &journal::Entry) -> Option<String> {
     let url = match &entry.change {
         Change::Patched { url, .. } => url.as_str(),
         Change::Created { delete_url, .. } => delete_url.as_str(),
-        Change::RoleAssigned { .. } | Change::Manual { .. } | Change::Pending { .. } => return None,
+        Change::RoleAssigned { .. } | Change::Manual { .. } | Change::Pending { .. } | Change::Unknown { .. } => return None,
     };
     let rest = url.strip_prefix(crate::api::ARM)?.strip_prefix("/subscriptions/")?;
     rest.split(['/', '?']).next().filter(|s| !s.is_empty()).map(str::to_owned)
@@ -93,6 +93,8 @@ pub fn is_tenant_wide(entry: &journal::Entry) -> bool {
         Change::Created { delete_url, .. } => entry.step_id == "operator-roles" && delete_url.contains("/Microsoft.Authorization/roleAssignments/"),
         // Objects named for this lab.
         Change::Pending { .. } => false,
+        // Nobody can choose for a change this version does not know: Dehydrate names it.
+        Change::Unknown { .. } => false,
     }
 }
 

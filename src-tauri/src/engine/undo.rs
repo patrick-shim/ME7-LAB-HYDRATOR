@@ -19,6 +19,9 @@ pub(super) enum UndoOutcome {
     Deleting(String),
 }
 
+/// A change only a newer version of the app knows how to undo.
+pub(super) const NEWER_CHANGE: &str = "A newer version of the app made this change, and this version does not know how to undo it. Update the app (App settings > Check for updates), then choose Dehydrate lab again.";
+
 fn target_ids(value: &serde_json::Value) -> Vec<String> {
     value
         .get("includeTargets")
@@ -329,6 +332,8 @@ pub(super) async fn undo(api: &dyn Api, owner: Option<&str>, change: &Change, at
         Change::Patched { url, restore_method, prior, applied, compare_keys, .. } => put_back(api, url, restore_method, prior, applied, compare_keys).await,
         Change::RoleAssigned { principal_id, role_definition_id, .. } => take_role_back(api, owner, principal_id, role_definition_id).await,
         Change::Manual { undo_hint, portal_url, .. } => Ok(UndoOutcome::Manual(undo_hint.clone(), portal_url.clone())),
+        // Kept on the record, and the lab is not called clean.
+        Change::Unknown { .. } => Err(NEWER_CHANGE.into()),
         Change::Pending { label, find_url, name_field, name, delete_url, purge_url } => {
             let named = name_field.as_deref().zip(name.as_deref());
             delete_interrupted(api, owner, label, find_url, named, delete_url, purge_url.as_deref()).await

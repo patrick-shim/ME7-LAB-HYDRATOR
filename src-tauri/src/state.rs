@@ -114,7 +114,11 @@ impl AppState {
                 .map_err(|e| format!("The secure HTTP client could not start: {e}"))?,
             profiles: ProfileStore::new(&dir),
             journal: Journal::open(&dir.join("journal.db")).map_err(|e| {
-                format!("{e}. The lab journal is {}. Check that the folder can be written to and the disk is not full; if the file is damaged, move it aside (the app starts a new one) and contact support with Save diagnostics.", dir.join("journal.db").display())
+                // Its own errors name the file and the way on.
+                if !e.starts_with(crate::engine::journal::ERROR) {
+                    return e;
+                }
+                format!("{e}. The lab journal is {}. Check that the folder can be written to and the disk is not full.", dir.join("journal.db").display())
             })?,
             automatic_check: Default::default(),
             busy: std::sync::Mutex::new(None),

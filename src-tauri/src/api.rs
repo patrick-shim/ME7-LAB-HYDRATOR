@@ -284,7 +284,10 @@ pub(crate) fn classify(method: Method, url: &str, response: ApiResponse) -> Resu
     let mut what = format!("{} {} returned {}{}", method.as_str(), path, response.status, detail);
     // Both were tried again before: with Microsoft's own waits, and for about two minutes.
     let busy = busy_conflict(response.status, &response.body.to_string());
-    let advice = if response.status == 429 && long_wait(&detail).is_none() {
+    let code = response.body.get("error").and_then(|e| e.get("code")).and_then(Value::as_str).unwrap_or_default();
+    let advice = if code == ASKED_TO_WAIT {
+        None
+    } else if response.status == 429 && long_wait(&detail).is_none() {
         Some(THROTTLED_ADVICE)
     } else if busy {
         Some(BUSY_ADVICE)
@@ -294,7 +297,6 @@ pub(crate) fn classify(method: Method, url: &str, response: ApiResponse) -> Resu
     if let Some(advice) = advice {
         what = format!("{} {advice}", crate::engine::closed(&what));
     }
-    let code = response.body.get("error").and_then(|e| e.get("code")).and_then(Value::as_str).unwrap_or_default();
     let what = Failure { text: what, status: Some(response.status), maybe_applied: response.maybe_applied || busy };
     Err(match response.status {
         _ if code == NOT_FROM_MICROSOFT || address_unknown(&response.body) => ApiError::Failed(what),
@@ -617,7 +619,7 @@ impl HttpApi {
         let mut renewed = false;
         let mut challenged = false;
         // A lost network and a busy Microsoft each have their own waits.
-        let (mut lost, mut refused) = (0, 0);
+        let (mut lost, mut refused, mut waited) = (0, 0, 0);
         // An earlier try of this change may have been made (see
         // [`ApiResponse::maybe_applied`]).
         let mut maybe_applied = false;
@@ -676,8 +678,18 @@ impl HttpApi {
             refused += 1;
             maybe_applied |= change && status >= 500;
             if let Some(wait) = retry_wait(method, url, status, &answer.text, answer.retry_after, refused).filter(in_time) {
+                let again_at = chrono::Local::now() + chrono::Duration::seconds(wait.min(ONE_DAY) as i64);
+                // Asking earlier than Microsoft said only makes it longer.
+                if waited + wait > LONGEST_WAIT {
+                    crate::activitylog::http_failure(&self.lab_id, method.as_str(), url, status, request_id, &crate::activitylog::claim_names(&token), &format!(r"asks to wait {wait} s"));
+                    return Ok(ApiResponse { status, body: error_body(ASKED_TO_WAIT, &asked_to_wait(again_at)), follow: None, maybe_applied: maybe_applied || status == 409 });
+                }
+                waited += wait;
                 crate::activitylog::note(&self.lab_id, "", &format!("{} {origin} returned {status} (request-id {}); trying again in {wait} s.", method.as_str(), crate::activitylog::id_or_none(request_id)));
-                self.pause(wait).await.map_err(|e| e.after_a_lost_try(maybe_applied))?;
+                if wait > 60 {
+                    crate::engine::activity::note(&self.lab_id, "", &format!("Microsoft asks the app to wait. It goes on by itself at {}.", again_at.format("%H:%M")));
+                }
+                self.pause(wait, true).await.map_err(|e| e.after_a_lost_try(maybe_applied))?;
                 continue;
             }
             let response = ApiResponse { status, body: self.parse(method, url, audience, &answer)?, follow: answer.follow, maybe_applied };
@@ -695,11 +707,15 @@ impl HttpApi {
     }
 
     /// Waits before the next try; a stop the person asked for ends the wait.
-    async fn pause(&self, seconds: u64) -> Result<(), ApiError> {
+    /// `spread`: a little longer, each time by another amount, so steps that
+    /// were refused at the same moment do not all ask again at the same one.
+    async fn pause(&self, seconds: u64, spread: bool) -> Result<(), ApiError> {
+        let most = if spread { (seconds * 1000 / 5).min(5_000) } else { 0 };
+        let wait = Duration::from_millis(seconds * 1000 + uuid::Uuid::new_v4().as_u128() as u64 % (most + 1));
         if self.stoppable {
-            crate::engine::stop::pause(&self.lab_id, Duration::from_secs(seconds)).await.map_err(ApiError::failed)?;
+            crate::engine::stop::pause(&self.lab_id, wait).await.map_err(ApiError::failed)?;
         } else {
-            tokio::time::sleep(Duration::from_secs(seconds)).await;
+            tokio::time::sleep(wait).await;
         }
         Ok(())
     }
@@ -717,7 +733,7 @@ impl HttpApi {
         let wait = NETWORK_WAITS.get(attempt as usize - 1);
         if let Some(wait) = wait.filter(|_| (!error.may_have_arrived() || safe_to_resend(method, url)) && !self.known_unreachable(&origin)) {
             crate::activitylog::note(&self.lab_id, "", &format!("{} {origin}: {kind}; trying again in {wait} s (attempt {attempt}).", method.as_str()));
-            return self.pause(*wait).await;
+            return self.pause(*wait, false).await;
         }
         // A success whose answer was cut off must not be read as an empty
         // answer: the object may exist, and its id would be lost.
@@ -809,17 +825,30 @@ fn sign_in_rejected(origin: &str, text: &str) -> String {
     .join(" ")
 }
 
+/// How long one request waits in all for a busy Microsoft, in seconds. When it
+/// asks for more, the step ends and says when to go on.
+const LONGEST_WAIT: u64 = 600;
+const ONE_DAY: u64 = 86_400;
+/// The code of an answer that asks for more than that.
+pub(crate) const ASKED_TO_WAIT: &str = "AskedToWait";
+
+fn asked_to_wait(until: chrono::DateTime<chrono::Local>) -> String {
+    let when = if until.date_naive() == chrono::Local::now().date_naive() { until.format("%H:%M") } else { until.format("%Y-%m-%d %H:%M") };
+    format!("Microsoft is limiting requests and asks the app to wait until {when}. Run it again after that: the app checks what exists first.")
+}
+
 /// How long to wait before sending a request again, or None to give up and
 /// report the answer. Throttling (429) and "busy" conflicts (see
 /// [`busy_conflict`]) are retried for about two minutes, honouring
-/// Retry-After; a server error only when sending twice cannot create twice.
+/// Retry-After (the caller gives up when that is past [`LONGEST_WAIT`]); a
+/// server error only when sending twice cannot create twice.
 fn retry_wait(method: Method, url: &str, status: u16, text: &str, retry_after: Option<u64>, attempt: u32) -> Option<u64> {
     // How a copy of a public image ended: that registry's answer, not Azure's.
     let outcome = url.contains("/operationResults/registries-");
     let busy = (status == 429 && long_wait(text).is_none() && !outcome) || busy_conflict(status, text);
     let server = matches!(status, 500 | 502 | 503 | 504) && safe_to_resend(method, url);
     let limit = if busy { 7 } else { 5 };
-    ((busy || server) && attempt < limit).then(|| retry_after.unwrap_or(2u64.pow(attempt)).min(60))
+    ((busy || server) && attempt < limit).then(|| retry_after.unwrap_or(2u64.pow(attempt).min(60)))
 }
 
 /// What a busy 409 says once the retries are used up.
@@ -1229,6 +1258,25 @@ mod resend_tests {
         let made = made.unwrap_err();
         assert!(sent == 2 && made.to_string().contains("did not answer this change") && !crate::engine::access_lost(&made.to_string()), "{made}");
         assert!(!made.definitely_refused());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn microsofts_own_wait_is_kept_in_full_and_a_long_one_ends_the_step() {
+        let busy = |after| Ok(RawAnswer { status: 429, retry_after: Some(after), ..RawAnswer::default() });
+        let started = tokio::time::Instant::now();
+        let (read, sent) = over(vec![busy(300), says(200, "{}")], true, Method::Get, "v1.0/groups").await;
+        let took = started.elapsed().as_secs();
+        assert!(read.is_ok() && sent == 2 && (300..=305).contains(&took), "{took}");
+        // Two long waits are past what one request waits.
+        let started = tokio::time::Instant::now();
+        let (read, sent) = over(vec![busy(400), busy(400)], true, Method::Post, "v1.0/groups").await;
+        let error = read.unwrap_err();
+        assert!(sent == 2 && started.elapsed().as_secs() <= 405 && !error.definitely_refused());
+        let said = crate::engine::readable_message(&error.to_string());
+        assert!(said.starts_with("Microsoft is limiting requests and asks the app to wait until ") && said.ends_with("the app checks what exists first."), "{said}");
+        // No request is sent early, however long Microsoft asks for.
+        let (_, sent) = over(vec![busy(u64::MAX / 2)], true, Method::Get, "v1.0/groups").await;
+        assert_eq!(sent, 1);
     }
 
     #[tokio::test(start_paused = true)]

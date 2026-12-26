@@ -76,8 +76,28 @@ impl<'a> Perception<'a> {
 
     /// The agents' runs in one session.
     pub async fn agent_runs(&mut self, session: &str) -> Result<Vec<Value>, ApiError> {
-        let page = self.tool("list_agent_runs", json!({ "sessionId": session })).await?;
-        page.get("value").and_then(Value::as_array).cloned().ok_or_else(|| ApiError::Failed("Perception's answer held no list of agent runs.".into()))
+        let mut runs: Vec<Value> = Vec::new();
+        let mut next = String::new();
+        // Read to the end: an agent that is missing would read as one that did not run.
+        for _ in 0..50 {
+            let mut ask = json!({ "sessionId": session });
+            if !next.is_empty() {
+                ask["continuationToken"] = next.clone().into();
+            }
+            let page = self.tool("list_agent_runs", ask).await?;
+            let more = page.get("value").and_then(Value::as_array).ok_or_else(|| ApiError::Failed("Perception's answer held no list of agent runs.".into()))?;
+            runs.extend(more.iter().cloned());
+            let token = text(&page, "/continuationToken");
+            if token.is_empty() {
+                return Ok(runs);
+            }
+            // The same token twice would go round for ever.
+            if token == next {
+                break;
+            }
+            next = token;
+        }
+        Err(ApiError::Failed("Perception's list of agent runs could not be read to its end.".into()))
     }
 
     /// Starts the playbook and returns Perception's session. Billed.
