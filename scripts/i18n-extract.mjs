@@ -223,6 +223,8 @@ export function engineTemplates() {
   }
   for (const t of ps1Templates(readFileSync(PS1, "utf8"))) found.add(t);
   for (const t of RETIRED) found.add(t);
+  // The names of the preview features, which the window puts into a sentence.
+  for (const { name } of JSON.parse(readFileSync(join(rustRoot, "engine", "previews.json"), "utf8"))) found.add(name);
   // Lines the window writes to the log in English, from english("... {0} ...").
   for (const file of walk(join(root, "src"), ".tsx").concat(walk(join(root, "src"), ".ts"))) {
     if (/\.test\.tsx?$/.test(file)) continue;

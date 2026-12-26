@@ -37,6 +37,9 @@ pub struct PlannedStep {
     /// Off in Lab options, while what an earlier run built for it is still
     /// in the lab: the evidence says what stays and how to remove it.
     pub left_behind: bool,
+    /// The Microsoft preview features the step uses, by name: Microsoft can
+    /// change them without notice.
+    pub previews: Vec<&'static str>,
 }
 
 /// What hydrating does to one step's part of the tenant or subscription.
@@ -169,6 +172,15 @@ pub(super) fn unfinished_read(limit: std::time::Duration) -> String {
     )
 }
 
+/// What was read, or why a notice has the step wait.
+fn held(step_id: &str, read: Result<(Inspection, Vec<dns::DnsRecord>), String>) -> Result<(Inspection, Vec<dns::DnsRecord>), String> {
+    let (inspection, records) = match read {
+        Ok((inspection, records)) => (Ok(inspection), records),
+        Err(e) => (Err(e), Vec::new()),
+    };
+    Ok((crate::notices::hold(step_id, inspection)?, records))
+}
+
 /// Inspect every step without changing anything.
 pub async fn plan(lab: &LabContext, api: &dyn Api, journal: &Journal, catalog: &[Box<dyn Step>]) -> Result<Vec<PlannedStep>, String> {
     plan_with_progress(lab, api, journal, catalog, |_, _, _| {}).await
@@ -190,6 +202,7 @@ where
             let limit = step.inspect_timeout();
             let read = async { Ok((step.inspect(&ctx).await?, step.records(&ctx).await?)) };
             let result = tokio::time::timeout(limit, read).await.unwrap_or_else(|_| Err(unfinished_read(limit)));
+            let result = held(info.id, result);
             let n = checked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
             progress(n, total, info.title);
             result
@@ -299,7 +312,8 @@ where
             info.est_monthly_usd = identity::recorded_usd(journal, &lab.lab_id)?;
         }
         let left_behind = matches!(&inspection, Inspection::Done { evidence } if left_behind(evidence));
-        planned.push(PlannedStep { info, inspection, state, self_attested: step.self_attested(), only_checks: step.only_checks(), guide, queries, message, scope, tenant_wide, effect, records, left_behind });
+        let previews = super::previews::of_step(info.id);
+        planned.push(PlannedStep { info, inspection, state, self_attested: step.self_attested(), only_checks: step.only_checks(), guide, queries, message, scope, tenant_wide, effect, records, left_behind, previews });
     }
     Ok(planned)
 }

@@ -26,6 +26,7 @@ pub(super) fn stop(id: String) -> Result<(), String> {
 
 /// `cli plan`.
 pub(super) async fn plan(state: &AppState, id: String) -> Result<(), String> {
+    notices().await;
     let (ctx, record) = crate::nextlab::planned(state, crate::lab_context(state, &id).await?).await?;
     let api = crate::engine_api(state, &id, true);
     let plan = engine::plan(&ctx, &api, record.as_ref().unwrap_or(&state.journal), &engine::steps::catalog()).await?;
@@ -33,7 +34,25 @@ pub(super) async fn plan(state: &AppState, id: String) -> Result<(), String> {
     for line in engine::change_summary(&plan) {
         println!("{line}");
     }
+    for preview in engine::previews::all().iter().filter(|p| plan.iter().any(|step| step.previews.contains(&p.name.as_str()))) {
+        println!("PREVIEW {} (Microsoft can change it without notice): {}", preview.name, preview.steps.join(", "));
+    }
     Ok(())
+}
+
+/// What the app's maintainer says about a change at Microsoft: the kept
+/// notices, after a look for newer ones unless automatic updates are off.
+async fn notices() {
+    crate::notices::load_kept();
+    if crate::updater::auto_enabled() {
+        crate::notices::look().await;
+    }
+    for notice in crate::notices::current() {
+        println!("NOTICE {}", notice.text.en);
+        if notice.pause {
+            println!("PAUSED {}", notice.steps.join(", "));
+        }
+    }
 }
 
 /// `cli hydrate`.
@@ -46,6 +65,8 @@ pub(super) async fn hydrate(state: &AppState, args: &Args, mut id: String, scena
         }
     }
     let _work = LabWork::start(&id, Work::Hydrate, &format!("Hydrating lab {id}"))?;
+    // Before the plan: a notice may have a step wait.
+    notices().await;
     let ctx = crate::lab_context(state, &id).await?;
     // Stop ends this run's waits too.
     let api = crate::engine_api(state, &id, true).stoppable();

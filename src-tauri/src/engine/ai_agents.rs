@@ -330,7 +330,7 @@ impl LocalAgents {
     async fn protection(ctx: &StepCtx<'_>) -> Result<Option<Value>, String> {
         let Some(device) = ctx.output("managedDeviceId")? else { return Ok(None) };
         // Not readable: don't guess, let the query speak.
-        Ok(ctx.api.get_opt(&format!("{GRAPH}/beta/deviceManagement/managedDevices/{device}/windowsProtectionState")).await.ok().flatten())
+        Ok(ctx.api.get_opt(&format!("{GRAPH}/v1.0/deviceManagement/managedDevices/{device}/windowsProtectionState")).await.ok().flatten())
     }
 
     /// What the app last read on this VM after asking Windows Update:

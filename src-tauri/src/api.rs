@@ -632,6 +632,9 @@ impl HttpApi {
                 }
             };
             self.set_unreachable(&origin, false);
+            if let Some(notice) = answer.deprecating.as_deref().and_then(|says| first_deprecation(url, says)) {
+                crate::activitylog::note(&self.lab_id, "", &notice);
+            }
             let (status, request_id) = (answer.status, answer.request_id.as_str());
             // A token that was rejected (expired while the computer slept, or
             // revoked, for example by Conditional Access), or that was minted
@@ -769,6 +772,22 @@ impl HttpApi {
 }
 
 /// An error answer in Microsoft's own shape.
+/// Azure's word that it takes an API version away, for the log: once for each
+/// address and version while the app is open, since every answer repeats it.
+/// Whoever reads the diagnostics sees it before anything stops working.
+fn first_deprecation(url: &str, says: &str) -> Option<String> {
+    static SAID: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    let version = url.split_once("api-version=")?.1.split('&').next().unwrap_or_default();
+    let provider = url.split('?').next()?.rsplit_once("/providers/").map_or("Azure", |(_, rest)| rest.split('/').next().unwrap_or_default());
+    let which = format!("{provider} {version}");
+    let mut said = SAID.lock().ok()?;
+    if said.contains(&which) {
+        return None;
+    }
+    said.push(which);
+    Some(format!(r"Azure is taking away API version {version} of {provider}: {}", clip(says, 300)))
+}
+
 fn error_body(code: &str, message: &str) -> Value {
     serde_json::json!({ "error": { "code": code, "message": message } })
 }
@@ -1123,6 +1142,14 @@ mod resend_tests {
             *self.1.lock().unwrap() += 1;
             self.0.lock().unwrap().pop_front().unwrap_or(Err(Lost::NoConnection))
         }
+    }
+
+    #[test]
+    fn azures_word_on_a_version_it_takes_away_is_logged_once() {
+        let url = "https://management.azure.com/subscriptions/s/providers/Microsoft.Example/things?api-version=2001-01-01-preview";
+        let said = first_deprecation(url, "Retires on 2027-06-30").unwrap();
+        assert!(said.contains("2001-01-01-preview of Microsoft.Example") && said.contains("2027-06-30"), "{said}");
+        assert_eq!(first_deprecation(url, "Retires on 2027-06-30"), None);
     }
 
     fn says(status: u16, text: &str) -> Result<RawAnswer, Lost> {

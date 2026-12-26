@@ -179,7 +179,7 @@ async fn foundry_access_gives_you_foundry_user_on_the_project_and_on_the_foundry
 /// The publish step's look at what earlier agents left: nothing.
 fn nothing_left_behind(api: &FakeApi) {
     api.expect(Method::Get, "/v1.0/appCatalogs/teamsApps?$filter=distributionMethod eq 'organization'&$expand=appDefinitions($expand=bot)", 200, json!({"value": []}))
-        .expect(Method::Get, "/beta/servicePrincipals/", 200, json!({"id": "agent-sp"}));
+        .expect(Method::Get, "/v1.0/servicePrincipals/", 200, json!({"id": "agent-sp"}));
 }
 
 #[tokio::test]
@@ -410,8 +410,8 @@ async fn an_agent_foundry_cannot_delete_is_left_and_the_lab_moves_to_a_new_name(
             ]},
             {"id": "app-other", "displayName": "E7 Lab helpdesk zzz999", "appDefinitions": [{"id": "def-4", "version": "1.0.0", "publishingState": "published", "bot": {"id": "x"}}]}
         ]}))
-        .expect(Method::Get, "/beta/servicePrincipals/sp2?$select=id,agentIdentityBlueprintId", 200, json!({"id": "sp2", "agentIdentityBlueprintId": "bp-new"}))
-        .expect(Method::Get, "/beta/applications/microsoft.graph.agentIdentityBlueprint?", 200, json!({"value": [
+        .expect(Method::Get, "/v1.0/servicePrincipals/sp2/microsoft.graph.agentIdentity?$select=id,agentIdentityBlueprintId", 200, json!({"id": "sp2", "agentIdentityBlueprintId": "bp-new"}))
+        .expect(Method::Get, "/v1.0/applications/microsoft.graph.agentIdentityBlueprint?", 200, json!({"value": [
             {"id": "bp-old-object", "appId": "bp-old", "displayName": "aif-e7lab-abc123-lab-abc123-e7lab-abc123-helpdesk-002ce-AgentIdentityBlueprint"},
             {"id": "bp-new", "appId": "bp-new", "displayName": "aif-e7lab-abc123-lab-abc123-e7lab-abc123-helpdesk-2612181857-f6f74-AgentIdentityBlueprint"},
             {"id": "bp-project", "appId": "bp-project", "displayName": "aif-e7lab-abc123-lab-abc123-AgentIdentityBlueprint"},
@@ -434,8 +434,8 @@ async fn an_agent_foundry_cannot_delete_is_left_and_the_lab_moves_to_a_new_name(
     api.expect(Method::Get, "/v1.0/appCatalogs/teamsApps?", 200, json!({"value": [
             {"id": "app-old", "externalId": "002ce765-0000", "displayName": "E7 Lab helpdesk abc123", "appDefinitions": [{"id": "def-1", "version": "1.20261218.83337", "publishingState": "published", "bot": {"id": "sp1"}}]}
         ]}))
-        .expect(Method::Get, "/beta/servicePrincipals/sp2?", 200, json!({"id": "sp2", "agentIdentityBlueprintId": "bp-new"}))
-        .expect(Method::Get, "/beta/applications/microsoft.graph.agentIdentityBlueprint?", 200, json!({"value": [
+        .expect(Method::Get, "/v1.0/servicePrincipals/sp2/microsoft.graph.agentIdentity?", 200, json!({"id": "sp2", "agentIdentityBlueprintId": "bp-new"}))
+        .expect(Method::Get, "/v1.0/applications/microsoft.graph.agentIdentityBlueprint?", 200, json!({"value": [
             {"id": "bp-old-object", "appId": "bp-old", "displayName": "aif-e7lab-abc123-lab-abc123-e7lab-abc123-helpdesk-002ce-AgentIdentityBlueprint"},
             {"id": "bp-new", "appId": "bp-new", "displayName": "aif-e7lab-abc123-lab-abc123-e7lab-abc123-helpdesk-2612181857-f6f74-AgentIdentityBlueprint"}
         ]}));
@@ -496,8 +496,8 @@ async fn a_published_lab_deletes_what_earlier_agents_left_without_publishing_aga
         api.expect(Method::Get, "/v1.0/appCatalogs/teamsApps?", 200, json!({"value": [
                 {"id": "app-old", "externalId": "002ce765", "displayName": "E7 Lab helpdesk abc123", "appDefinitions": [{"id": "def-1", "version": "1.20261218.83337", "publishingState": "published", "bot": {"id": "sp1"}}]}
             ]}))
-            .expect(Method::Get, "/beta/servicePrincipals/sp2?", 200, json!({"id": "sp2", "agentIdentityBlueprintId": "bp-new"}))
-            .expect(Method::Get, "/beta/applications/microsoft.graph.agentIdentityBlueprint?", 200, json!({"value": blueprints}));
+            .expect(Method::Get, "/v1.0/servicePrincipals/sp2/microsoft.graph.agentIdentity?", 200, json!({"id": "sp2", "agentIdentityBlueprintId": "bp-new"}))
+            .expect(Method::Get, "/v1.0/applications/microsoft.graph.agentIdentityBlueprint?", 200, json!({"value": blueprints}));
     };
     listed(&api, true);
     let Inspection::Needed { changes } = AgentPublish.inspect(&ctx).await.unwrap() else { panic!("an older copy to delete") };
@@ -561,8 +561,8 @@ async fn teams_copies_refused_for_a_missing_permission_are_tried_again_once_the_
         api.expect(Method::Get, "/v1.0/appCatalogs/teamsApps?", 200, json!({"value": [
                 {"id": "app-old", "externalId": "002ce765", "displayName": "E7 Lab helpdesk abc123", "appDefinitions": [{"id": "def-1", "version": "1.20261218.83337", "publishingState": "published", "bot": {"id": "sp1"}}]}
             ]}))
-            .expect(Method::Get, "/beta/servicePrincipals/sp2?", 200, json!({"id": "sp2", "agentIdentityBlueprintId": "bp-new"}))
-            .expect(Method::Get, "/beta/applications/microsoft.graph.agentIdentityBlueprint?", 200, json!({"value": [
+            .expect(Method::Get, "/v1.0/servicePrincipals/sp2/microsoft.graph.agentIdentity?", 200, json!({"id": "sp2", "agentIdentityBlueprintId": "bp-new"}))
+            .expect(Method::Get, "/v1.0/applications/microsoft.graph.agentIdentityBlueprint?", 200, json!({"value": [
                 {"id": "bp-new", "appId": "bp-new", "displayName": "aif-e7lab-abc123-lab-abc123-e7lab-abc123-helpdesk-f6f74-AgentIdentityBlueprint"}
             ]}));
     };
@@ -623,8 +623,8 @@ async fn a_teams_copy_microsoft_cannot_delete_is_named_as_such_and_not_listed_ag
         api.expect(Method::Get, "/v1.0/appCatalogs/teamsApps?", 200, json!({"value": [
                 {"id": "app-old", "externalId": "741d04fa", "displayName": "E7 Lab helpdesk abc123", "appDefinitions": [{"id": "def-1", "version": "1.20261218.55141", "publishingState": "published", "bot": {"id": "sp1"}}]}
             ]}))
-            .expect(Method::Get, "/beta/servicePrincipals/sp2?", 200, json!({"id": "sp2", "agentIdentityBlueprintId": "bp-new"}))
-            .expect(Method::Get, "/beta/applications/microsoft.graph.agentIdentityBlueprint?", 200, json!({"value": [
+            .expect(Method::Get, "/v1.0/servicePrincipals/sp2/microsoft.graph.agentIdentity?", 200, json!({"id": "sp2", "agentIdentityBlueprintId": "bp-new"}))
+            .expect(Method::Get, "/v1.0/applications/microsoft.graph.agentIdentityBlueprint?", 200, json!({"value": [
                 {"id": "bp-new", "appId": "bp-new", "displayName": "aif-e7lab-abc123-lab-abc123-e7lab-abc123-helpdesk-f6f74-AgentIdentityBlueprint"}
             ]}));
     };

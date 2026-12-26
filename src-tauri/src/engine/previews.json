@@ -1,0 +1,94 @@
+[
+  {
+    "name": "Intune settings catalog policies",
+    "graph": "/deviceManagement/configurationPolicies",
+    "types": { "microsoft.graph.deviceManagementConfigurationPolicy": ["name", "platforms", "technologies", "templateReference", "assignments", "settings"] },
+    "steps": ["mde-onboarding", "defender-ai-protection"],
+    "files": ["cli/runs.rs", "engine/ai_agents.rs", "engine/steps/intune.rs", "engine/sweep.rs", "engine/teardown.rs"]
+  },
+  {
+    "name": "Intune platform scripts",
+    "graph": "/deviceManagement/deviceManagementScripts",
+    "types": {
+      "microsoft.graph.deviceManagementScript": ["displayName", "fileName", "runAsAccount", "enforceSignatureCheck", "runAs32Bit", "scriptContent", "assignments", "deviceRunStates"],
+      "microsoft.graph.deviceManagementScriptDeviceState": ["runState", "resultMessage", "errorCode", "lastStateUpdateDateTime", "managedDevice"]
+    },
+    "steps": ["gsa-client", "vm-agents"],
+    "files": ["engine/gsa.rs", "engine/sweep.rs", "engine/vm_agents.rs"]
+  },
+  {
+    "name": "Intune automatic enrollment settings",
+    "graph": "/policies/mobileDeviceManagementPolicies",
+    "types": { "microsoft.graph.mobilityManagementPolicy": ["appliesTo", "includedGroups"] },
+    "steps": ["mdm-scope"],
+    "files": ["engine/steps/intune.rs", "readiness.rs"]
+  },
+  {
+    "name": "Global Secure Access settings",
+    "graph": "/networkAccess",
+    "types": {
+      "microsoft.graph.networkaccess.tenantStatus": ["onboardingStatus", "onboardingErrorMessage"],
+      "microsoft.graph.networkaccess.onboardingStatus": ["offboarded", "offboardingInProgress", "onboardingInProgress", "onboarded", "onboardingErrorOccurred", "offboardingErrorOccurred"],
+      "microsoft.graph.networkaccess.forwardingProfile": ["state", "trafficForwardingType"]
+    },
+    "steps": ["gsa-tenant", "gsa-profiles"],
+    "files": ["engine/gsa.rs", "readiness.rs"]
+  },
+  {
+    "name": "Perception playbooks",
+    "graph": "/security/agenticSecurity/playbookDefinitions",
+    "types": { "microsoft.graph.playbookDefinition": ["displayName", "uniqueName"] },
+    "steps": ["perception", "perception-readiness", "perception-ready"],
+    "files": ["engine/perception_ready.rs", "engine/secops.rs"]
+  },
+  {
+    "name": "Defender roles",
+    "graph": "/roleManagement/defender",
+    "types": { "microsoft.graph.unifiedRoleAssignmentMultiple": ["principalIds", "roleDefinitionId", "directoryScopeIds", "appScopeIds"] },
+    "steps": ["defender-urbac", "perception-ready"],
+    "files": ["engine/perception_ready.rs", "engine/secops.rs"]
+  },
+  {
+    "name": "Conditional Access for agents",
+    "graph": "/identity/conditionalAccess/policies",
+    "types": { "microsoft.graph.conditionalAccessClientApplications": ["includeAgentIdServicePrincipals", "excludeAgentIdServicePrincipals"] },
+    "steps": ["perception-ready"],
+    "files": ["engine/perception_ready.rs"]
+  },
+  {
+    "name": "Defender EASM workspaces",
+    "azure": { "type": "Microsoft.Easm/workspaces", "version": "2023-04-01-preview", "specs": "riskiq/resource-manager/Microsoft.Easm" },
+    "steps": ["easm-workspace", "easm-discovery"],
+    "files": ["engine/easm.rs"]
+  },
+  {
+    "name": "Defender EASM discovery",
+    "azure": { "version": "2024-10-01-preview", "specs": "riskiq/data-plane/Easm" },
+    "steps": ["easm-discovery"],
+    "files": ["engine/easm.rs"]
+  },
+  {
+    "name": "Microsoft Foundry tool connections",
+    "azure": { "type": "Microsoft.CognitiveServices/accounts/projects/connections", "version": "2025-04-01-preview", "specs": "cognitiveservices/resource-manager/Microsoft.CognitiveServices" },
+    "steps": ["mcp-agent-tool"],
+    "files": ["engine/mcp.rs"]
+  },
+  {
+    "name": "Microsoft Sentinel's Defender XDR connector",
+    "azure": { "type": "Microsoft.SecurityInsights/dataConnectors", "version": "2025-07-01-preview", "specs": "securityinsights/resource-manager/Microsoft.SecurityInsights" },
+    "steps": ["defender-portal"],
+    "files": ["engine/secops.rs"]
+  },
+  {
+    "name": "Defender for Endpoint onboarding package",
+    "azure": { "type": "Microsoft.Security/mdeOnboardings", "version": "2021-10-01-preview", "specs": "security/resource-manager/Microsoft.Security" },
+    "steps": ["identity-sensor"],
+    "files": ["engine/identity.rs"]
+  },
+  {
+    "name": "Defender for Cloud sample alerts",
+    "azure": { "type": "Microsoft.Security/locations", "version": "2015-06-01-preview", "specs": "security/resource-manager/Microsoft.Security" },
+    "steps": ["scenario-signals"],
+    "files": ["engine/scenarios.rs"]
+  }
+]

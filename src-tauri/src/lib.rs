@@ -15,6 +15,7 @@ pub mod control;
 mod diagnostics;
 mod lablock;
 mod nextlab;
+mod notices;
 mod one_window;
 mod tenantlab;
 mod tenantsetup;
@@ -288,6 +289,7 @@ pub fn run() {
                 }
             }
             updater::on_start(app.handle().clone());
+            notices::on_start(app.handle().clone());
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -301,7 +303,7 @@ pub fn run() {
             commands::save_cost::billable_preview, commands::save_cost::remove_billable, commands::save_cost::identity_removal, commands::save_cost::remove_identity,
             commands::leftovers::find_other_labs, commands::leftovers::remove_other_lab, commands::leftovers::sweep_lab,
             commands::preferences::browser_profiles, commands::preferences::set_browser_profile, commands::preferences::open_external, commands::preferences::ui_language, commands::preferences::set_ui_language,
-            commands::app::current_operation, commands::app::save_diagnostics, commands::app::update_status, commands::app::check_for_updates, commands::app::set_auto_update, commands::app::computer_check, commands::app::computer_status,
+            commands::app::current_operation, commands::app::save_diagnostics, commands::app::update_status, commands::app::notices, commands::app::check_for_updates, commands::app::set_auto_update, commands::app::computer_check, commands::app::computer_status,
         ])
         .build(tauri::generate_context!());
     let app = match built {

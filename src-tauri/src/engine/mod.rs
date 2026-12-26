@@ -47,6 +47,7 @@ pub mod targets;
 pub mod licenses;
 pub mod playbooks;
 pub mod preflight;
+pub mod previews;
 mod probe;
 pub mod mcp;
 pub mod naming;

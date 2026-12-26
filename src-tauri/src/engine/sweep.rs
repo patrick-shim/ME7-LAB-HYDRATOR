@@ -467,14 +467,14 @@ impl Search<'_> {
         }
         for name in &names {
             let devices = self.read(
-                self.api.list(&format!("{GRAPH}/beta/deviceManagement/managedDevices?$filter=deviceName eq '{}'&$select=id,deviceName", quote(name))).await,
+                self.api.list(&format!("{GRAPH}/v1.0/deviceManagement/managedDevices?$filter=deviceName eq '{}'&$select=id,deviceName", quote(name))).await,
                 "Intune devices",
             );
             for d in devices {
                 self.add(Leftover {
                     kind: "Intune device record".into(),
                     name: field(&d, "deviceName"),
-                    delete_url: Some(format!("{GRAPH}/beta/deviceManagement/managedDevices/{}", field(&d, "id"))),
+                    delete_url: Some(format!("{GRAPH}/v1.0/deviceManagement/managedDevices/{}", field(&d, "id"))),
                     purge_url: None,
                     billable: false,
                     held: false,

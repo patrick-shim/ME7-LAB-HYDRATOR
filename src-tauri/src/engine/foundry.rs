@@ -556,7 +556,7 @@ impl FoundryAgent {
     /// The agent's Entra agent identity, if Foundry has created it.
     async fn identity(ctx: &StepCtx<'_>, agent: &Value) -> Result<Option<String>, String> {
         let Some(id) = agent.pointer("/instance_identity/principal_id").and_then(Value::as_str) else { return Ok(None) };
-        Ok(ctx.api.get_opt(&format!("{GRAPH}/beta/servicePrincipals/{id}?$select=id,displayName")).await?.map(|sp| field(&sp, "displayName")))
+        Ok(ctx.api.get_opt(&format!("{GRAPH}/v1.0/servicePrincipals/{id}?$select=id,displayName")).await?.map(|sp| field(&sp, "displayName")))
     }
 
     /// GET the agent, retrying while the data-plane role propagates.

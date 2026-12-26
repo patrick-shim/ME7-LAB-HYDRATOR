@@ -636,14 +636,14 @@ async fn once_the_agent_is_deleted_every_teams_copy_and_blueprint_of_the_lab_is_
     journal.set_output("abc123", "agentIdentityId", "agent-sp").unwrap();
     journal.set_output("abc123", super::foundry::PUBLISHED_KEY, "Tenant|agent-sp|T_1|1.20261219.60803").unwrap();
     api.expect(Method::Get, "accounts/aif-e7lab-abc123?", 404, json!(null))
-        .expect(Method::Get, "/beta/servicePrincipals/agent-sp?$select=id,agentIdentityBlueprintId", 200, json!({"id": "agent-sp", "agentIdentityBlueprintId": "b1"}))
+        .expect(Method::Get, "/v1.0/servicePrincipals/agent-sp/microsoft.graph.agentIdentity?$select=id,agentIdentityBlueprintId", 200, json!({"id": "agent-sp", "agentIdentityBlueprintId": "b1"}))
         .expect(Method::Get, "/v1.0/appCatalogs/teamsApps?", 200, json!({"value": [
             {"id": "a1", "externalId": "f6f74c83", "displayName": "E7 Lab helpdesk abc123", "appDefinitions": [{"id": "d1", "version": "1.20261219.60803", "publishingState": "published", "bot": {"id": "agent-sp"}}]},
             // Only sent for approval: Microsoft takes it back by its version.
             {"id": "a2", "externalId": "002ce765", "displayName": "E7 Lab helpdesk abc123", "appDefinitions": [{"id": "d2", "version": "1.20261218.234755", "publishingState": "submitted", "bot": null}]},
             {"id": "a3", "displayName": "Someone's helpdesk", "appDefinitions": []}
         ]}))
-        .expect(Method::Get, "/beta/applications/microsoft.graph.agentIdentityBlueprint?", 200, json!({"value": [
+        .expect(Method::Get, "/v1.0/applications/microsoft.graph.agentIdentityBlueprint?", 200, json!({"value": [
             {"id": "b1", "appId": "b1", "displayName": "aif-e7lab-abc123-lab-abc123-e7lab-abc123-helpdesk-f6f74-AgentIdentityBlueprint"},
             {"id": "b0", "appId": "b0", "displayName": "aif-e7lab-abc123-lab-abc123-AgentIdentityBlueprint"},
             {"id": "b2", "appId": "b2", "displayName": "aif-e7lab-zzz999-lab-zzz999-AgentIdentityBlueprint"}
@@ -653,7 +653,7 @@ async fn once_the_agent_is_deleted_every_teams_copy_and_blueprint_of_the_lab_is_
         .expect(Method::Delete, "/v1.0/appCatalogs/teamsApps/a1", 204, json!(null))
         .expect(Method::Delete, "/v1.0/appCatalogs/teamsApps/a2/appDefinitions/d2", 204, json!(null))
         // Its blueprint is deleted: the identity goes with it.
-        .expect(Method::Get, "/beta/servicePrincipals/agent-sp?$select=id", 404, json!(null));
+        .expect(Method::Get, "/v1.0/servicePrincipals/agent-sp?$select=id", 404, json!(null));
     let mut report = DehydrateReport { removed: vec!["Foundry resource aif-e7lab-abc123".into()], residuals: vec![] };
     super::teardown::check_agent_identity_gone(&lab, &api, &journal, &mut report, "Choose Dehydrate lab again.").await.unwrap();
     assert_eq!(api.remaining(), 0);
@@ -676,13 +676,13 @@ async fn once_the_agent_is_deleted_every_teams_copy_and_blueprint_of_the_lab_is_
 
     // An identity still listed after its blueprint is deleted: Entra is still at it.
     api.expect(Method::Get, "accounts/aif-e7lab-abc123?", 404, json!(null))
-        .expect(Method::Get, "/beta/servicePrincipals/agent-sp?$select=id,agentIdentityBlueprintId", 200, json!({"id": "agent-sp", "agentIdentityBlueprintId": "b1"}))
+        .expect(Method::Get, "/v1.0/servicePrincipals/agent-sp/microsoft.graph.agentIdentity?$select=id,agentIdentityBlueprintId", 200, json!({"id": "agent-sp", "agentIdentityBlueprintId": "b1"}))
         .expect(Method::Get, "/v1.0/appCatalogs/teamsApps?", 200, json!({"value": []}))
-        .expect(Method::Get, "/beta/applications/microsoft.graph.agentIdentityBlueprint?", 200, json!({"value": [
+        .expect(Method::Get, "/v1.0/applications/microsoft.graph.agentIdentityBlueprint?", 200, json!({"value": [
             {"id": "b1", "appId": "b1", "displayName": "aif-e7lab-abc123-lab-abc123-e7lab-abc123-helpdesk-f6f74-AgentIdentityBlueprint"}
         ]}))
         .expect(Method::Delete, "/v1.0/applications/b1/", 204, json!(null))
-        .expect(Method::Get, "/beta/servicePrincipals/agent-sp?$select=id", 200, json!({"id": "agent-sp"}));
+        .expect(Method::Get, "/v1.0/servicePrincipals/agent-sp?$select=id", 200, json!({"id": "agent-sp"}));
     let mut report = DehydrateReport { removed: vec!["Resource group rg-e7lab-abc123".into()], residuals: vec![] };
     super::teardown::check_agent_identity_gone(&lab, &api, &journal, &mut report, "Choose Dehydrate lab again.").await.unwrap();
     assert_eq!(api.remaining(), 0);
@@ -694,9 +694,9 @@ async fn once_the_agent_is_deleted_every_teams_copy_and_blueprint_of_the_lab_is_
     // read is a place not searched: the result is not Clean, and it looks once more.
     let nothing_left = |api: &FakeApi, blueprints: u16| {
         api.expect(Method::Get, "accounts/aif-e7lab-abc123?", 404, json!(null))
-            .expect(Method::Get, "/beta/servicePrincipals/agent-sp?$select=id,agentIdentityBlueprintId", 404, json!(null))
+            .expect(Method::Get, "/v1.0/servicePrincipals/agent-sp/microsoft.graph.agentIdentity?$select=id,agentIdentityBlueprintId", 404, json!(null))
             .expect(Method::Get, "/v1.0/appCatalogs/teamsApps?", 200, json!({"value": []}))
-            .expect(Method::Get, "/beta/applications/microsoft.graph.agentIdentityBlueprint?", blueprints, json!({"value": []}));
+            .expect(Method::Get, "/v1.0/applications/microsoft.graph.agentIdentityBlueprint?", blueprints, json!({"value": []}));
     };
     for (status, unsearched) in [(503, 1), (200, 0)] {
         nothing_left(&api, status);
@@ -731,7 +731,7 @@ async fn once_the_agent_is_deleted_every_teams_copy_and_blueprint_of_the_lab_is_
     api.expect(Method::Get, "accounts/aif-e7lab-abc123?", 404, json!(null)).expect(Method::Get, "/v1.0/appCatalogs/teamsApps?", 200, json!({"value": [
         {"id": "a1", "externalId": "f6f74c83", "displayName": "E7 Lab helpdesk abc123", "appDefinitions": [{"id": "d1", "version": "1.20261219.60803", "publishingState": "published", "bot": {"id": "agent-sp"}}]}
     ]}))
-        .expect(Method::Get, "/beta/applications/microsoft.graph.agentIdentityBlueprint?", 200, json!({"value": [
+        .expect(Method::Get, "/v1.0/applications/microsoft.graph.agentIdentityBlueprint?", 200, json!({"value": [
             {"id": "b1", "appId": "b1", "displayName": "aif-e7lab-abc123-lab-abc123-e7lab-abc123-helpdesk-f6f74-AgentIdentityBlueprint"}
         ]}))
         .expect(Method::Delete, "/v1.0/applications/b1/", 204, json!(null))

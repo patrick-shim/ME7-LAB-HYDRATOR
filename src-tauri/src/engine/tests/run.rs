@@ -927,6 +927,7 @@ fn the_command_line_summary_counts_each_place_and_never_deletes() {
         info: StepInfo { id, est_monthly_usd: usd, ..secops::DefenderUrbac.info() },
         state: StepState::Pending,
         self_attested: false,
+        previews: vec![],
         only_checks: false,
         guide: vec![],
         queries: vec![],

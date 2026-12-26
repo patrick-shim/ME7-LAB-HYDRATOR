@@ -428,7 +428,7 @@ where
         }
         let was = journal.step_state(&lab.lab_id, info.id)?;
         self.update(info.id, StepState::Running, "Checking current state…".into())?;
-        let inspection = match step.inspect(&ctx).await {
+        let inspection = match crate::notices::hold(info.id, step.inspect(&ctx).await) {
             Ok(i) => i,
             Err(e) if e.starts_with("Missing lab value") => Inspection::Needed { changes: vec![] },
             // A step built before stays built: only this check failed, or the

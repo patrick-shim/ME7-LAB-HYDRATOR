@@ -155,7 +155,7 @@ pub fn blueprint_label(blueprint: &Blueprint) -> String {
 
 /// The Entra agent blueprints whose name starts with `prefix`.
 async fn blueprints(api: &dyn Api, prefix: &str) -> Result<Vec<Blueprint>, ApiError> {
-    let all = api.list(&format!("{GRAPH}/beta/applications/microsoft.graph.agentIdentityBlueprint?$select=id,appId,displayName")).await?;
+    let all = api.list(&format!("{GRAPH}/v1.0/applications/microsoft.graph.agentIdentityBlueprint?$select=id,appId,displayName")).await?;
     let prefix = prefix.to_ascii_lowercase();
     Ok(all
         .iter()
@@ -177,7 +177,7 @@ fn agent_prefix(lab_id: &str, tenant_id: &str) -> String {
 
 /// The blueprint an agent identity belongs to.
 async fn blueprint_of(api: &dyn Api, identity: &str) -> Option<String> {
-    let agent = api.get_opt(&format!("{GRAPH}/beta/servicePrincipals/{identity}?$select=id,agentIdentityBlueprintId")).await.ok().flatten()?;
+    let agent = api.get_opt(&format!("{GRAPH}/v1.0/servicePrincipals/{identity}/microsoft.graph.agentIdentity?$select=id,agentIdentityBlueprintId")).await.ok().flatten()?;
     Some(field(&agent, "agentIdentityBlueprintId")).filter(|b| !b.is_empty())
 }
 
@@ -551,7 +551,7 @@ pub fn note(lab_id: &str, left: &Leftovers, version: &str, tried: Option<&str>) 
 /// is on, then checks that the agent's identity went with its blueprint.
 pub async fn delete_after_agent(api: &dyn Api, lab_id: &str, tenant_id: &str, identity: Option<&str>, agent: &str) -> Deleted {
     let blueprint = match identity {
-        Some(id) => api.get_opt(&format!("{GRAPH}/beta/servicePrincipals/{id}?$select=id,agentIdentityBlueprintId")).await.ok().flatten().map(|a| field(&a, "agentIdentityBlueprintId")),
+        Some(id) => api.get_opt(&format!("{GRAPH}/v1.0/servicePrincipals/{id}/microsoft.graph.agentIdentity?$select=id,agentIdentityBlueprintId")).await.ok().flatten().map(|a| field(&a, "agentIdentityBlueprintId")),
         None => None,
     };
     let mut done = Deleted::default();
@@ -595,7 +595,7 @@ pub async fn delete_after_agent(api: &dyn Api, lab_id: &str, tenant_id: &str, id
     done.refused |= deleted.refused;
     // The identity: deleted with its blueprint, or listed still.
     if let (Some(id), Some(_)) = (identity, &blueprint) {
-        if let Ok(Some(_)) = api.get_opt(&format!("{GRAPH}/beta/servicePrincipals/{id}?$select=id")).await {
+        if let Ok(Some(_)) = api.get_opt(&format!("{GRAPH}/v1.0/servicePrincipals/{id}?$select=id")).await {
             let reason = if blueprint_deleted {
                 "Entra deletes it with its agent blueprint, which Dehydrate deleted; that can take a few minutes. It costs nothing.".to_owned()
             } else {

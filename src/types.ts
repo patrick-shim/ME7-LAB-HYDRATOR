@@ -423,6 +423,17 @@ export interface PlannedStep {
   records?: DnsRecord[];
   /** Off in Lab options while what an earlier run built for it is still in the lab. Missing in plans from before 1.0.43. */
   leftBehind?: boolean;
+  /** Microsoft preview features the step uses, by name. Missing in plans from before 1.0.70. */
+  previews?: string[];
+}
+
+/** What the app's maintainer says about a change at Microsoft (notices.rs). */
+export interface Notice {
+  id: string;
+  steps: string[];
+  /** Those steps wait until the notice ends or an update fixes it. */
+  pause: boolean;
+  text: { en: string; ko: string; ja: string };
 }
 
 /** One DNS record for Juice Shop (engine/juice.rs DnsRecord). */
