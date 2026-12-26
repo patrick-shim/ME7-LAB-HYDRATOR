@@ -26,6 +26,18 @@ pub mod activity {
         }
     }
 }
+/// A read whose failure does not stop its step: the lab's log says what could
+/// not be read and what the app took instead, so no assumption is silent.
+pub(crate) trait OrNoted<T> {
+    fn or_noted(self, lab_id: &str, step_id: &str, instead: &str) -> Option<T>;
+}
+
+impl<T, E: std::fmt::Display> OrNoted<T> for Result<T, E> {
+    fn or_noted(self, lab_id: &str, step_id: &str, instead: &str) -> Option<T> {
+        self.map_err(|e| crate::activitylog::note(lab_id, step_id, &format!(r"Not read: {instead} ({})", readable_message(&e.to_string())))).ok()
+    }
+}
+
 pub mod journal;
 pub mod ledger;
 pub mod answers;

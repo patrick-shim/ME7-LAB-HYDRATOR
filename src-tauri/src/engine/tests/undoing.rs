@@ -922,3 +922,13 @@ async fn remove_leftovers_does_not_wait_for_azure_once_access_is_lost() {
     assert!(reason("rg-e7lab-abc123-scenario").starts_with("Not tried: the network or your sign-in was lost"), "{report:?}");
     assert_eq!(report.left.len(), 3, "{report:?}");
 }
+
+#[tokio::test]
+async fn a_change_of_a_newer_version_is_named_and_stays_on_the_record() {
+    let journal = Journal::in_memory().unwrap();
+    journal.record_as_written("abc123", "personas", r#"{"kind":"renamed","label":"Group of the lab"}"#);
+    let report = dehydrate(&lab(), &FakeApi::lenient(), &journal, &[], |_| {}).await.unwrap();
+    let left = report.residuals.iter().find(|r| r.label.contains("Group of the lab")).expect("named in the report");
+    assert!(left.reason.contains("A newer version of the app made this change"), "{}", left.reason);
+    assert_eq!(journal.open_entries("abc123").unwrap().len(), 1, "a version that knows it can still undo it");
+}

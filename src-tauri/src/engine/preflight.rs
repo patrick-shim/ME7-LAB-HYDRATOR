@@ -326,6 +326,7 @@ pub async fn check(ctx: &StepCtx<'_>) -> Result<Findings, String> {
     production(ctx, &mut found).await?;
     subscription(ctx, &mut found, admin).await;
     conditional_access(ctx, &mut found).await;
+    found.notes.extend(super::foundry::model_ends(chrono::Utc::now().date_naive()));
     // Preview versions Azure dropped: said before anything is built.
     if !ctx.lab.subscription_id.is_empty() && found.stops.is_empty() {
         found.notes.extend(super::previews::retired_in_azure(ctx.api, &ctx.lab.subscription_id).await);

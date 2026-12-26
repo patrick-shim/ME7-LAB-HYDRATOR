@@ -19,6 +19,7 @@ pub(super) async fn run(mut args: Args) -> Result<(), String> {
     match args.command.as_str() {
         "update" => return update(&args).await,
         "prereqs" => return prereqs(&args).await,
+        "restore-record" => return setup::restore_record(&args),
         _ => {}
     }
     if let Some(command) = app_command(&args) {
@@ -193,7 +194,7 @@ pub(crate) const COMMANDS: &[&str] = &[
     "diagnostics", "forget-lab", "forget-sign-in", "forget-sign-ins", "get", "grants-checked", "hydrate", "juice-dns", "labs", "language", "licenses", "log",
     "open", "operation", "options", "other-labs", "perception-cost", "permissions", "personas", "plan", "playbook", "portal", "prereqs", "queries", "readiness",
     "exposure", "scenario-alerts", "scenario-reset", "scenario-signals", "scenarios", "waf-reset", "identity", "identity-signals", "identity-reset", "identity-remove",
-    "remove-billable", "remove-setup", "retry", "save-cost", "session", "setup", "sign-in", "status", "steps", "stop", "subscription",
+    "remove-billable", "remove-setup", "restore-record", "retry", "save-cost", "session", "setup", "sign-in", "status", "steps", "stop", "subscription",
     "subscriptions", "sweep", "tenant-wide", "threat-article", "time-zones", "update", "vm", "vm-access",
 ];
 

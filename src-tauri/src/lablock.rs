@@ -70,12 +70,14 @@ impl LabWork {
         // pressed from now on (also while it signs in) does.
         crate::engine::stop::clear(lab_id);
         crate::activitylog::write(lab_id, "operation", "", &format!("{label}: started (app {})", env!("CARGO_PKG_VERSION")));
+        crate::record_copies::keep_for(lab_id);
         Ok(Self { lab_id: lab_id.to_owned(), label: label.to_owned(), _lock: lock })
     }
 }
 
 impl Drop for LabWork {
     fn drop(&mut self) {
+        crate::record_copies::keep_for(&self.lab_id);
         crate::activitylog::write(&self.lab_id, "operation", "", &format!("{}: ended", self.label));
     }
 }

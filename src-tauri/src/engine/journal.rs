@@ -28,15 +28,39 @@ pub enum Change {
     /// returns the object or a list; `name_field`/`name` pick the lab's item
     /// from a list; `{id}` in the urls is replaced by each match's id.
     Pending { label: String, find_url: String, name_field: Option<String>, name: Option<String>, delete_url: String, purge_url: Option<String> },
+    /// A change a newer version of the app recorded in a way this one does
+    /// not know, as it stands in the record. Never undone and never written:
+    /// it waits there for a version that knows it.
+    #[serde(skip_deserializing)]
+    Unknown { label: String },
 }
 
 impl Change {
+    /// A recorded change. One this version does not know (its kind, or a
+    /// field it needs) does not keep the others from being read.
+    fn read(text: &str) -> Self {
+        serde_json::from_str(text).unwrap_or_else(|_| {
+            let named = serde_json::from_str::<Value>(text).ok().and_then(|v| v.get("label").and_then(Value::as_str).map(str::to_owned));
+            Change::Unknown { label: named.filter(|l| !l.is_empty()).unwrap_or_else(|| "A change recorded by a newer version of the app".into()) }
+        })
+    }
+
+    /// The text kept in the record. An unknown change is never written: that
+    /// would lose what the newer version said about it.
+    fn written(&self) -> Result<String, String> {
+        if matches!(self, Change::Unknown { .. }) {
+            return Err(db(r"a change of a newer version cannot be written by this one"));
+        }
+        serde_json::to_string(self).map_err(db)
+    }
+
     pub fn label(&self) -> &str {
         match self {
             Change::Created { label, .. }
             | Change::Patched { label, .. }
             | Change::RoleAssigned { label, .. }
             | Change::Manual { label, .. }
+            | Change::Unknown { label }
             | Change::Pending { label, .. } => label,
         }
     }
@@ -104,9 +128,20 @@ pub struct Journal {
 /// checks them again once the lab group and its list are gone.
 pub const GRANTS_TO_CHECK: &str = "grantsToCheck";
 
+/// The record's format (SQLite's `user_version`; 0 up to 1.0.70). Raised only
+/// when an older version would misread the tables: that version then says so
+/// and changes nothing. A new kind of change does not need it, since an
+/// unknown one is kept and named (see [`Change::Unknown`]).
+const FORMAT: i64 = 1;
+/// Said by a version older than the record.
+const NEWER_FORMAT: &str = r"The lab record on this computer was written by a newer version of the app, which this one cannot read. Nothing was changed. Install the latest version from https://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest, then open it again";
+
 fn now() -> String {
     chrono::Utc::now().to_rfc3339()
 }
+
+/// How an error of the database itself starts.
+pub(crate) const ERROR: &str = r"Local lab journal error";
 
 fn db<E: std::fmt::Display>(e: E) -> String {
     format!("Local lab journal error: {e}")
@@ -123,6 +158,9 @@ impl Journal {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(db)?;
         }
+        if crate::record_copies::damaged(path) {
+            return Err(crate::record_copies::advice(path));
+        }
         Self::init(Connection::open(path).map_err(db)?)
     }
 
@@ -131,6 +169,10 @@ impl Journal {
     }
 
     fn init(conn: Connection) -> Result<Self, String> {
+        let format: i64 = conn.query_row("PRAGMA user_version", [], |row| row.get(0)).map_err(db)?;
+        if format > FORMAT {
+            return Err(NEWER_FORMAT.into());
+        }
         conn.execute_batch(
             "PRAGMA journal_mode=WAL;
              CREATE TABLE IF NOT EXISTS entries (
@@ -147,6 +189,9 @@ impl Journal {
                 PRIMARY KEY (lab_id, key));",
         )
         .map_err(db)?;
+        if format < FORMAT {
+            conn.pragma_update(None, "user_version", FORMAT).map_err(db)?;
+        }
         Ok(Self { conn: Mutex::new(conn) })
     }
 
@@ -154,10 +199,16 @@ impl Journal {
         let conn = self.conn();
         conn.execute(
             "INSERT INTO entries (lab_id, step_id, change, created_at) VALUES (?1, ?2, ?3, ?4)",
-            params![lab_id, step_id, serde_json::to_string(change).map_err(db)?, now()],
+            params![lab_id, step_id, change.written()?, now()],
         )
         .map_err(db)?;
         Ok(conn.last_insert_rowid())
+    }
+
+    /// A change as another version of the app wrote it.
+    #[cfg(test)]
+    pub fn record_as_written(&self, lab_id: &str, step_id: &str, change: &str) {
+        self.conn().execute("INSERT INTO entries (lab_id, step_id, change, created_at) VALUES (?1, ?2, ?3, ?4)", params![lab_id, step_id, change, now()]).unwrap();
     }
 
     /// Entries not yet undone, oldest first.
@@ -174,7 +225,7 @@ impl Journal {
         let mut entries = Vec::new();
         for row in rows {
             let (id, step_id, change, created_at) = row.map_err(db)?;
-            entries.push(Entry { id, step_id, change: serde_json::from_str(&change).map_err(db)?, created_at });
+            entries.push(Entry { id, step_id, change: Change::read(&change), created_at });
         }
         Ok(entries)
     }
@@ -197,8 +248,8 @@ impl Journal {
             .map_err(db)?;
         for row in rows {
             let (id, step_id, change, created_at) = row.map_err(db)?;
-            let Ok(change) = serde_json::from_str(&change) else { continue };
-            if !super::is_tenant_wide(&Entry { id, step_id, change, created_at }) {
+            let change = Change::read(&change);
+            if !matches!(change, Change::Unknown { .. }) && !super::is_tenant_wide(&Entry { id, step_id, change, created_at }) {
                 return Ok(true);
             }
         }
@@ -209,7 +260,7 @@ impl Journal {
     /// Microsoft has answered with the new object's id.
     pub fn replace(&self, entry_id: i64, change: &Change) -> Result<(), String> {
         self.conn()
-            .execute("UPDATE entries SET change = ?2 WHERE id = ?1", params![entry_id, serde_json::to_string(change).map_err(db)?])
+            .execute("UPDATE entries SET change = ?2 WHERE id = ?1", params![entry_id, change.written()?])
             .map_err(db)?;
         Ok(())
     }
@@ -343,6 +394,35 @@ impl Journal {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_change_of_a_newer_version_does_not_hide_the_others() {
+        let journal = Journal::in_memory().unwrap();
+        journal.record("lab", "lab-group", &Change::Manual { label: "First".into(), undo_hint: String::new(), portal_url: String::new() }).unwrap();
+        journal.record_as_written("lab", "personas", r#"{"kind":"renamed","label":"Group of the lab","from":"a"}"#);
+        journal.record_as_written("lab", "personas", r#"{"kind":"created","label":"No address"}"#);
+        journal.record_as_written("lab", "personas", "not JSON");
+        let entries = journal.open_entries("lab").unwrap();
+        assert_eq!(entries.iter().map(|e| e.change.label()).collect::<Vec<_>>(), ["First", "Group of the lab", "No address", "A change recorded by a newer version of the app"]);
+        assert!(entries[1..].iter().all(|e| matches!(e.change, Change::Unknown { .. })));
+        // Handing it on would lose what the newer version wrote.
+        assert!(journal.replace(entries[1].id, &entries[1].change).is_err());
+        // Another lab takes the row over as it is.
+        journal.transfer(entries[1].id, "next").unwrap();
+        assert_eq!(journal.open_entries("next").unwrap()[0].change.label(), "Group of the lab");
+    }
+
+    #[test]
+    fn a_record_of_a_newer_format_is_refused_and_an_older_one_is_marked() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "user_version", FORMAT + 1).unwrap();
+        let refused = Journal::init(conn).err().unwrap();
+        assert!(refused.contains("newer version") && !refused.starts_with(ERROR), "{refused}");
+        let journal = Journal::in_memory().unwrap();
+        let format: i64 = journal.conn().query_row("PRAGMA user_version", [], |row| row.get(0)).unwrap();
+        assert_eq!(format, FORMAT);
+    }
+
     use serde_json::json;
 
     #[test]

@@ -2,6 +2,7 @@
 //! (an Intune settings catalog policy for the lab group) and a check that
 //! Defender for Endpoint has discovered local agents such as OpenClaw.
 
+use super::OrNoted;
 use super::answers::field;
 use super::{Inspection, Reversibility, Step, StepCtx, StepInfo, StepMode};
 use crate::api::{ApiError, Method, GRAPH};
@@ -330,7 +331,7 @@ impl LocalAgents {
     async fn protection(ctx: &StepCtx<'_>) -> Result<Option<Value>, String> {
         let Some(device) = ctx.output("managedDeviceId")? else { return Ok(None) };
         // Not readable: don't guess, let the query speak.
-        Ok(ctx.api.get_opt(&format!("{GRAPH}/v1.0/deviceManagement/managedDevices/{device}/windowsProtectionState")).await.ok().flatten())
+        Ok(ctx.api.get_opt(&format!("{GRAPH}/v1.0/deviceManagement/managedDevices/{device}/windowsProtectionState")).await.or_noted(&ctx.lab.lab_id, ctx.step_id, r"the VM's protection state in Intune; Defender's own data decides").flatten())
     }
 
     /// What the app last read on this VM after asking Windows Update:

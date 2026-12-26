@@ -16,7 +16,7 @@ use super::juice_waf;
 use super::ownership::{self, Proof};
 use super::perception_mcp;
 use super::targets;
-use super::LabContext;
+use super::{LabContext, OrNoted};
 use crate::api::{Api, ApiError, GRAPH};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
@@ -197,6 +197,16 @@ const PATIENCE: Duration = Duration::from_secs(25);
 const DETAILS: Duration = Duration::from_secs(10);
 const NO_ANSWER: &str = "Microsoft did not answer in time. Choose Read again.";
 
+/// An answer that came within `limit`; none after a note in the lab's log
+/// that names what is missing from the panel.
+async fn answered<T>(lab_id: &str, limit: Duration, what: &str, read: impl std::future::Future<Output = Result<T, ApiError>>) -> Option<T> {
+    timeout(limit, read).await.unwrap_or_else(|_| Err(no_answer(limit))).or_noted(lab_id, "", what)
+}
+
+fn no_answer(limit: Duration) -> ApiError {
+    ApiError::failed(format!(r"no answer within {} seconds", limit.as_secs()))
+}
+
 /// The host a session was started on, with the session; none for a session
 /// that tests no host.
 async fn target(api: &dyn Api, session: Value) -> Result<Option<(String, RunRow)>, ApiError> {
@@ -228,22 +238,22 @@ async fn recent_sessions(api: &dyn Api) -> Result<Vec<Value>, ApiError> {
 
 /// The newest of `sessions` for each host. Waits PATIENCE at most: what it
 /// read until then still shows.
-async fn last_sessions(api: &dyn Api, sessions: Vec<Value>, hosts: &[String]) -> Sessions {
+async fn last_sessions(api: &dyn Api, lab_id: &str, sessions: Vec<Value>, hosts: &[String]) -> Sessions {
     let until = tokio::time::Instant::now() + PATIENCE;
     // A few at a time, newest first, until every host has its session.
     let reads: Vec<_> = sessions.into_iter().map(|session| target(api, session)).collect();
     let mut read = futures_util::stream::iter(reads).buffered(4);
     let mut last = Sessions::default();
     while last.found.len() < hosts.len() {
-        let Ok(next) = timeout_at(until, read.next()).await else {
+        let Some(next) = timeout_at(until, read.next()).await.map_err(|_| no_answer(PATIENCE)).or_noted(lab_id, "", r"which host each Perception session tested; an older run may be missing") else {
             last.incomplete = true;
             break;
         };
         let Some(next) = next else { break };
-        match next {
-            Ok(Some((host, row))) if hosts.contains(&host) && !last.found.iter().any(|(h, _)| *h == host) => last.found.push((host, row)),
-            Ok(_) => {}
-            Err(_) => last.incomplete = true,
+        match next.or_noted(lab_id, "", r"what one Perception session tested; the run may be missing") {
+            Some(Some((host, row))) if hosts.contains(&host) && !last.found.iter().any(|(h, _)| *h == host) => last.found.push((host, row)),
+            Some(_) => {}
+            None => last.incomplete = true,
         }
     }
     last
@@ -259,20 +269,20 @@ pub(super) async fn without_report(api: &dyn Api, id: &str) -> Result<bool, ApiE
 
 /// The session as its agents left it, and whether it left a report. False
 /// when an answer is missing: the session's own state still shows.
-async fn details(api: &dyn Api, host: String, mut row: RunRow) -> ((String, RunRow), bool) {
+async fn details(api: &dyn Api, lab_id: &str, host: String, mut row: RunRow) -> ((String, RunRow), bool) {
     let agents = format!("{GRAPH}{SESSIONS}/{}/agentRuns", row.id);
     let mut complete = true;
     if row.running() || row.status == "succeeded" {
-        match timeout(DETAILS, api.list(&agents)).await {
-            Ok(Ok(runs)) => by_agent_runs(&mut row, &runs),
+        match answered(lab_id, DETAILS, r"the agents of a Perception session; the session's own state is shown", api.list(&agents)).await {
+            Some(runs) => by_agent_runs(&mut row, &runs),
             // A running session runs, whatever its agents say.
-            _ => complete = row.running(),
+            None => complete = row.running(),
         }
     }
     if row.status == "succeeded" {
-        match timeout(DETAILS, without_report(api, &row.id)).await {
-            Ok(Ok(none)) => row.no_report = none,
-            _ => complete = false,
+        match answered(lab_id, DETAILS, r"what a Perception session left; the session's own state is shown", without_report(api, &row.id)).await {
+            Some(none) => row.no_report = none,
+            None => complete = false,
         }
     }
     ((host, row), complete)
@@ -334,7 +344,7 @@ pub async fn view(api: &dyn Api, lab: &LabContext, endpoint: Option<String>) -> 
     let names: Vec<String> = hosts.iter().map(|(h, _)| h.clone()).collect();
     let last = async {
         match sessions {
-            Ok(Ok(sessions)) => Ok(last_sessions(api, sessions, &names).await),
+            Ok(Ok(sessions)) => Ok(last_sessions(api, &lab.lab_id, sessions, &names).await),
             Ok(Err(e)) => Err(e.to_string()),
             Err(_) => Err(NO_ANSWER.to_owned()),
         }
@@ -343,7 +353,7 @@ pub async fn view(api: &dyn Api, lab: &LabContext, endpoint: Option<String>) -> 
     let unread = |e: &str| Some(format!("Perception's sessions could not be read: {e}"));
     let runs = match last {
         Ok(last) => {
-            let reads: Vec<_> = last.found.into_iter().map(|(host, row)| details(api, host, row)).collect();
+            let reads: Vec<_> = last.found.into_iter().map(|(host, row)| details(api, &lab.lab_id, host, row)).collect();
             let (runs, complete): (Vec<_>, Vec<bool>) = futures_util::future::join_all(reads).await.into_iter().unzip();
             if last.incomplete || complete.contains(&false) {
                 view.perception_problem = Some("Perception did not answer every question, so a run may be missing here, or not show as it is now. Choose Read again.".into());

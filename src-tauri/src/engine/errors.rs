@@ -158,6 +158,8 @@ pub fn summarize_error(error: &str) -> String {
         let mut text = match status {
             // A proxy's page: the client words it with what to do.
             _ if code == crate::api::NOT_FROM_MICROSOFT => core.to_owned(),
+            // The client says until when.
+            _ if code == crate::api::ASKED_TO_WAIT => message.to_owned(),
             // The client already words a refused token with what to do.
             401 if code == "SignInRejected" => message.to_owned(),
             401 => format!("Microsoft refused the sign-in (401){what}. Choose Sign in again on Connect, then Continue hydrating."),

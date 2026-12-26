@@ -103,6 +103,7 @@ The app listens for these on this PC only (127.0.0.1), with a random key in a fi
 | App settings: Check for updates (installs at once when a newer version is out and no run is going on) | `update` (with the app open it installs there and the window restarts; without it, Windows downloads, checks the signature and starts the installer; on a Mac open the app) |
 | App settings: is a newer version out? (installs nothing) | `update --check-only`: prints `UPDATE AVAILABLE <version>` or `UP TO DATE <version>` |
 | Which version is installed (the window shows it at the bottom of the left menu and on App settings) | `version`: prints `Microsoft ME7 Lab Hydrator <version>`, with no sign-in and no network |
+| Restore a damaged lab record (the window asks when it opens) | `restore-record`: prints the newest good copy; `restore-record --yes` puts it back and keeps the damaged file. No `--lab`, no sign-in |
 | App settings: Install updates automatically | `update --auto on` / `update --auto off` |
 
 Tests check this table against the window: a window action without a command, or its command missing from this table, fails the build.

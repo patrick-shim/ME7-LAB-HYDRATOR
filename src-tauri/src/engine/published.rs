@@ -19,6 +19,7 @@
 //! deleted, Dehydrate deletes them all. Deleting a blueprint also deletes
 //! its agent identities (a soft delete Entra can undo for 30 days).
 
+use super::OrNoted;
 use super::answers::field;
 use super::foundry::{account_name, agent_name, project_name, published_name};
 use super::StepCtx;
@@ -177,7 +178,7 @@ fn agent_prefix(lab_id: &str, tenant_id: &str) -> String {
 
 /// The blueprint an agent identity belongs to.
 async fn blueprint_of(api: &dyn Api, identity: &str) -> Option<String> {
-    let agent = api.get_opt(&format!("{GRAPH}/v1.0/servicePrincipals/{identity}/microsoft.graph.agentIdentity?$select=id,agentIdentityBlueprintId")).await.ok().flatten()?;
+    let agent = api.get_opt(&format!("{GRAPH}/v1.0/servicePrincipals/{identity}/microsoft.graph.agentIdentity?$select=id,agentIdentityBlueprintId")).await.or_noted("", "", r"which blueprint an agent identity belongs to; it is looked for by name").flatten()?;
     Some(field(&agent, "agentIdentityBlueprintId")).filter(|b| !b.is_empty())
 }
 
@@ -550,11 +551,18 @@ pub fn note(lab_id: &str, left: &Leftovers, version: &str, tried: Option<&str>) 
 /// resource group): deletes every Teams copy and blueprint the lab's name
 /// is on, then checks that the agent's identity went with its blueprint.
 pub async fn delete_after_agent(api: &dyn Api, lab_id: &str, tenant_id: &str, identity: Option<&str>, agent: &str) -> Deleted {
+    let mut done = Deleted::default();
     let blueprint = match identity {
-        Some(id) => api.get_opt(&format!("{GRAPH}/v1.0/servicePrincipals/{id}/microsoft.graph.agentIdentity?$select=id,agentIdentityBlueprintId")).await.ok().flatten().map(|a| field(&a, "agentIdentityBlueprintId")),
+        Some(id) => match api.get_opt(&format!("{GRAPH}/v1.0/servicePrincipals/{id}/microsoft.graph.agentIdentity?$select=id,agentIdentityBlueprintId")).await {
+            Ok(found) => found.map(|a| field(&a, "agentIdentityBlueprintId")),
+            // Whether the identity went with its blueprint cannot be said then.
+            Err(e) => {
+                done.unread.push((format!("Entra agent identity of {agent}"), e.to_string()));
+                None
+            }
+        },
         None => None,
     };
-    let mut done = Deleted::default();
     let copies = match teams_copies(api, lab_id).await {
         Ok(copies) => copies,
         // Refused, the next try is refused too: where to look yourself.

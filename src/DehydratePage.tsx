@@ -174,7 +174,7 @@ export function DehydratePage({ lab, signedIn, operation, otherLabRunning, log, 
   // Only tenant-wide changes you chose to keep are left on the record.
   const keptOnly = !!entries && entries.length > 0 && removalBlocker === null;
   const perceptionOnly = !!removalBlocker && removalBlocker.startsWith("Perception");
-  const kinds = { created: mark("Delete"), pending: mark("Delete"), patched: mark("Restore setting"), role_assigned: mark("Remove role"), manual: mark("You undo in portal") } as const;
+  const kinds = { created: mark("Delete"), pending: mark("Delete"), patched: mark("Restore setting"), role_assigned: mark("Remove role"), manual: mark("You undo in portal"), unknown: mark("Needs a newer version") } as const;
   // The three ways out stand further down the page: their names take you there.
   const jump = (id: string, name: string) => <button type="button" className="link-button" onClick={() => document.getElementById(id)?.scrollIntoView({ behavior: scrollBehavior(), block: "center" })}>{name}</button>;
   const lines = logFrom === null ? [] : log.filter(line => line.at >= logFrom);
