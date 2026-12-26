@@ -14,7 +14,7 @@ import { ScenarioTreeLoader } from "./components/ScenarioTree";
 import { StepIcon } from "./components/StepIcon";
 import { StepRecords, TurnBox, YourTurn, type TurnActions } from "./components/YourTurn";
 import { Icon, engineError, openLink, useCopy, type IconName } from "./ui";
-import { mark, sentences, t, tx } from "./i18n";
+import { and, mark, sentences, t, tx } from "./i18n";
 import { useConfirmFocus } from "./confirm-focus";
 import type { LabOptions, LabProfile, LogLine, Operation, PlanProgress, PlannedStep, StepState, StepUpdate } from "./types";
 
@@ -656,6 +656,7 @@ export function Timeline(props: {
             </button>
             {expanded && <div className="tl-body">
               {shown === "failed" && <div className="callout bad"><Icon name="warning" size={16} /><div><strong>{t("Why it stopped")}</strong><p>{message}</p>
+                {(step.previews ?? []).length > 0 && step.info.portalUrl && <p>{t("If it keeps failing after an update, Microsoft may have changed a preview feature this step uses. You can also do the step in the portal; the link is below.")}</p>}
                 <p>{t(DIAGNOSTICS_HINT)}</p>
                 <button className="button primary small" onClick={props.onHydrate} disabled={locked}><Icon name="play" size={13} />{t("Continue hydrating")}</button>
                 <button className="button small" onClick={props.onDiagnostics} disabled={!!busy}><Icon name="zip" size={13} />{t("Save diagnostics")}</button></div></div>}
@@ -672,6 +673,7 @@ export function Timeline(props: {
               {shown !== "done" && !atTop && <StepRecords step={step} lab={lab} waiting={shown === "waiting"} locked={locked} onSaveToken={props.onSaveToken} onError={props.onError} />}
               {(step.queries ?? []).length > 0 && !atTop && <HuntingQueries queries={step.queries!} open={shown === "waiting"} onError={props.onError} />}
               <p className="tl-why">{tx(step.info.why)}</p>
+              {(step.previews ?? []).length > 0 && <p className="tl-preview"><Icon name="info" size={14} />{t("Uses a Microsoft preview feature: {features}. Microsoft can change it without notice.", { features: and(step.previews!.map(tx)) })}</p>}
               {inspection.status === "needed" && inspection.changes.length > 0 && shown !== "done" && shown !== "waiting" && <ul className="change-list">{inspection.changes.map(change => <li key={change}>{tx(change)}</li>)}</ul>}
               {tree && <ScenarioTreeLoader labId={lab.labId} stamp={stamp} onPlaybook={props.onPlaybook} />}
               {shown === "done" && !left && inspection.status === "done" && (tree

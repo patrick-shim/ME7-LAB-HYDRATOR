@@ -47,6 +47,7 @@ pub mod targets;
 pub mod licenses;
 pub mod playbooks;
 pub mod preflight;
+pub mod previews;
 mod probe;
 pub mod mcp;
 pub mod naming;
@@ -341,6 +342,30 @@ pub enum Inspection {
     Needed { changes: Vec<String> },
     /// Cannot proceed; the reason is shown to the user.
     Blocked { reason: String },
+    /// Microsoft did not let the app look, and why. `otherwise` is what to do
+    /// if the step was never done. Only a step returns this; the plan and the
+    /// run turn it into one of the others with [`Inspection::settled`].
+    Unread { why: String, otherwise: Vec<String> },
+}
+
+impl Inspection {
+    /// What an unread answer means. A step done before stays done, like every
+    /// step whose check fails: not being able to look is never a change in
+    /// the tenant. One never done is still to do. A run says `done_before`
+    /// for portal steps only: a step it builds waits for the answer itself
+    /// (a new role, a new address), and builds again only what is not there.
+    pub(crate) fn settled(self, done_before: bool) -> Result<Inspection, String> {
+        match self {
+            Inspection::Unread { why, .. } if done_before => Err(why),
+            Inspection::Unread { otherwise, .. } => Ok(Inspection::Needed { changes: otherwise }),
+            known => Ok(known),
+        }
+    }
+}
+
+/// A step built before whose check failed: it stays built, and says so.
+pub(crate) fn unchecked(why: &str) -> String {
+    format!("Built; could not check it again just now: {why}")
 }
 
 pub struct StepCtx<'a> {

@@ -1152,7 +1152,7 @@ async fn an_ended_sign_in_is_never_said_as_a_missing_permission() {
     let said = [
         scenario_alerts::read(&SignedOut, &journal, "abc123").await.err().unwrap(),
         scenario_phish::send(&ctx).await.unwrap_err(),
-        secops::perception_entitlement(&SignedOut).await.unwrap_err(),
+        secops::perception_billing(&SignedOut).await.unwrap_err(),
         agentchat::readable("abc123", "t", &crate::api::ApiError::SignedOut(crate::state::signed_out_message().into())),
     ];
     for said in said {

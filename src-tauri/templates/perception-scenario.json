@@ -191,7 +191,7 @@
     },
     {
       "type": "Microsoft.Security/defenderForStorageSettings",
-      "apiVersion": "2022-12-01-preview",
+      "apiVersion": "2025-01-01",
       "name": "current",
       "scope": "[format('Microsoft.Storage/storageAccounts/{0}', parameters('storageName'))]",
       "dependsOn": [ "[resourceId('Microsoft.Storage/storageAccounts', parameters('storageName'))]" ],

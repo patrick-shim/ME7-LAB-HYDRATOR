@@ -330,7 +330,7 @@ impl LocalAgents {
     async fn protection(ctx: &StepCtx<'_>) -> Result<Option<Value>, String> {
         let Some(device) = ctx.output("managedDeviceId")? else { return Ok(None) };
         // Not readable: don't guess, let the query speak.
-        Ok(ctx.api.get_opt(&format!("{GRAPH}/beta/deviceManagement/managedDevices/{device}/windowsProtectionState")).await.ok().flatten())
+        Ok(ctx.api.get_opt(&format!("{GRAPH}/v1.0/deviceManagement/managedDevices/{device}/windowsProtectionState")).await.ok().flatten())
     }
 
     /// What the app last read on this VM after asking Windows Update:
@@ -550,10 +550,18 @@ impl Step for LocalAgents {
         Ok(match Self::query(ctx).await? {
             // Each name says the device it was found on.
             Ok(names) if !names.is_empty() => Inspection::Done { evidence: format!("Defender discovered: {}.", names.join(", ")) },
-            Ok(_) => match Self::prerequisite_gap(ctx).await? {
-                Some(gap) => Inspection::Needed { changes: vec![gap] },
-                None => Inspection::Needed { changes: vec![Self::what_to_do(ctx).into()] },
-            },
+            Ok(_) => {
+                let to_do = Self::prerequisite_gap(ctx).await?.unwrap_or_else(|| Self::what_to_do(ctx).into());
+                // Defender keeps 30 days of it: a desktop left off for longer
+                // drops out, although nothing on it changed.
+                let vm = ctx.vm_name()?;
+                let off = super::steps::SessionHost::power_state(ctx, &vm).await?.is_some_and(|p| super::steps::is_off(&p));
+                if off {
+                    Inspection::Unread { why: format!("{vm} is switched off, and Defender shows no recent report from it."), otherwise: vec![to_do] }
+                } else {
+                    Inspection::Needed { changes: vec![to_do] }
+                }
+            }
             Err(reason) => Inspection::Blocked { reason },
         })
     }

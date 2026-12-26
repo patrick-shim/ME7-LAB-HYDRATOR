@@ -428,13 +428,13 @@ where
         }
         let was = journal.step_state(&lab.lab_id, info.id)?;
         self.update(info.id, StepState::Running, "Checking current state…".into())?;
-        let inspection = match step.inspect(&ctx).await {
+        let inspection = match crate::notices::hold(info.id, step.inspect(&ctx).await).and_then(|found| found.settled(was == StepState::Done && info.mode == StepMode::Guided)) {
             Ok(i) => i,
             Err(e) if e.starts_with("Missing lab value") => Inspection::Needed { changes: vec![] },
             // A step built before stays built: only this check failed, or the
             // run stopped before it could look.
             Err(e) if was == StepState::Done => {
-                let said = if stop::is_stopped(&e) { "Built. Not checked again, because the run stopped first.".into() } else { format!("Built; could not check it again just now: {}", readable_message(&e)) };
+                let said = if stop::is_stopped(&e) { "Built. Not checked again, because the run stopped first.".into() } else { super::unchecked(&readable_message(&e)) };
                 self.update(info.id, StepState::Done, said)?;
                 return ends_run(&info, e).map(|_| ());
             }
@@ -458,7 +458,7 @@ where
                 }
                 return Ok(());
             }
-            Inspection::Needed { .. } => {}
+            Inspection::Needed { .. } | Inspection::Unread { .. } => {}
         }
         if info.mode == StepMode::Guided {
             // Applied on every pass: it records the reminder Dehydrate gives

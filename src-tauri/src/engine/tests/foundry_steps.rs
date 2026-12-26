@@ -72,8 +72,30 @@ async fn a_foundry_403_waits_for_the_role_and_only_401_asks_for_consent() {
         .expect(Method::Get, "projects/lab-abc123?api-version=2025", 200, built)
         .expect(Method::Get, "agents/", 401, json!({"error": {"code": "Unauthorized"}}));
     let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: "foundry-agent" };
-    assert!(matches!(FoundryAgent.inspect(&ctx).await.unwrap(), Inspection::Needed { changes } if changes[0].contains("take effect")));
+    assert!(matches!(FoundryAgent.inspect(&ctx).await.unwrap(), Inspection::Unread { otherwise, .. } if otherwise[0].contains("take effect")));
     assert!(matches!(FoundryAgent.inspect(&ctx).await.unwrap(), Inspection::Blocked { reason } if reason.contains("Set up this tenant again")));
+}
+
+/// An agent built before is not "changed" because Azure or Foundry does not
+/// answer: the plan keeps it built and says why it could not look.
+#[tokio::test]
+async fn an_agent_that_cannot_be_read_now_stays_built_in_the_plan() {
+    use super::foundry::FoundryAgent;
+    let steps: Vec<Box<dyn Step>> = vec![Box::new(FoundryAgent)];
+    let project = |status: u16| {
+        let api = FakeApi::new();
+        api.expect(Method::Get, "projects/lab-abc123?api-version=2025", status, json!({"properties": {"provisioningState": "Succeeded"}}));
+        api
+    };
+    let refused = project(200);
+    refused.expect(Method::Get, "agents/", 403, json!({"error": {"code": "PermissionDenied"}}));
+    for api in [project(503), refused] {
+        let journal = Journal::in_memory().unwrap();
+        journal.set_step("abc123", "foundry-agent", StepState::Done, "ok").unwrap();
+        let planned = plan(&lab(), &api, &journal, &steps).await.unwrap();
+        assert_eq!((&planned[0].state, planned[0].message.as_str()), (&StepState::Done, ""));
+        assert!(matches!(&planned[0].inspection, Inspection::Done { evidence } if evidence.starts_with("Built; could not check it again just now: ")), "{:?}", planned[0].inspection);
+    }
 }
 
 #[tokio::test]
@@ -100,7 +122,8 @@ async fn the_agent_step_waits_for_its_foundry_resource_and_its_new_address() {
     }
     let no_dns = NoDns(&api);
     let ctx = StepCtx { lab: &lab(), api: &no_dns, journal: &journal, step_id: "foundry-agent" };
-    let Inspection::Needed { changes } = FoundryAgent.inspect(&ctx).await.unwrap() else { panic!("a wait") };
+    let Inspection::Unread { why, otherwise: changes } = FoundryAgent.inspect(&ctx).await.unwrap() else { panic!("a wait") };
+    assert_eq!(changes, [why]);
     assert!(changes[0].contains("does not answer yet") && !changes[0].contains("Microsoft could not be reached"), "{changes:?}");
 }
 
@@ -179,7 +202,7 @@ async fn foundry_access_gives_you_foundry_user_on_the_project_and_on_the_foundry
 /// The publish step's look at what earlier agents left: nothing.
 fn nothing_left_behind(api: &FakeApi) {
     api.expect(Method::Get, "/v1.0/appCatalogs/teamsApps?$filter=distributionMethod eq 'organization'&$expand=appDefinitions($expand=bot)", 200, json!({"value": []}))
-        .expect(Method::Get, "/beta/servicePrincipals/", 200, json!({"id": "agent-sp"}));
+        .expect(Method::Get, "/v1.0/servicePrincipals/", 200, json!({"id": "agent-sp"}));
 }
 
 #[tokio::test]
@@ -410,8 +433,8 @@ async fn an_agent_foundry_cannot_delete_is_left_and_the_lab_moves_to_a_new_name(
             ]},
             {"id": "app-other", "displayName": "E7 Lab helpdesk zzz999", "appDefinitions": [{"id": "def-4", "version": "1.0.0", "publishingState": "published", "bot": {"id": "x"}}]}
         ]}))
-        .expect(Method::Get, "/beta/servicePrincipals/sp2?$select=id,agentIdentityBlueprintId", 200, json!({"id": "sp2", "agentIdentityBlueprintId": "bp-new"}))
-        .expect(Method::Get, "/beta/applications/microsoft.graph.agentIdentityBlueprint?", 200, json!({"value": [
+        .expect(Method::Get, "/v1.0/servicePrincipals/sp2/microsoft.graph.agentIdentity?$select=id,agentIdentityBlueprintId", 200, json!({"id": "sp2", "agentIdentityBlueprintId": "bp-new"}))
+        .expect(Method::Get, "/v1.0/applications/microsoft.graph.agentIdentityBlueprint?", 200, json!({"value": [
             {"id": "bp-old-object", "appId": "bp-old", "displayName": "aif-e7lab-abc123-lab-abc123-e7lab-abc123-helpdesk-002ce-AgentIdentityBlueprint"},
             {"id": "bp-new", "appId": "bp-new", "displayName": "aif-e7lab-abc123-lab-abc123-e7lab-abc123-helpdesk-2612181857-f6f74-AgentIdentityBlueprint"},
             {"id": "bp-project", "appId": "bp-project", "displayName": "aif-e7lab-abc123-lab-abc123-AgentIdentityBlueprint"},
@@ -434,8 +457,8 @@ async fn an_agent_foundry_cannot_delete_is_left_and_the_lab_moves_to_a_new_name(
     api.expect(Method::Get, "/v1.0/appCatalogs/teamsApps?", 200, json!({"value": [
             {"id": "app-old", "externalId": "002ce765-0000", "displayName": "E7 Lab helpdesk abc123", "appDefinitions": [{"id": "def-1", "version": "1.20261218.83337", "publishingState": "published", "bot": {"id": "sp1"}}]}
         ]}))
-        .expect(Method::Get, "/beta/servicePrincipals/sp2?", 200, json!({"id": "sp2", "agentIdentityBlueprintId": "bp-new"}))
-        .expect(Method::Get, "/beta/applications/microsoft.graph.agentIdentityBlueprint?", 200, json!({"value": [
+        .expect(Method::Get, "/v1.0/servicePrincipals/sp2/microsoft.graph.agentIdentity?", 200, json!({"id": "sp2", "agentIdentityBlueprintId": "bp-new"}))
+        .expect(Method::Get, "/v1.0/applications/microsoft.graph.agentIdentityBlueprint?", 200, json!({"value": [
             {"id": "bp-old-object", "appId": "bp-old", "displayName": "aif-e7lab-abc123-lab-abc123-e7lab-abc123-helpdesk-002ce-AgentIdentityBlueprint"},
             {"id": "bp-new", "appId": "bp-new", "displayName": "aif-e7lab-abc123-lab-abc123-e7lab-abc123-helpdesk-2612181857-f6f74-AgentIdentityBlueprint"}
         ]}));
@@ -496,8 +519,8 @@ async fn a_published_lab_deletes_what_earlier_agents_left_without_publishing_aga
         api.expect(Method::Get, "/v1.0/appCatalogs/teamsApps?", 200, json!({"value": [
                 {"id": "app-old", "externalId": "002ce765", "displayName": "E7 Lab helpdesk abc123", "appDefinitions": [{"id": "def-1", "version": "1.20261218.83337", "publishingState": "published", "bot": {"id": "sp1"}}]}
             ]}))
-            .expect(Method::Get, "/beta/servicePrincipals/sp2?", 200, json!({"id": "sp2", "agentIdentityBlueprintId": "bp-new"}))
-            .expect(Method::Get, "/beta/applications/microsoft.graph.agentIdentityBlueprint?", 200, json!({"value": blueprints}));
+            .expect(Method::Get, "/v1.0/servicePrincipals/sp2/microsoft.graph.agentIdentity?", 200, json!({"id": "sp2", "agentIdentityBlueprintId": "bp-new"}))
+            .expect(Method::Get, "/v1.0/applications/microsoft.graph.agentIdentityBlueprint?", 200, json!({"value": blueprints}));
     };
     listed(&api, true);
     let Inspection::Needed { changes } = AgentPublish.inspect(&ctx).await.unwrap() else { panic!("an older copy to delete") };
@@ -561,8 +584,8 @@ async fn teams_copies_refused_for_a_missing_permission_are_tried_again_once_the_
         api.expect(Method::Get, "/v1.0/appCatalogs/teamsApps?", 200, json!({"value": [
                 {"id": "app-old", "externalId": "002ce765", "displayName": "E7 Lab helpdesk abc123", "appDefinitions": [{"id": "def-1", "version": "1.20261218.83337", "publishingState": "published", "bot": {"id": "sp1"}}]}
             ]}))
-            .expect(Method::Get, "/beta/servicePrincipals/sp2?", 200, json!({"id": "sp2", "agentIdentityBlueprintId": "bp-new"}))
-            .expect(Method::Get, "/beta/applications/microsoft.graph.agentIdentityBlueprint?", 200, json!({"value": [
+            .expect(Method::Get, "/v1.0/servicePrincipals/sp2/microsoft.graph.agentIdentity?", 200, json!({"id": "sp2", "agentIdentityBlueprintId": "bp-new"}))
+            .expect(Method::Get, "/v1.0/applications/microsoft.graph.agentIdentityBlueprint?", 200, json!({"value": [
                 {"id": "bp-new", "appId": "bp-new", "displayName": "aif-e7lab-abc123-lab-abc123-e7lab-abc123-helpdesk-f6f74-AgentIdentityBlueprint"}
             ]}));
     };
@@ -623,8 +646,8 @@ async fn a_teams_copy_microsoft_cannot_delete_is_named_as_such_and_not_listed_ag
         api.expect(Method::Get, "/v1.0/appCatalogs/teamsApps?", 200, json!({"value": [
                 {"id": "app-old", "externalId": "741d04fa", "displayName": "E7 Lab helpdesk abc123", "appDefinitions": [{"id": "def-1", "version": "1.20261218.55141", "publishingState": "published", "bot": {"id": "sp1"}}]}
             ]}))
-            .expect(Method::Get, "/beta/servicePrincipals/sp2?", 200, json!({"id": "sp2", "agentIdentityBlueprintId": "bp-new"}))
-            .expect(Method::Get, "/beta/applications/microsoft.graph.agentIdentityBlueprint?", 200, json!({"value": [
+            .expect(Method::Get, "/v1.0/servicePrincipals/sp2/microsoft.graph.agentIdentity?", 200, json!({"id": "sp2", "agentIdentityBlueprintId": "bp-new"}))
+            .expect(Method::Get, "/v1.0/applications/microsoft.graph.agentIdentityBlueprint?", 200, json!({"value": [
                 {"id": "bp-new", "appId": "bp-new", "displayName": "aif-e7lab-abc123-lab-abc123-e7lab-abc123-helpdesk-f6f74-AgentIdentityBlueprint"}
             ]}));
     };

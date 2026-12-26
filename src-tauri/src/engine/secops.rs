@@ -49,6 +49,16 @@ pub(super) fn attested(ctx: &StepCtx<'_>, changes: Vec<String>) -> Result<Inspec
     })
 }
 
+/// The same step when the read that would show it failed: your confirmation
+/// decides if there is one, else what was known before.
+pub(super) fn unread(ctx: &StepCtx<'_>, why: String, changes: Vec<String>) -> Result<Inspection, String> {
+    ctx.note(why.clone());
+    Ok(match attested(ctx, changes)? {
+        Inspection::Needed { changes } => Inspection::Unread { why, otherwise: changes },
+        known => known,
+    })
+}
+
 // ---------------------------------------------------------------- Sentinel
 
 /// What to do about the Defender portal connection once the lab is gone.
@@ -235,23 +245,29 @@ impl Step for DefenderUrbac {
                 return Ok(Inspection::Done { evidence: format!("The Defender portal showed unified RBAC active for {workloads} ({when}).") });
             }
         }
-        if ctx.output(&attested_key(ctx.step_id))?.is_none() {
-            if let Ok(page) = ctx.api.call(Method::Get, "https://graph.microsoft.com/beta/roleManagement/defender/roleDefinitions?$select=id", None).await {
-                if page.get("value").and_then(Value::as_array).is_some_and(|v| !v.is_empty()) {
-                    if let Ok(Some(entitlement)) = perception_entitlement(ctx.api).await {
-                        return Ok(Inspection::Done {
-                            evidence: format!("Unified RBAC is active: Perception is set up in this tenant ({entitlement}), which Microsoft allows only with unified RBAC on."),
-                        });
-                    }
-                    ctx.note("Unified RBAC roles are readable; confirm the workload shows Active.");
-                }
-            }
-        }
-        attested(ctx, vec![
+        let changes = vec![
             "Defender portal > System > Permissions > Microsoft Defender XDR > Roles > Workload settings".into(),
             "Activate unified RBAC for every workload listed (Endpoints, Office 365, Identity, Cloud Apps and each Microsoft Sentinel workspace); Perception needs at least one and works best with all".into(),
             format!("Optional: create a lab role for group {} with security operations read and respond permissions", ctx.lab.group_name()),
-        ])
+        ];
+        if ctx.output(&attested_key(ctx.step_id))?.is_none() {
+            let roles = match ctx.api.call(Method::Get, "https://graph.microsoft.com/beta/roleManagement/defender/roleDefinitions?$select=id", None).await {
+                Ok(page) => page.get("value").and_then(Value::as_array).is_some_and(|v| !v.is_empty()),
+                Err(e) => return unread(ctx, format!("The app could not read Defender's roles: {e}"), changes),
+            };
+            if roles {
+                match perception_billing(ctx.api).await {
+                    Ok(Some(entitlement)) => {
+                        return Ok(Inspection::Done {
+                            evidence: format!("Unified RBAC is active: Perception is set up in this tenant ({entitlement}), which Microsoft allows only with unified RBAC on."),
+                        })
+                    }
+                    Ok(None) => ctx.note("Unified RBAC roles are readable; confirm the workload shows Active."),
+                    Err(e) => return unread(ctx, format!("The app could not check whether Perception is set up: {e}"), changes),
+                }
+            }
+        }
+        attested(ctx, changes)
     }
 
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
@@ -297,16 +313,8 @@ pub fn workloads_missing(codes: &str) -> Vec<&'static str> {
 
 /// Perception's pay-as-you-go entitlement is an Azure resource
 /// (Microsoft.Security/serviceEntitlements) in any subscription of the tenant.
-/// Returns its resource group and subscription when it is enabled.
-pub async fn perception_entitlement(api: &dyn Api) -> Result<Option<String>, String> {
-    match perception_billing(api).await {
-        // Without Reader on the subscription that holds it, fall back to the user's confirmation.
-        Err(e) if e.starts_with("Permission required") => Ok(None),
-        other => other,
-    }
-}
-
-/// The same read for money checks: no permission is "could not check", never "off".
+/// Returns its resource group and subscription when it is enabled. No
+/// permission is "could not check", never "off".
 pub async fn perception_billing(api: &dyn Api) -> Result<Option<String>, String> {
     Ok(perception_billing_at(api).await?.map(|(subscription, group)| format!("subscription {subscription}, resource group {group}")))
 }
@@ -628,19 +636,21 @@ impl Step for Perception {
     }
 
     async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
-        if let Some(entitlement) = perception_entitlement(ctx.api).await? {
-            return Ok(Inspection::Done {
-                evidence: format!("Perception pay-as-you-go is enabled ({}).", entitlement),
-            });
-        }
-        attested(ctx, vec![
+        let changes = vec![
             "Defender portal > Perception > Set up Perception (needs Security Administrator)".into(),
             format!("Step 1: review Estimate costs, then Enable pay as you go. When it asks where to bill, pick this lab's subscription and resource group {}. Billed per agent outcome; budgets only notify, so pick few agents for a lab", ctx.lab.resource_group()),
             "Step 2: confirm Defender RBAC shows Active".into(),
             "Step 3: pick the agents, set run/view access (lab-analyst for run/view), Set up agents > Start Perception".into(),
             "Then Perception > Agents > Set up on each agent listed as ready for setup: the Recon Agent, and the Incident Remediation Agent and the Threat Hunting Agent (both in preview) when your tenant offers them".into(),
             "Do not let Conditional Access or lifecycle policies disable the agent identities Perception creates".into(),
-        ])
+        ];
+        match perception_billing(ctx.api).await {
+            Ok(Some(entitlement)) => Ok(Inspection::Done { evidence: format!("Perception pay-as-you-go is enabled ({entitlement}).") }),
+            Ok(None) => attested(ctx, changes),
+            // Without Reader on the subscription that holds it, your confirmation decides.
+            Err(e) if e.starts_with("Permission required") => unread(ctx, format!("The app could not check whether Perception is set up: {e}"), changes),
+            Err(e) => Err(e),
+        }
     }
 
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {

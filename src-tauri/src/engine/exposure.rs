@@ -28,7 +28,7 @@ use tokio::time::{timeout, timeout_at};
 /// Perception's playbooks the panel starts, by their unique names.
 pub const PEN_TEST: &str = "red-web-pentest";
 pub const PROTECT: &str = "find-fix-web-app-security-risks";
-const SESSIONS: &str = "beta/security/agenticSecurity/sessions";
+const SESSIONS: &str = "/beta/security/agenticSecurity/sessions";
 /// The newest sessions read for the hosts' last runs.
 const RECENT: usize = 15;
 
@@ -156,7 +156,8 @@ pub(super) fn by_agent_runs(row: &mut RunRow, runs: &[Value]) {
 }
 
 /// Where the host's proof of ownership stands. One that Perception has
-/// tested before is known to it, also when its record is gone since.
+/// tested before is known to it, also when its record is gone since; so
+/// `tested` is also said when its runs could not be read.
 fn owner_id(lab: &LabContext, host: &str, record: &DnsRecord, tested: bool) -> &'static str {
     match Proof::of(record, ownership::own_zone(lab, host)) {
         // Perception knew the owner then, and keeps to it.
@@ -199,7 +200,7 @@ const NO_ANSWER: &str = "Microsoft did not answer in time. Choose Read again.";
 /// The host a session was started on, with the session; none for a session
 /// that tests no host.
 async fn target(api: &dyn Api, session: Value) -> Result<Option<(String, RunRow)>, ApiError> {
-    let inputs = match api.list(&format!("{GRAPH}/{SESSIONS}/{}/inputs", text(&session, "/id"))).await {
+    let inputs = match api.list(&format!("{GRAPH}{SESSIONS}/{}/inputs", text(&session, "/id"))).await {
         Err(ApiError::NotFound(_)) => return Ok(None),
         inputs => inputs?,
     };
@@ -219,7 +220,7 @@ struct Sessions {
 /// Perception's recent sessions, newest first. A page can hold fewer than
 /// asked for while more follow.
 async fn recent_sessions(api: &dyn Api) -> Result<Vec<Value>, ApiError> {
-    let mut sessions = api.list_until(&format!("{GRAPH}/{SESSIONS}?$top={RECENT}"), RECENT).await?;
+    let mut sessions = api.list_until(&format!("{GRAPH}{SESSIONS}?$top={RECENT}"), RECENT).await?;
     sessions.sort_by_key(|s| std::cmp::Reverse(text(s, "/createdDateTime")));
     sessions.truncate(RECENT);
     Ok(sessions)
@@ -252,14 +253,14 @@ async fn last_sessions(api: &dyn Api, sessions: Vec<Value>, hosts: &[String]) ->
 /// Perception can call a run done whose test never began, and leaves only its
 /// own short summary of it then.
 pub(super) async fn without_report(api: &dyn Api, id: &str) -> Result<bool, ApiError> {
-    let outputs = api.list(&format!("{GRAPH}/{SESSIONS}/{id}/outputs")).await?;
+    let outputs = api.list(&format!("{GRAPH}{SESSIONS}/{id}/outputs")).await?;
     Ok(outputs.iter().all(|one| text(one, "/kind") == "summary"))
 }
 
 /// The session as its agents left it, and whether it left a report. False
 /// when an answer is missing: the session's own state still shows.
 async fn details(api: &dyn Api, host: String, mut row: RunRow) -> ((String, RunRow), bool) {
-    let agents = format!("{GRAPH}/{SESSIONS}/{}/agentRuns", row.id);
+    let agents = format!("{GRAPH}{SESSIONS}/{}/agentRuns", row.id);
     let mut complete = true;
     if row.running() || row.status == "succeeded" {
         match timeout(DETAILS, api.list(&agents)).await {
@@ -364,7 +365,7 @@ pub async fn view(api: &dyn Api, lab: &LabContext, endpoint: Option<String>) -> 
             HostRow {
                 seen: seen.contains(&host),
                 stopped: built.iter().any(|app| app.stopped && app.host == host),
-                owner: owner_id(lab, &host, &record, last_run.is_some()).to_owned(),
+                owner: owner_id(lab, &host, &record, last_run.is_some() || view.perception_problem.is_some()).to_owned(),
                 waf: policy.map(|(summary, _)| summary.clone()),
                 waf_unchanged: policy.is_some_and(|(_, as_made)| *as_made) && last_run.as_ref().is_some_and(protected),
                 last_run,
@@ -446,7 +447,7 @@ async fn run_that_holds(api: &dyn Api, host: &str) -> Result<Option<RunRow>, Api
         let Some((_, mut run)) = next?.filter(|(on, _)| on == host) else { continue };
         // A session can say it is done while one of its agents still works.
         if !run.running() {
-            let agents = api.list(&format!("{GRAPH}/{SESSIONS}/{}/agentRuns", run.id)).await?;
+            let agents = api.list(&format!("{GRAPH}{SESSIONS}/{}/agentRuns", run.id)).await?;
             by_agent_runs(&mut run, &agents);
         }
         if run.holds {
@@ -506,9 +507,9 @@ pub async fn session(api: &dyn Api, id: &str) -> Result<RunRow, String> {
     if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
         return Err("That is not a Perception session id.".into());
     }
-    let mut row = session_row(&api.get(&format!("{GRAPH}/{SESSIONS}/{id}")).await?);
+    let mut row = session_row(&api.get(&format!("{GRAPH}{SESSIONS}/{id}")).await?);
     // Without them a session can look done while an agent still works.
-    by_agent_runs(&mut row, &api.list(&format!("{GRAPH}/{SESSIONS}/{id}/agentRuns")).await?);
+    by_agent_runs(&mut row, &api.list(&format!("{GRAPH}{SESSIONS}/{id}/agentRuns")).await?);
     if row.status == "succeeded" {
         row.no_report = without_report(api, id).await?;
     }
@@ -539,7 +540,7 @@ pub fn lines(view: &ExposureView) -> Vec<String> {
             format!("{} finished with no report: open it in the Defender portal to see why", r.name)
         } else {
             format!("{} {} ({})", r.name, r.status, or_dash(&r.status_detail))
-        }).unwrap_or_else(|| "no Perception run yet".into());
+        }).unwrap_or_else(|| if view.perception_problem.is_some() { r"could not be read now".into() } else { "no Perception run yet".into() });
         out.push(format!(
             "HOST {} [{}]{} easm:{} owner:{} last run: {}{}",
             row.host,

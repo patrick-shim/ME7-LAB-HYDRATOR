@@ -3,7 +3,8 @@
 import type { ReactNode } from "react";
 import { Icon, type IconName } from "../ui";
 import { BrandIcon, type BrandName } from "../brand/icons";
-import { T, t } from "../i18n";
+import { T, and, getLang, t, tx } from "../i18n";
+import type { Notice } from "../types";
 
 export function Heading({ kicker, title, text, children }: { kicker: string; title: string; text: string; children?: ReactNode }) {
   return <div className="page-heading"><div><div className="kicker">{kicker}</div><h1>{title}</h1><p>{text}</p></div>{children}</div>;
@@ -27,4 +28,13 @@ export function ReadProblem({ text, reading = false, onAgain }: { text: string; 
 
 export function BrandChip({ brand, icon }: { brand: BrandName | null | undefined; icon: IconName }) {
   return <span className="brand-chip">{brand ? <BrandIcon name={brand} size={22} /> : <Icon name={icon} size={20} />}</span>;
+}
+
+/** What the app's maintainer says about a change at Microsoft, in the window's language. */
+export function MaintainerNotice({ notice, titles, onDismiss }: { notice: Notice; titles: Record<string, string>; onDismiss: () => void }) {
+  const steps = notice.steps.map(id => titles[id]).filter(Boolean).map(title => tx(title));
+  return <div className="notice turn" role="status"><Icon name="info" size={17} /><div>
+    <strong>{t("Notice from the app's maintainer")}</strong> {notice.text[getLang()] || notice.text.en}
+    {notice.pause && steps.length > 0 && <p>{t("Until then, these steps wait: {steps}. What is already built stays as it is.", { steps: and(steps) })}</p>}
+  </div><button className="dismiss" onClick={onDismiss} aria-label={t("Dismiss")}><Icon name="cross" size={15} /></button></div>;
 }

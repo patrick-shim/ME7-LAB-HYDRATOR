@@ -310,6 +310,7 @@ async fn a_size_azure_refuses_before_building_moves_on_to_the_next_and_the_plan_
         inspection: Inspection::Needed { changes },
         state: StepState::Pending,
         self_attested: false,
+        previews: vec![],
         only_checks: false,
         guide: vec![],
         queries: vec![],

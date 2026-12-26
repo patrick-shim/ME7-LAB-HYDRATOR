@@ -17,8 +17,8 @@ import { askToNotify, notify } from "./notify";
 import { CLOSING_LINE, PRODUCT_NAME } from "./copy/taglines";
 import { recall, remember } from "./remembered";
 import { T, sentences, t, tx, useLang } from "./i18n";
-import type { ActiveSession, LabProfile, PlaybookRun, SignedIn, TenantLabNotice, ThreatArticleLook, UpdateStatus } from "./types";
-import { Heading, NeedSignIn } from "./components/PageParts";
+import type { ActiveSession, LabProfile, Notice, PlaybookRun, SignedIn, TenantLabNotice, ThreatArticleLook, UpdateStatus } from "./types";
+import { MaintainerNotice, Heading, NeedSignIn } from "./components/PageParts";
 import { Markdown } from "./components/Markdown";
 import { LabsPage } from "./LabsPage";
 import { ConnectPage } from "./ConnectPage";
@@ -96,6 +96,10 @@ export default function App() {
   const [updateSeen, setUpdateSeen] = useState(false);
   useEffect(() => { if (desktop) invoke<UpdateStatus>("update_status").then(setUpdates).catch(() => {}); }, []);
   // The check at start reports here when it could not install (a run going on, no network).
+  const [notices, setNotices] = useState<Notice[]>([]);
+  const [noticesSeen, setNoticesSeen] = useState<string[]>([]);
+  useEffect(() => { if (desktop) invoke<Notice[]>("notices").then(setNotices).catch(() => {}); }, []);
+  useEvent<Notice[]>("notices", useCallback(next => setNotices(next), []));
   useEvent<UpdateStatus>("update-status", useCallback(next => setUpdates(next), []));
   const agentChat = useAgentChats();
   // Lab option New threat articles: the last run it started by itself.
@@ -325,6 +329,7 @@ export default function App() {
           <strong>{t("Updated to {version}", { version: updates.justUpdated.to })}</strong> {sentences(t("(from {version}).", { version: updates.justUpdated.from }), t("Your labs, sign-ins and logs are as they were."))}
           {updates.justUpdated.notes && <details className="update-notes"><summary>{t("What changed")}</summary><Markdown text={updates.justUpdated.notes} /></details>}
         </div><button className="dismiss" onClick={() => setUpdateSeen(true)} aria-label={t("Dismiss")}><Icon name="cross" size={15} /></button></div>}
+        {notices.filter(notice => !noticesSeen.includes(notice.id)).map(notice => <MaintainerNotice key={notice.id} notice={notice} titles={titles} onDismiss={() => setNoticesSeen([...noticesSeen, notice.id])} />)}
         {operation && (page !== "hydrate" || operation.kind === "update") && <OperationBanner operation={operation} step={step} titles={titles} waits={waits} needYou={operation.kind === "hydrate" && page !== "hydrate" ? needYou : []} onOpen={openOperation} />}
         {!operation && ended && endNotice && <div ref={endedRef} tabIndex={-1} className={`notice ${endNotice.tone === "error" ? "error" : endNotice.tone === "done" ? "success" : "turn"}`} role="status">
           <Icon name={endNotice.tone === "done" ? "check" : endNotice.tone === "turn" ? "hand" : endNotice.tone === "error" ? "warning" : "info"} size={17} />

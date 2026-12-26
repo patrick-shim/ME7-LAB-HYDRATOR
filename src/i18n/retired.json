@@ -102,6 +102,7 @@
  "{0} belongs to lab {1}, which another computer made in this tenant. Choose Sign in again on Connect: this computer then continues lab {2}.",
  "{0} has not checked in with Intune after 30 minutes. Connect to it once (Lab overview > Open Windows App), then choose Continue hydrating.",
  "{0} is built and switched off (it switches off every day at {1} {2}). Start it from Lab overview > Start the VM when you want to use it.",
+ "{0} is built and switched off (it switches off every day at {1} {2}). Start it from VM and users > Start the VM when you want to use it.",
  "{0} is built; Azure Virtual Desktop reports it as {1} for now. This clears by itself a few minutes after a start or an update; if it stays, stop and start the VM from Lab overview.",
  "{0} was not running with its Azure agent ready after 15 minutes. Check it in Lab overview, then choose Continue hydrating.",
  "The apps' network in {0} lets nothing out but what Azure needs to start them.",

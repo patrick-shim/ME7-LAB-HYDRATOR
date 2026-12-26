@@ -51,6 +51,7 @@ pub(crate) const PARITY: &[(&str, &str)] = &[
     ("scan_readiness", "readiness"),
     ("step_catalog", "steps"),
     ("plan_lab", "plan"),
+    ("notices", "plan (its NOTICE lines)"),
     ("hydrate_lab", "hydrate --yes"),
     ("verify_guided", "check --step <step>"),
     ("run_in_portal", "portal --step <step>"),

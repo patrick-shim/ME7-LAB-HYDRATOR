@@ -200,3 +200,22 @@ describe("a DNS step's records", () => {
     }
   });
 });
+
+describe("a step that uses a Microsoft preview feature", () => {
+  const step = (state: PlannedStep["state"], portalUrl: string | null): PlannedStep => ({ ...left, leftBehind: false, state, message: "It failed.",
+    info: { ...left.info, id: "gsa-tenant", title: "Turn on Global Secure Access", portalUrl }, inspection: { status: "needed", changes: ["Activate it"] }, previews: ["Global Secure Access settings"] });
+  const shown = (plan: PlannedStep[]) => {
+    const run = runStatus(plan, {}, null);
+    return renderToStaticMarkup(<Timeline plan={plan} states={{}} live={{}} lab={lab} run={run} rows={{ current: {} }} areas={{ current: {} }} stepStarted={{}} now={0} checks={{}}
+      busy={null} locked={false} checkLocked={false} actions={actions()} reading={false} journey={areaProgress(plan, {}, run)}
+      onHydrate={() => undefined} onRecheck={() => undefined} onError={() => undefined} onDiagnostics={() => undefined}
+      onDehydrate={() => undefined} onSaveToken={async () => undefined} onSaveLenders={async () => undefined} />);
+  };
+
+  it("names it, and offers the portal only where there is one", () => {
+    expect(shown([step("failed", "https://entra.microsoft.com")])).toContain("Uses a Microsoft preview feature: Global Secure Access settings.");
+    expect(shown([step("failed", "https://entra.microsoft.com")])).toContain("You can also do the step in the portal");
+    expect(shown([step("failed", null)])).not.toContain("You can also do the step in the portal");
+    expect(shown([{ ...step("failed", null), previews: undefined }])).not.toContain("preview feature");
+  });
+});

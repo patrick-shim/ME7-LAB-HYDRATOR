@@ -132,6 +132,11 @@ async fn a_service_that_does_not_answer_is_named_and_the_rest_shows() {
     let view = exposure::view(&Silent(scripted(), "agenticSecurity"), &lab, None).await;
     assert!(view.perception_problem.as_deref().unwrap().contains("did not answer in time"), "{:?}", view.perception_problem);
     assert_eq!(view.hosts.len(), 2);
+    // Its runs were not read: neither "no run yet" nor "not proven" is known.
+    let said = exposure::lines(&view);
+    for host in said.iter().filter(|line| line.starts_with("HOST ")) {
+        assert!(host.contains("owner:unchecked last run: could not be read now"), "{host}");
+    }
     let view = exposure::view(&Silent(scripted(), "agentRuns"), &lab, None).await;
     assert!(view.perception_problem.is_none() && view.hosts[0].last_run.as_ref().unwrap().running(), "the session's own state shows");
     let view = exposure::view(&Silent(scripted(), "FrontDoorWebApplicationFirewallPolicies"), &lab, None).await;

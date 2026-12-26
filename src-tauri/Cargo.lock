@@ -2333,7 +2333,7 @@ dependencies = [
 
 [[package]]
 name = "me7-lab-hydrator"
-version = "1.0.69"
+version = "1.0.70"
 dependencies = [
  "arboard",
  "async-trait",

@@ -927,6 +927,7 @@ fn the_command_line_summary_counts_each_place_and_never_deletes() {
         info: StepInfo { id, est_monthly_usd: usd, ..secops::DefenderUrbac.info() },
         state: StepState::Pending,
         self_attested: false,
+        previews: vec![],
         only_checks: false,
         guide: vec![],
         queries: vec![],
@@ -1055,6 +1056,9 @@ async fn a_built_step_stays_built_when_only_its_check_fails() {
     journal.set_step("abc123", "built", StepState::Done, "ok").unwrap();
     let applied = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let steps: Vec<Box<dyn Step>> = vec![Box::new(FailsToRead { id: "built", error: "Microsoft answered 503 Service Unavailable.", applied: applied.clone() })];
+    // The plan says the same as the run.
+    let planned = plan(&lab(), &api, &journal, &steps).await.unwrap();
+    assert_eq!(planned[0].inspection, Inspection::Done { evidence: "Built; could not check it again just now: Microsoft answered 503 Service Unavailable.".into() });
     hydrate(&lab(), &api, &journal, &steps, &[], |_| {}).await.unwrap();
     assert_eq!(journal.step_state("abc123", "built").unwrap(), StepState::Done);
     assert_eq!(applied.load(std::sync::atomic::Ordering::SeqCst), 0);

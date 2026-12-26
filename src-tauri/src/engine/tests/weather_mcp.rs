@@ -290,6 +290,22 @@ fn agent_tool_in_place(api: &FakeApi) {
 }
 
 #[tokio::test]
+async fn an_agent_foundry_does_not_show_now_does_not_lose_its_tool_in_the_plan() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let lab = mcp_lab();
+    api.expect(Method::Get, "aigateways/aigw-e7lab-abc123?", 200, json!({"properties": {"provisioningState": "Active", "gatewayUrl": "https://gw.example"}}))
+        .expect(Method::Get, "toolServers/weather?", 200, json!({"properties": {"provisioningState": "Succeeded"}}))
+        .expect(Method::Get, "connections/e7lab-abc123-weather-mcp", 200, json!({"properties": {"target": "https://gw.example/default/toolservers/weather/mcp"}}))
+        .expect(Method::Get, "/agents/", 403, json!({"error": {"code": "PermissionDenied"}}));
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "mcp-agent-tool" };
+    let found = super::mcp::McpAgentTool.inspect(&ctx).await.unwrap();
+    assert!(matches!(&found, Inspection::Unread { why, otherwise } if why.starts_with("The app could not read agent ") && otherwise.len() == 1), "{found:?}");
+    assert!(found.clone().settled(true).unwrap_err().starts_with("The app could not read agent "));
+    assert!(matches!(found.settled(false), Ok(Inspection::Needed { changes }) if changes[0].contains("Add the weather tool")));
+}
+
+#[tokio::test]
 async fn the_weather_check_waits_for_the_gateway_role_then_says_what_is_still_refused() {
     let api = FakeApi::new();
     let journal = Journal::in_memory().unwrap();

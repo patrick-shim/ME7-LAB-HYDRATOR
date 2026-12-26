@@ -1,0 +1,26 @@
+name: Microsoft changes
+
+# Once a week: does Microsoft still publish the preview features the app
+# uses as the app uses them? Fails when one is gone, renamed or has an end
+# date, so a fixed version can be out before labs stop building. Reads public
+# files only. The list is src-tauri/src/engine/previews.json.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "41 2 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  previews:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: lts/*
+      - run: node scripts/check-microsoft.mjs

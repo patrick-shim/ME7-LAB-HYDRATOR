@@ -37,6 +37,9 @@ pub struct PlannedStep {
     /// Off in Lab options, while what an earlier run built for it is still
     /// in the lab: the evidence says what stays and how to remove it.
     pub left_behind: bool,
+    /// The Microsoft preview features the step uses, by name: Microsoft can
+    /// change them without notice.
+    pub previews: Vec<&'static str>,
 }
 
 /// What hydrating does to one step's part of the tenant or subscription.
@@ -109,7 +112,7 @@ pub fn effect_of(info: &StepInfo, inspection: &Inspection, state: &StepState) ->
         Inspection::Blocked { .. } => Effect::Blocked,
         Inspection::Needed { .. } if info.mode == StepMode::Guided || *state == StepState::WaitingForUser => Effect::You,
         Inspection::Needed { .. } if TENANT_WIDE_STEPS.contains(&info.id) => Effect::TenantWide,
-        Inspection::Needed { .. } => Effect::Create,
+        Inspection::Needed { .. } | Inspection::Unread { .. } => Effect::Create,
     }
 }
 
@@ -169,6 +172,15 @@ pub(super) fn unfinished_read(limit: std::time::Duration) -> String {
     )
 }
 
+/// What was read, or why a notice has the step wait.
+fn held(step_id: &str, read: Result<(Inspection, Vec<dns::DnsRecord>), String>) -> Result<(Inspection, Vec<dns::DnsRecord>), String> {
+    let (inspection, records) = match read {
+        Ok((inspection, records)) => (Ok(inspection), records),
+        Err(e) => (Err(e), Vec::new()),
+    };
+    Ok((crate::notices::hold(step_id, inspection)?, records))
+}
+
 /// Inspect every step without changing anything.
 pub async fn plan(lab: &LabContext, api: &dyn Api, journal: &Journal, catalog: &[Box<dyn Step>]) -> Result<Vec<PlannedStep>, String> {
     plan_with_progress(lab, api, journal, catalog, |_, _, _| {}).await
@@ -188,8 +200,12 @@ where
             let info = step.info();
             let ctx = StepCtx { lab, api, journal, step_id: info.id };
             let limit = step.inspect_timeout();
-            let read = async { Ok((step.inspect(&ctx).await?, step.records(&ctx).await?)) };
+            let read = async {
+                let done_before = journal.step_state(&lab.lab_id, info.id)? == StepState::Done;
+                Ok((step.inspect(&ctx).await?.settled(done_before)?, step.records(&ctx).await?))
+            };
             let result = tokio::time::timeout(limit, read).await.unwrap_or_else(|_| Err(unfinished_read(limit)));
+            let result = held(info.id, result);
             let n = checked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
             progress(n, total, info.title);
             result
@@ -222,8 +238,14 @@ where
             Err(e) if e.starts_with("Missing lab value") => (Inspection::Needed { changes: vec![info.title.to_owned()] }, Vec::new()),
             // Read while planning: the button beside a blocked step is Re-check.
             Err(e) => {
-                unread.push(info.id);
-                (Inspection::Blocked { reason: summarize_error(&e).replace("choose Continue hydrating", "choose Re-check") }, Vec::new())
+                let why = summarize_error(&e).replace("choose Continue hydrating", "choose Re-check");
+                // Built before: it stays built, as in a run.
+                if state == StepState::Done {
+                    (Inspection::Done { evidence: super::unchecked(&why) }, Vec::new())
+                } else {
+                    unread.push(info.id);
+                    (Inspection::Blocked { reason: why }, Vec::new())
+                }
             }
         };
         // What its own read says it costs, also while it waits for another step.
@@ -299,7 +321,8 @@ where
             info.est_monthly_usd = identity::recorded_usd(journal, &lab.lab_id)?;
         }
         let left_behind = matches!(&inspection, Inspection::Done { evidence } if left_behind(evidence));
-        planned.push(PlannedStep { info, inspection, state, self_attested: step.self_attested(), only_checks: step.only_checks(), guide, queries, message, scope, tenant_wide, effect, records, left_behind });
+        let previews = super::previews::of_step(info.id);
+        planned.push(PlannedStep { info, inspection, state, self_attested: step.self_attested(), only_checks: step.only_checks(), guide, queries, message, scope, tenant_wide, effect, records, left_behind, previews });
     }
     Ok(planned)
 }
@@ -340,7 +363,7 @@ pub fn remaining_cost(plan: &[PlannedStep], only: &[String]) -> Vec<(String, u32
             Inspection::Done { .. } => false,
             // Built before: it bills already.
             Inspection::Blocked { .. } => p.state != StepState::Done,
-            Inspection::Needed { .. } => true,
+            Inspection::Needed { .. } | Inspection::Unread { .. } => true,
         })
         .map(|p| (p.info.title.to_owned(), planned_cost(&p.inspection).unwrap_or(p.info.est_monthly_usd)))
         .collect()

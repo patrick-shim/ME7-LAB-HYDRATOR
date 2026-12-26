@@ -301,7 +301,7 @@ impl Step for DefenderIntuneConnection {
             })?;
             return Err(format!("{NEEDS_PORTAL} In the Defender portal, go to System > Settings > Endpoints > General > Advanced features, turn on Intune connection and choose Save preferences; Microsoft offers no API for it. Then choose Continue hydrating: the app finishes the Intune side."));
         }
-        let url = format!("{GRAPH}/beta/deviceManagement/mobileThreatDefenseConnectors/{MDE_CONNECTOR_ID}");
+        let url = format!("{GRAPH}/v1.0/deviceManagement/mobileThreatDefenseConnectors/{MDE_CONNECTOR_ID}");
         let applied = json!({ "windowsEnabled": true });
         let entry = ctx.record_first(&Change::Patched {
             label: "Intune: Windows devices connected to Defender for Endpoint".into(),
@@ -329,7 +329,7 @@ impl Step for DefenderIntuneConnection {
 impl DefenderIntuneConnection {
     async fn connector(ctx: &StepCtx<'_>) -> Result<Option<Value>, String> {
         ctx.api
-            .get_opt(&format!("{GRAPH}/beta/deviceManagement/mobileThreatDefenseConnectors/{MDE_CONNECTOR_ID}"))
+            .get_opt(&format!("{GRAPH}/v1.0/deviceManagement/mobileThreatDefenseConnectors/{MDE_CONNECTOR_ID}"))
             .await
             .map_err(|e| e.to_string())
     }

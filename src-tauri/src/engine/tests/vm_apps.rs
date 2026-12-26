@@ -174,6 +174,25 @@ fn vm_running(api: &FakeApi) {
     api.expect(Method::Get, "virtualMachines/e7lab-abc123/instanceView", 200, json!({"statuses": [{"code": "PowerState/running"}], "vmAgent": {"statuses": [{"displayStatus": "Ready"}]}}));
 }
 
+/// Defender keeps 30 days: a desktop left off for longer drops out of its
+/// list, and that is no change on the desktop.
+#[tokio::test]
+async fn a_desktop_that_is_switched_off_has_not_lost_its_agents() {
+    use super::ai_agents::LocalAgents;
+    let journal = Journal::in_memory().unwrap();
+    let lab = agents_lab();
+    for (power, off) in [("PowerState/deallocated", true), ("PowerState/running", false)] {
+        let api = FakeApi::new();
+        api.expect(Method::Post, "security/runHuntingQuery", 200, json!({ "results": [] }));
+        api.expect(Method::Get, "virtualMachines/e7lab-abc123/instanceView", 200, json!({"statuses": [{"code": power}]}));
+        let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "local-agents" };
+        let found = LocalAgents.inspect(&ctx).await.unwrap();
+        assert!(matches!(found.clone().settled(false), Ok(Inspection::Needed { changes }) if changes[0].starts_with("Sign in to the lab VM once")), "{found:?}");
+        assert_eq!(found.settled(true).is_err(), off, "{power}");
+        assert_eq!(api.remaining(), 0);
+    }
+}
+
 #[tokio::test]
 async fn a_platform_update_waiting_for_a_restart_is_finished_by_restarting_the_vm_nobody_uses() {
     use super::ai_agents::{LocalAgents, PLATFORM_KEY};

@@ -361,6 +361,14 @@ async fn server(ctx: &StepCtx<'_>, role: Role) -> Result<Option<Value>, String> 
     ctx.api.get_opt(&format!("{}?{VM_API}", vm_url(ctx, role))).await.map_err(|e| e.to_string())
 }
 
+/// Whether a server that is there is switched off (by hand, or by the
+/// organization's automation). Defender then hears nothing from it, which
+/// says nothing about what is set up on it.
+async fn switched_off(ctx: &StepCtx<'_>, role: Role) -> Result<bool, String> {
+    let view = ctx.api.get_opt(&format!("{}/instanceView?{VM_API}", vm_url(ctx, role))).await?;
+    Ok(view.as_ref().and_then(super::steps::power_of).is_some_and(|p| super::steps::is_off(&p)))
+}
+
 fn size_of(vm: &Value) -> Option<VmSize> {
     let name = text(vm, "/properties/hardwareProfile/vmSize");
     let nvme = text(vm, "/properties/storageProfile/diskControllerType").eq_ignore_ascii_case("NVMe");
@@ -736,11 +744,11 @@ impl Step for IdentityServers {
             return Ok(Inspection::Needed { changes: Self::plan_lines(ctx).await });
         };
         let plan_on = subscription_plan(ctx).await?.is_some();
-        if !plan_on {
+        if !plan_on && ctx.output(MDE_KEY)?.as_deref() != Some("onboarded") {
             for role in [Role::Dc, Role::Ws] {
                 let url = format!("{}/providers/Microsoft.Security/pricings/virtualMachines?{PRICING_API}", vm_url(ctx, role));
-                let on = ctx.api.get_opt(&url).await.ok().flatten().is_some_and(|p| text(&p, "/properties/pricingTier") == "Standard");
-                if !on && ctx.output(MDE_KEY)?.as_deref() != Some("onboarded") {
+                let on = ctx.get_opt_registered(&url).await?.is_some_and(|p| text(&p, "/properties/pricingTier") == "Standard");
+                if !on {
                     return Ok(Inspection::Needed { changes: vec!["Turn on Defender for Servers Plan 1 on the two servers only (not on the subscription), so Defender for Endpoint covers them".into()] });
                 }
             }
@@ -1391,6 +1399,15 @@ pub fn health_sentence(computer: &str, state: &SensorState) -> String {
     }
 }
 
+/// The sensor set up on a domain controller that is switched off now.
+fn off_sentence(lab_id: &str) -> String {
+    format!(
+        "Defender for Identity's sensor is set up on {}. The server {} is switched off now, so the sensor reports nothing. It reports again a few minutes after you start the server in the Azure portal.",
+        computer_name(lab_id, Role::Dc),
+        vm_name(lab_id, Role::Dc)
+    )
+}
+
 #[async_trait]
 impl Step for IdentitySensor {
     fn info(&self) -> StepInfo {
@@ -1417,15 +1434,28 @@ impl Step for IdentitySensor {
         if ctx.journal.step_state(&ctx.lab.lab_id, DOMAIN_STEP)? != StepState::Done {
             return Ok(Inspection::Needed { changes: waiting });
         }
+        let built = ctx.journal.step_state(&ctx.lab.lab_id, SENSOR_STEP)? == StepState::Done;
         match Self::sensors(ctx).await {
             Ok(sensors) => match find_sensor(&sensors, &ctx.lab.lab_id) {
                 Some(state) if state.service == "running" => Ok(Inspection::Done { evidence: health_sentence(&computer, &state) }),
+                // The sensor is on the server and says nothing while the server
+                // is off: nothing to set up again, and no reason to start it.
+                Some(_) if built && switched_off(ctx, Role::Dc).await? => Ok(Inspection::Done { evidence: off_sentence(&ctx.lab.lab_id) }),
+                // Microsoft gives no state for it, as in the minutes after the server starts.
+                Some(state) if matches!(state.service.as_str(), "starting" | "unknown") => Ok(Inspection::Unread {
+                    why: format!("Defender for Identity does not say yet that its sensor on {computer} runs. After the server starts, that can take a few minutes."),
+                    otherwise: waiting,
+                }),
                 _ => Ok(Inspection::Needed { changes: waiting }),
             },
             // No permission yet, or Graph refuses the API in this tenant: the activity tells.
             Err(ApiError::Permission(_)) => match dc_activity(ctx).await? {
                 Some(_) => Ok(Inspection::Done { evidence: health_sentence(&computer, &seen_by_activity()) }),
-                None => Ok(Inspection::Needed { changes: waiting }),
+                None if built && switched_off(ctx, Role::Dc).await? => Ok(Inspection::Done { evidence: off_sentence(&ctx.lab.lab_id) }),
+                None => Ok(Inspection::Unread {
+                    why: format!("Microsoft Graph does not show the sensor in this tenant, and Defender shows no activity of {computer} now. See the sensor in the Defender portal (Settings > Identities > Sensors)."),
+                    otherwise: waiting,
+                }),
             },
             Err(e) => Err(e.to_string()),
         }

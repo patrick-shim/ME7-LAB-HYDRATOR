@@ -39,10 +39,19 @@ pub(crate) fn update_status() -> updater::Status {
     updater::status()
 }
 
+/// What the app's maintainer says about a change at Microsoft, if anything.
+#[tauri::command]
+pub(crate) fn notices() -> Vec<crate::notices::Notice> {
+    crate::notices::current()
+}
+
 /// "Check for updates": installs at once when a newer version is out and no
 /// lab operation runs (the app then restarts).
 #[tauri::command]
 pub(crate) async fn check_for_updates(app: tauri::AppHandle) -> Result<updater::Status, String> {
+    use tauri::Emitter;
+    crate::notices::look().await;
+    let _ = app.emit("notices", crate::notices::current());
     updater::check_now(&app).await
 }
 

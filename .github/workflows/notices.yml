@@ -1,0 +1,81 @@
+name: Notices
+
+# Signs notices/notices.json on main and puts it where installed apps look
+# for it (the release "notices"). Started by hand only: every installed app
+# shows what it says. Raise "serial" with every change; an empty list of
+# notices takes the last ones away. docs/build.md says how.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: The file is ready to go out
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [ "$GITHUB_REF" = "refs/heads/main" ] || { echo "::error::Run this on main."; exit 1; }
+          gh release download notices --repo "$GITHUB_REPOSITORY" --pattern notices.json --output published.json || true
+          node scripts/check-notices.mjs notices/notices.json published.json
+
+  # The update key signs it, in a job that runs nothing but the pinned signer.
+  sign:
+    needs: check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: lts/*
+      - run: npm ci --ignore-scripts
+      - name: Sign it
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          mkdir out
+          cp notices/notices.json out/notices.json
+          npx tauri signer sign out/notices.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: notices
+          path: out/*
+          if-no-files-found: error
+
+  publish:
+    needs: sign
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: notices
+          path: out
+      - name: Check the signature as the app does, then publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          node scripts/check-notices.mjs out/notices.json --signed
+          # Never "latest": installed apps look there for updates.
+          gh release view notices --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+            || gh release create notices --repo "$GITHUB_REPOSITORY" --prerelease --latest=false --title "Notices" --notes "What installed apps show when Microsoft changes something. Not a version of the app." --target "$GITHUB_SHA"
+          gh release upload notices out/notices.json out/notices.json.sig --repo "$GITHUB_REPOSITORY" --clobber

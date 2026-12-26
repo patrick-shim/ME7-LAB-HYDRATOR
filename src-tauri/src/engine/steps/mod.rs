@@ -130,6 +130,11 @@ pub(crate) fn power_of(instance_view: &Value) -> Option<String> {
     statuses.iter().find_map(|x| x.get("code").and_then(Value::as_str).and_then(|c| c.strip_prefix("PowerState/")).map(str::to_owned))
 }
 
+/// Whether a power state means the VM is switched off, or on its way there.
+pub(crate) fn is_off(power: &str) -> bool {
+    matches!(power, "deallocated" | "deallocating" | "stopped" | "stopping")
+}
+
 pub async fn desktop_access(api: &dyn Api, lab: &crate::engine::LabContext, vm_name: &str) -> Result<DesktopAccess, String> {
     let view = format!("{}/providers/Microsoft.Compute/virtualMachines/{vm_name}/instanceView?api-version=2024-03-01", lab.rg_url());
     let power = match api.get_opt(&view).await? {

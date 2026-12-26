@@ -59,6 +59,9 @@ pub struct RawAnswer {
     /// What a new token has to carry, as JSON, when Microsoft refused this
     /// one for lack of it (a claims challenge).
     pub claims: Option<String>,
+    /// What Azure says of an API version it is about to take away
+    /// (`azure-deprecating`).
+    pub deprecating: Option<String>,
     pub text: String,
 }
 
@@ -118,6 +121,7 @@ impl Wire for HttpWire {
         // Cost Management names its wait in its own header.
         let retry_after = ["retry-after", "x-ms-ratelimit-microsoft.consumption-retry-after"].iter().find_map(|name| header(&[*name]).as_deref().and_then(retry_after_seconds));
         let request_id = header(&["request-id", "x-ms-request-id", "x-ms-correlation-request-id"]).unwrap_or_default();
+        let deprecating = header(&["azure-deprecating"]);
         let claims = if matches!(status, 401 | 403) {
             response.headers().get_all("www-authenticate").iter().filter_map(|v| v.to_str().ok()).find_map(challenge_claims)
         } else {
@@ -128,7 +132,7 @@ impl Wire for HttpWire {
             Err(_) if (200..300).contains(&status) => return Err(Lost::CutOff),
             Err(_) => String::new(),
         };
-        Ok(RawAnswer { status, follow, retry_after, request_id, claims, text })
+        Ok(RawAnswer { status, follow, retry_after, request_id, claims, deprecating, text })
     }
 }
 

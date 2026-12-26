@@ -5,7 +5,7 @@
 //! unavailable, your confirmation counts instead.
 
 use super::journal::Change;
-use super::secops::{attested, attested_key};
+use super::secops::{attested, attested_key, unread};
 use super::{Inspection, Reversibility, Step, StepCtx, StepInfo, StepMode};
 use crate::api::{ApiError, PURVIEW_READ, GRAPH};
 use async_trait::async_trait;
@@ -116,6 +116,11 @@ impl Step for Agent365 {
         // The catalog may list the agent under its Foundry name or under the
         // name it is published with in Teams and Copilot: either one counts.
         let published = super::foundry::published_name(&ctx.lab.lab_id);
+        let changes = vec![
+            "Microsoft 365 admin center > Agents: follow the Agent 365 activation prompt and accept the terms (Global Administrator)".into(),
+            // One entry under either name: that is what the check below counts as done.
+            format!("If the lab's Foundry agent is built, check that Agents > All agents lists it, as {name} or under its name in Teams and Copilot, '{published}'"),
+        ];
         match ctx.api.list(&format!("{GRAPH}/v1.0/copilot/admin/catalog/packages")).await {
             Ok(packages) => {
                 let listed = packages.iter().filter_map(|p| p.get("displayName").and_then(Value::as_str)).find(|n| n.eq_ignore_ascii_case(&name) || n.eq_ignore_ascii_case(&published));
@@ -127,18 +132,13 @@ impl Step for Agent365 {
                 }
                 ctx.note(format!("Agent 365 answered but lists neither {name} nor '{published}' yet."));
             }
-            Err(ApiError::Permission(_)) | Err(ApiError::NotFound(_)) => {}
             // A sign-in or network loss stops the run. Any other refusal of
             // a preview catalog says nothing about Agent 365 itself: your
             // confirmation still decides.
             Err(e) if crate::engine::access_lost(&e.to_string()) => return Err(e.to_string()),
-            Err(e) => ctx.note(format!("Could not read the Agent 365 catalog, so your confirmation decides: {e}")),
+            Err(e) => return unread(ctx, format!("The app could not read the Agent 365 catalog: {e}"), changes),
         }
-        attested(ctx, vec![
-            "Microsoft 365 admin center > Agents: follow the Agent 365 activation prompt and accept the terms (Global Administrator)".into(),
-            // One entry under either name: that is what the check above counts as done.
-            format!("If the lab's Foundry agent is built, check that Agents > All agents lists it, as {name} or under its name in Teams and Copilot, '{published}'"),
-        ])
+        attested(ctx, changes)
     }
 
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
@@ -194,21 +194,20 @@ impl Step for PurviewDspm {
                 }
                 return Ok(Inspection::Needed { changes: missing });
             }
-            None => {
-                match &read {
-                    Ok(body) => {
-                        if let Some(why) = read_problem(body) {
-                            ctx.note(format!("The app could not read Purview itself: {why}"));
-                        }
-                    }
-                    // A PowerShell policy on this PC: say so, or the step
-                    // looks like an ordinary portal step with no reason.
-                    Err(crate::api::ApiError::Failed(why)) if why.starts_with(crate::bootstrap::SCRIPT_POLICY) => ctx.note(why.to_string()),
-                    Err(_) => {}
-                }
-            }
+            None => {}
         }
-        attested(ctx, vec![
+        // Why there is no answer, or the step looks like an ordinary portal
+        // step with no reason.
+        let why = match &read {
+            Ok(body) => match read_problem(body) {
+                Some(why) => format!("The app could not read Purview itself: {why}"),
+                None => "The app could not read Purview itself: its answer does not say whether auditing is on.".into(),
+            },
+            // A PowerShell policy on this PC has words of its own.
+            Err(ApiError::Failed(why)) if why.starts_with(crate::bootstrap::SCRIPT_POLICY) => why.to_string(),
+            Err(e) => format!("The app could not read Purview itself: {e}"),
+        };
+        unread(ctx, why, vec![
             "Purview portal > DSPM > Tasks and actions > Setup tasks: if \"Activate Microsoft Purview Audit\" is not Completed, open it and turn auditing on".into(),
             "In the same list, open \"Extend your insights for data discovery\" and choose Create policies. One of them is \"DSPM for AI: Detect sensitive info added to AI sites\"".into(),
             "Leave \"Set up pay-as-you-go billing\" as it is: this step does not need it".into(),

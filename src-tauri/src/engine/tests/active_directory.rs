@@ -773,7 +773,7 @@ async fn without_the_sensor_permission_the_step_says_how_to_add_it() {
     assert!(matches!(IdentitySensor.inspect(&StepCtx { api: &api, ..ctx }).await.unwrap(), Inspection::Needed { .. }));
     journal.set_step("abc123", identity::DOMAIN_STEP, StepState::Done, "").unwrap();
     api.expect(Method::Get, SENSORS, 403, json!({ "error": { "code": "Forbidden", "message": "Missing scope" } }));
-    assert!(matches!(IdentitySensor.inspect(&StepCtx { api: &api, ..ctx }).await.unwrap(), Inspection::Needed { .. }));
+    assert!(matches!(IdentitySensor.inspect(&StepCtx { api: &api, ..ctx }).await.unwrap().settled(false), Ok(Inspection::Needed { .. })));
     api.expect(Method::Get, SENSORS, 200, json!({ "value": [sensor("s-new", "e7dc-abc123", "e7lab-abc123.internal", "running", "2026-12-21T00:00:00Z")] }));
     match IdentitySensor.inspect(&StepCtx { api: &api, ..ctx }).await.unwrap() {
         Inspection::Done { evidence } => assert_eq!(evidence, "Defender for Identity's sensor runs on e7dc-abc123 and is healthy."),
@@ -845,7 +845,7 @@ async fn check_now_sees_the_sensor_from_its_activity_when_graph_refuses() {
     api.expect(Method::Get, SENSORS, REFUSED, refused());
     expect_dc_made(&api);
     expect_activity(&api, 0);
-    assert!(matches!(IdentitySensor.inspect(&ctx).await.unwrap(), Inspection::Needed { .. }));
+    assert!(matches!(IdentitySensor.inspect(&ctx).await.unwrap().settled(false), Ok(Inspection::Needed { .. })));
 
     let api = FakeApi::lenient();
     api.expect(Method::Get, SENSORS, REFUSED, refused());
@@ -865,7 +865,61 @@ async fn check_now_sees_the_sensor_from_its_activity_when_graph_refuses() {
     let api = FakeApi::lenient();
     api.expect(Method::Get, SENSORS, REFUSED, refused());
     api.expect(Method::Post, "security/runHuntingQuery", 403, json!({ "error": { "code": "Forbidden", "message": "" } }));
-    assert!(matches!(IdentitySensor.inspect(&StepCtx { api: &api, ..ctx }).await.unwrap(), Inspection::Needed { .. }));
+    let found = IdentitySensor.inspect(&StepCtx { api: &api, ..ctx }).await.unwrap();
+    assert!(matches!(found.clone().settled(false), Ok(Inspection::Needed { .. })));
+    // Built before, it stays built: nothing could be read, and nothing says it changed.
+    assert!(found.settled(true).unwrap_err().contains("Settings > Identities > Sensors"));
+}
+
+/// The sensor as Graph listed it on a real lab while its server was off: a
+/// step done before stays done, and nothing asks to start the server.
+#[tokio::test]
+async fn a_domain_controller_that_is_switched_off_is_not_a_changed_sensor() {
+    let journal = Journal::in_memory().unwrap();
+    journal.set_step("abc123", identity::DOMAIN_STEP, StepState::Done, "").unwrap();
+    let lab = ad_lab();
+    let silent = |service: &str| {
+        let mut s = sensor("s1", "e7dc-abc123", "e7lab-abc123.internal", service, "2026-12-25T00:00:00Z");
+        s["deploymentStatus"] = json!("disconnected");
+        s["healthStatus"] = json!("notHealthyMedium");
+        json!({ "value": [s] })
+    };
+    let look = |sensors: Option<Value>, power: &str| {
+        let api = FakeApi::lenient();
+        match sensors {
+            Some(sensors) => {
+                api.expect(Method::Get, SENSORS, 200, sensors);
+            }
+            None => {
+                api.expect(Method::Get, SENSORS, REFUSED, refused());
+                expect_dc_made(&api);
+                expect_activity(&api, 0);
+            }
+        }
+        api.expect(Method::Get, "vm-e7lab-abc123-dc/instanceView?", 200, json!({ "statuses": [{ "code": "ProvisioningState/succeeded" }, { "code": format!("PowerState/{power}") }] }));
+        api
+    };
+    let inspect = |api: FakeApi| {
+        let (lab, journal) = (&lab, &journal);
+        async move { IdentitySensor.inspect(&StepCtx { lab, api: &api, journal, step_id: identity::SENSOR_STEP }).await.unwrap() }
+    };
+    // Never done: still to do, whatever the server is doing.
+    assert!(matches!(inspect(look(Some(silent("unknown")), "deallocated")).await.settled(false), Ok(Inspection::Needed { .. })));
+
+    journal.set_step("abc123", identity::SENSOR_STEP, StepState::Done, "").unwrap();
+    for sensors in [Some(silent("unknown")), Some(silent("stopped")), None] {
+        for power in ["deallocated", "stopped", "deallocating"] {
+            match inspect(look(sensors.clone(), power)).await {
+                Inspection::Done { evidence } => assert!(evidence.contains("vm-e7lab-abc123-dc is switched off now") && evidence.contains("Azure portal"), "{evidence}"),
+                other => panic!("{power}: {other:?}"),
+            }
+        }
+    }
+    // Just started: the sensor has not reported yet, which is not a change either.
+    assert!(inspect(look(Some(silent("unknown")), "running")).await.settled(true).unwrap_err().contains("e7dc-abc123"));
+    // The server runs and the sensor does not, or no sensor is there: that is a change.
+    assert!(matches!(inspect(look(Some(silent("stopped")), "running")).await, Inspection::Needed { .. }));
+    assert!(matches!(inspect(look(Some(json!({ "value": [] })), "deallocated")).await, Inspection::Needed { .. }));
 }
 
 // ---------------------------------------------------------------- the signals

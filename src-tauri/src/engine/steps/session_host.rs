@@ -298,8 +298,8 @@ impl SessionHost {
             return Ok(Built::Ready(format!("{vm} is available in the host pool.")));
         }
         Ok(match Self::power_state(ctx, &vm).await?.as_deref() {
-            Some("deallocated" | "deallocating" | "stopped" | "stopping") => Built::Ready(format!(
-                "{vm} is built and switched off (it switches off every day at {} {}). Start it from VM and users > Start the VM when you want to use it.",
+            Some(power) if super::is_off(power) => Built::Ready(format!(
+                "{vm} is built and switched off. Start it from VM and users > Start the VM when you want to use it. It switches off by itself every day at {} {}.",
                 clock(&ctx.lab.options.shutdown_time),
                 ctx.lab.options.time_zone
             )),
@@ -347,7 +347,7 @@ impl SessionHost {
     /// Starts the lab VM when it is switched off (by its daily shutdown or by
     /// hand), so a step that needs it running can go on. True if it was off.
     pub(crate) async fn start_if_off(ctx: &StepCtx<'_>, vm: &str, why: &str) -> Result<bool, String> {
-        let off = Self::power_state(ctx, vm).await?.is_some_and(|p| matches!(p.as_str(), "deallocated" | "deallocating" | "stopped" | "stopping"));
+        let off = Self::power_state(ctx, vm).await?.is_some_and(|p| super::is_off(&p));
         if off {
             ctx.note(format!("{vm} is switched off. Starting it {why}; it switches off again at the lab's daily shutdown time ({} {}).", ctx.lab.options.shutdown_time, ctx.lab.options.time_zone));
             ctx.api.call(Method::Post, &Self::vm_url(ctx, vm).replace("?api-version", "/start?api-version"), None).await?;

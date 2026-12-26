@@ -556,7 +556,7 @@ impl FoundryAgent {
     /// The agent's Entra agent identity, if Foundry has created it.
     async fn identity(ctx: &StepCtx<'_>, agent: &Value) -> Result<Option<String>, String> {
         let Some(id) = agent.pointer("/instance_identity/principal_id").and_then(Value::as_str) else { return Ok(None) };
-        Ok(ctx.api.get_opt(&format!("{GRAPH}/beta/servicePrincipals/{id}?$select=id,displayName")).await?.map(|sp| field(&sp, "displayName")))
+        Ok(ctx.api.get_opt(&format!("{GRAPH}/v1.0/servicePrincipals/{id}?$select=id,displayName")).await?.map(|sp| field(&sp, "displayName")))
     }
 
     /// GET the agent, retrying while the data-plane role propagates.
@@ -612,7 +612,7 @@ impl Step for FoundryAgent {
         // The agent lives on the Foundry resource's own address, which exists
         // only once the resource does: never ask it before then.
         let (name, url) = (ctx.agent_name()?, agent_url(ctx)?);
-        let project = read_project(ctx).await;
+        let project = ctx.get_opt_registered(&format!("{}?{API}", project_url(ctx))).await?;
         if project.as_ref().is_none_or(|p| state(p) != "Succeeded") {
             return Ok(Inspection::Needed { changes: vec![format!("Create agent {name} on {MODEL}, with an Entra agent identity, once the Foundry project is ready")] });
         }
@@ -625,7 +625,7 @@ impl Step for FoundryAgent {
             }
         }
         match agent {
-            Err(e) if host_not_ready(&e) => Ok(Inspection::Needed { changes: vec![host_not_ready_message(ctx)] }),
+            Err(e) if host_not_ready(&e) => Ok(Inspection::Unread { why: host_not_ready_message(ctx), otherwise: vec![host_not_ready_message(ctx)] }),
             // Made by a run that was cut off, or on another computer: take it
             // over, so Dehydrate here removes it and checks its identity went.
             Ok(Some(_)) if !ctx.recorded(&url)? => Ok(Inspection::Needed {
@@ -639,7 +639,7 @@ impl Step for FoundryAgent {
             Err(ApiError::Permission(m)) if crate::auth::renewal_refused(&m) => Err(m.to_string()),
             Err(e) if is_unauthorized(&e) => Ok(Inspection::Blocked { reason: NEEDS_FOUNDRY_CONSENT.into() }),
             // 403: the role is still propagating; apply waits for it.
-            Err(ApiError::Permission(_)) => Ok(Inspection::Needed { changes: vec![ROLE_PROPAGATING.into()] }),
+            Err(ApiError::Permission(_)) => Ok(Inspection::Unread { why: ROLE_PROPAGATING.into(), otherwise: vec![ROLE_PROPAGATING.into()] }),
             Err(e) => Err(e.to_string()),
         }
     }

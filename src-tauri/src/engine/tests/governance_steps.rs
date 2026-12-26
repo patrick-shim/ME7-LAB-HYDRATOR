@@ -50,7 +50,7 @@ async fn agent365_is_verified_when_the_catalog_lists_the_lab_agent() {
     assert!(matches!(governance::Agent365.inspect(&ctx).await.unwrap(), Inspection::Done { .. }));
     api.expect(Method::Get, "copilot/admin/catalog/packages", 500, json!({}));
     journal.delete_output("abc123", "attested:agent365").unwrap();
-    assert!(matches!(governance::Agent365.inspect(&ctx).await.unwrap(), Inspection::Needed { .. }));
+    assert!(matches!(governance::Agent365.inspect(&ctx).await.unwrap(), Inspection::Unread { .. }));
 }
 
 #[tokio::test]
@@ -82,7 +82,10 @@ async fn dspm_says_what_is_still_missing_and_reads_only() {
     assert!(matches!(governance::PurviewDspm.inspect(&ctx).await.unwrap(), Inspection::Done { .. }));
     // Security & Compliance refused the token: the read cannot tell, so you confirm.
     api.expect(Method::Get, "ps://purview/read", 200, json!({"audit": true, "complianceError": "UnAuthorized"}));
-    assert!(matches!(governance::PurviewDspm.inspect(&ctx).await.unwrap(), Inspection::Needed { .. }));
+    match governance::PurviewDspm.inspect(&ctx).await.unwrap() {
+        Inspection::Unread { why, otherwise } => assert!(why.contains("UnAuthorized") && otherwise.len() == 3, "{why} {otherwise:?}"),
+        other => panic!("{other:?}"),
+    }
     assert!(governance::dspm_missing(&json!({"moduleMissing": true})).is_none());
     // DLP policies were read but the collection policies were not: unknown, not missing.
     assert!(governance::dspm_missing(&json!({"audit": true, "policies": [{"name": "Seoul Tourist DLP", "enabled": true}], "featureError": "FeatureScenario is required"})).is_none());
@@ -95,4 +98,54 @@ async fn dspm_says_what_is_still_missing_and_reads_only() {
         "Policies for AI that Purview lists: \"DSPM for AI - Capture interactions for Copilot experiences (new)\", \"DSPM for AI: Detect sensitive info added to AI sites\" (off)."
     );
     assert_eq!(governance::ai_policies_seen(&json!({"policies": []})), "Purview lists no policy for AI yet.");
+}
+
+/// Seen in a real lab: Purview's server did not answer once, and the plan
+/// said that the step had changed since it was built. The same for every
+/// step whose read can fail without the step itself being wrong.
+#[tokio::test]
+async fn a_read_that_fails_is_never_a_change_in_the_tenant() {
+    let no_answer = json!({"complianceError": "A connection attempt failed because the connected host has failed to respond. (ps.compliance.protection.outlook.com:443)"});
+    let refused = json!({"error": {"code": "Forbidden", "message": "Insufficient privileges."}});
+    let roles = json!({"value": [{"id": "r1"}]});
+    type Make = fn() -> Box<dyn Step>;
+    type Answers = Vec<(Method, &'static str, u16, Value)>;
+    let cases: Vec<(Make, Answers)> = vec![
+        (|| Box::new(governance::PurviewDspm), vec![(Method::Get, "ps://purview/read", 200, no_answer)]),
+        (|| Box::new(governance::PurviewDspm), vec![(Method::Get, "ps://purview/read", 503, json!({}))]),
+        (|| Box::new(governance::Agent365), vec![(Method::Get, "copilot/admin/catalog/packages", 403, refused.clone())]),
+        (|| Box::new(governance::Agent365), vec![(Method::Get, "copilot/admin/catalog/packages", 503, json!({}))]),
+        (|| Box::new(secops::DefenderUrbac), vec![(Method::Get, "roleManagement/defender/roleDefinitions", 503, json!({}))]),
+        (|| Box::new(secops::DefenderUrbac), vec![(Method::Get, "roleManagement/defender/roleDefinitions", 200, roles), (Method::Post, "Microsoft.ResourceGraph/resources", 503, json!({}))]),
+        (|| Box::new(secops::Perception), vec![(Method::Post, "Microsoft.ResourceGraph/resources", 403, refused)]),
+    ];
+    for (make, answers) in cases {
+        let id = make().info().id;
+        let api = || {
+            let api = FakeApi::lenient();
+            for (method, url, status, body) in &answers {
+                api.expect(*method, url, *status, body.clone());
+            }
+            api
+        };
+        // Done before: it stays done, and says that it was not checked now.
+        let journal = Journal::in_memory().unwrap();
+        journal.set_step("abc123", id, StepState::Done, "Verified.").unwrap();
+        let planned = plan(&lab(), &api(), &journal, &[make()]).await.unwrap();
+        assert_eq!((&planned[0].state, planned[0].effect, planned[0].message.as_str()), (&StepState::Done, crate::engine::plan::Effect::Built, ""), "{id}");
+        assert!(matches!(&planned[0].inspection, Inspection::Done { evidence } if evidence.starts_with("Built; could not check it again just now: The app could not ")), "{id}: {:?}", planned[0].inspection);
+        hydrate(&lab(), &api(), &journal, &[make()], &[id.to_owned()], |_| {}).await.unwrap();
+        let row = journal.steps("abc123").unwrap().remove(0);
+        assert!(row.state == StepState::Done && row.message.starts_with("Built; could not check it again just now: "), "{id}: {row:?}");
+        // Never done: still yours to do, with the clicks.
+        let journal = Journal::in_memory().unwrap();
+        let planned = plan(&lab(), &api(), &journal, &[make()]).await.unwrap();
+        assert!(matches!(&planned[0].inspection, Inspection::Needed { changes } if !changes.is_empty()), "{id}: {:?}", planned[0].inspection);
+        hydrate(&lab(), &api(), &journal, &[make()], &[id.to_owned()], |_| {}).await.unwrap();
+        assert_eq!(journal.step_state("abc123", id).unwrap(), StepState::WaitingForUser, "{id}");
+        // Confirmed by you: your confirmation counts.
+        journal.set_output("abc123", &format!("attested:{id}"), "2026-12-13").unwrap();
+        let planned = plan(&lab(), &api(), &journal, &[make()]).await.unwrap();
+        assert!(matches!(&planned[0].inspection, Inspection::Done { evidence } if evidence.starts_with("You confirmed this on 2026-12-13")), "{id}: {:?}", planned[0].inspection);
+    }
 }

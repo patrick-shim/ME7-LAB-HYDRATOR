@@ -799,7 +799,11 @@ impl Step for McpAgentTool {
                 }
             }
             // The agent step creates the agent and reports Foundry permission problems itself.
-            Ok(None) | Err(ApiError::Permission(_)) => needed.push(add_tool),
+            Ok(None) => needed.push(add_tool),
+            Err(e @ ApiError::Permission(_)) => {
+                needed.push(add_tool);
+                return Ok(Inspection::Unread { why: format!("The app could not read agent {agent_name}: {e}"), otherwise: needed });
+            }
             Err(e) => return Err(e.to_string()),
         }
         if needed.is_empty() {

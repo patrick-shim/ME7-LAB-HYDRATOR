@@ -262,7 +262,7 @@ pub async fn observe(ctx: &StepCtx<'_>, names: &Names<'_>) -> Result<Observed, S
         let assignments = ctx.api.list(&url).await?;
         found(Finding::OverPrivilegedIdentity, assignments.iter().any(|a| text(a, "/properties/roleDefinitionId").ends_with(CONTRIBUTOR)));
     }
-    seen.server_off = vm.as_ref().and_then(|v| v.pointer("/properties/instanceView")).and_then(super::steps::power_of).is_some_and(|p| ["deallocated", "deallocating", "stopped", "stopping"].contains(&p.as_str()));
+    seen.server_off = vm.as_ref().and_then(|v| v.pointer("/properties/instanceView")).and_then(super::steps::power_of).is_some_and(|p| super::steps::is_off(&p));
     seen.vm_id = vm.as_ref().map(|v| text(v, "/properties/vmId")).filter(|v| !v.is_empty());
     if let Some(server) = server_run(ctx)?.filter(|run| run.vm_id.is_some() && run.vm_id == seen.vm_id) {
         found(Finding::VulnerableLibrary, server.library == "ok");
