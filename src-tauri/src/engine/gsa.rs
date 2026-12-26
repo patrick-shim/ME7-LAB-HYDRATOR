@@ -94,30 +94,45 @@ impl Step for GsaProfiles {
     fn info(&self) -> StepInfo {
         StepInfo {
             id: "gsa-profiles", stage: "Global Secure Access", title: "Enable the Microsoft and Internet traffic profiles",
-            why: "Traffic forwarding profiles decide which traffic the client sends through Global Secure Access. Microsoft traffic gives tenant restrictions and sign-in logs; Internet traffic lets web content filtering and AI app discovery see the rest.",
+            why: "Traffic forwarding profiles decide which traffic the client sends through Global Secure Access. Microsoft traffic gives tenant restrictions and sign-in logs; Internet traffic lets web content filtering and AI app discovery see the rest. A profile reaches only the users it is assigned to, so the app also assigns both to the lab group.",
             mode: StepMode::Auto, reversibility: Reversibility::Reversible,
             learn_url: "https://learn.microsoft.com/en-us/entra/global-secure-access/concept-traffic-forwarding",
             portal_url: Some("https://entra.microsoft.com/#view/Microsoft_Azure_Network_Access/ForwardingProfile.ReactView"),
-            depends_on: &["gsa-tenant"], est_monthly_usd: 0,
+            depends_on: &["gsa-tenant", "lab-group"], est_monthly_usd: 0,
         }
     }
 
     async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
-        let profiles = ctx.api.list(&format!("{GRAPH}/beta/networkAccess/forwardingProfiles?$select=id,name,state,trafficForwardingType")).await?;
+        let profiles = forwarding_profiles(ctx).await?;
         let off: Vec<String> = disabled_lab_profiles(&profiles).iter().map(|p| field(p, "name")).collect();
         let absent = absent_lab_profiles(&profiles);
         if !absent.is_empty() {
             return Ok(Inspection::Needed { changes: absent.iter().map(|kind| not_listed_yet(kind)).chain(off.into_iter().map(|n| format!("Enable {n}"))).collect() });
         }
-        Ok(if off.is_empty() {
-            Inspection::Done { evidence: "Microsoft and Internet traffic forwarding profiles are enabled.".into() }
-        } else {
-            Inspection::Needed { changes: off.into_iter().map(|n| format!("Enable {n}")).collect() }
+        let mut changes: Vec<String> = off.into_iter().map(|n| format!("Enable {n}")).collect();
+        let group = ctx.output("groupId")?.unwrap_or_default();
+        let mut unread = false;
+        for profile in lab_profiles(&profiles) {
+            match reach(ctx, profile, &group).await? {
+                Reach::Everyone | Reach::Lab => {}
+                Reach::NotLab => changes.push(format!("Assign {} to {}", field(profile, "name"), ctx.lab.group_name())),
+                Reach::Unread => unread = true,
+            }
+        }
+        if !changes.is_empty() {
+            return Ok(Inspection::Needed { changes });
+        }
+        Ok(Inspection::Done {
+            evidence: if unread {
+                format!("Microsoft and Internet traffic forwarding profiles are enabled. Microsoft does not say who they are assigned to, and without an assignment they reach nobody: check that {} or all users are listed in Entra admin center > Global Secure Access > Connect > Traffic forwarding > the profile > Assignments.", ctx.lab.group_name())
+            } else {
+                "Microsoft and Internet traffic forwarding profiles are enabled, and assigned to the lab's users.".into()
+            },
         })
     }
 
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
-        let profiles = ctx.api.list(&format!("{GRAPH}/beta/networkAccess/forwardingProfiles?$select=id,name,state,trafficForwardingType")).await?;
+        let profiles = forwarding_profiles(ctx).await?;
         let mut enabled = vec![];
         for profile in disabled_lab_profiles(&profiles) {
             let url = format!("{GRAPH}/beta/networkAccess/forwardingProfiles/{}", field(profile, "id"));
@@ -143,8 +158,220 @@ impl Step for GsaProfiles {
             // The run says when it asks again and what to choose once it has given up, so these words say neither.
             return Err(format!("{}{done}{}", super::SETTLING, absent.iter().map(|kind| not_listed_yet(kind)).collect::<Vec<_>>().join(" ")));
         }
-        Ok(if enabled.is_empty() { "Microsoft and Internet traffic forwarding profiles are enabled.".into() } else { format!("Enabled {}.", enabled.join(" and ")) })
+        let assigned = assign_to_lab(ctx, &profiles).await?;
+        let mut said = vec![if enabled.is_empty() { "Microsoft and Internet traffic forwarding profiles are enabled.".to_owned() } else { format!("Enabled {}.", enabled.join(" and ")) }];
+        if !assigned.is_empty() {
+            said.push(format!("Assigned {} to {}.", assigned.join(" and "), ctx.lab.group_name()));
+        }
+        Ok(said.join(" "))
     }
+}
+
+/// Every property: who a profile is assigned to is not in every tenant's
+/// answer, and asking for it by name is refused where it is not.
+async fn forwarding_profiles(ctx: &StepCtx<'_>) -> Result<Vec<Value>, String> {
+    Ok(ctx.api.list(&format!("{GRAPH}/beta/networkAccess/forwardingProfiles")).await?)
+}
+
+fn lab_profiles(profiles: &[Value]) -> impl Iterator<Item = &Value> {
+    profiles.iter().filter(|p| LAB_PROFILES.contains(&field(p, "trafficForwardingType").as_str()))
+}
+
+/// Whom a forwarding profile reaches. An enabled profile without an
+/// assignment reaches no device at all.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Reach {
+    Everyone,
+    Lab,
+    /// Nobody, or only others.
+    NotLab,
+    /// Microsoft does not say.
+    Unread,
+}
+
+/// How each kind of assignment rule ends in Microsoft's answer.
+const ALL_MEMBERS: &str = "AllMembership";
+const LISTED_MEMBERS: &str = "EnumeratedMembership";
+const NO_MEMBERS: &str = "NoMembership";
+
+/// The full name of a kind of assignment rule.
+fn rule_kind(ending: &str) -> String {
+    format!("#microsoft.graph.networkaccess.forwardingProfileAssignments{ending}")
+}
+
+fn is_group(member: &Value, group: &str) -> bool {
+    !group.is_empty() && field(member, "id").eq_ignore_ascii_case(group)
+}
+
+/// From the profile's own assignment rules, where the answer has them.
+pub fn reach_by_rules(profile: &Value, group: &str) -> Option<Reach> {
+    let rules = profile.pointer("/assignmentRules/assignments")?;
+    let kind = field(rules, "@odata.type");
+    if kind.ends_with(ALL_MEMBERS) {
+        return Some(Reach::Everyone);
+    }
+    if kind.ends_with(NO_MEMBERS) {
+        return Some(Reach::NotLab);
+    }
+    if !kind.ends_with(LISTED_MEMBERS) {
+        return None;
+    }
+    Some(if listed(profile, "groups").iter().any(|g| is_group(g, group)) { Reach::Lab } else { Reach::NotLab })
+}
+
+/// The ids of the users, groups or devices the profile's rules list, in the
+/// shape Microsoft takes them back.
+fn listed(profile: &Value, members: &str) -> Vec<Value> {
+    let all = profile.pointer("/assignmentRules/assignments").and_then(|rules| rules.get(members)).and_then(Value::as_array);
+    all.into_iter().flatten().map(|member| json!({ "id": field(member, "id") })).collect()
+}
+
+/// The profile's rules with these groups, and with its users, devices and
+/// platforms as they are. Microsoft replaces the rules as a whole, takes a
+/// list only with all three kinds of members, and refuses a profile without
+/// a platform: that one gets Windows, which the lab desktop runs.
+fn rules_with_groups(profile: &Value, groups: Vec<Value>) -> Value {
+    let platforms = profile.pointer("/assignmentRules/devicePropertyFilters/platforms").and_then(Value::as_str);
+    let platforms = platforms.filter(|p| !p.is_empty() && !p.eq_ignore_ascii_case("none")).unwrap_or("windows");
+    json!({ "assignmentRules": {
+        "assignments": {
+            "@odata.type": rule_kind(LISTED_MEMBERS),
+            "users": listed(profile, "users"),
+            "groups": groups,
+            "devices": listed(profile, "devices"),
+        },
+        "devicePropertyFilters": { "platforms": platforms },
+    } })
+}
+
+/// The rules to write so that the profile no longer names the lab group, and
+/// still names everyone else it names now. Nothing when it does not name it.
+pub(super) fn rules_without_lab(current: &Value, prior: &Value, group: &str) -> Option<Value> {
+    if reach_by_rules(current, group) != Some(Reach::Lab) {
+        return None;
+    }
+    let groups: Vec<Value> = listed(current, "groups").into_iter().filter(|g| !is_group(g, group)).collect();
+    let nobody_left = groups.is_empty() && listed(current, "users").is_empty() && listed(current, "devices").is_empty();
+    let mut rules = rules_with_groups(current, groups);
+    if nobody_left && prior.pointer("/assignmentRules/assignments").is_some_and(|was| field(was, "@odata.type").ends_with(NO_MEMBERS)) {
+        rules["assignmentRules"]["assignments"] = json!({ "@odata.type": rule_kind(NO_MEMBERS) });
+    }
+    Some(rules)
+}
+
+/// Whom the profile reaches: its rules, else the assignments of the
+/// enterprise app Microsoft keeps for each profile.
+async fn reach(ctx: &StepCtx<'_>, profile: &Value, group: &str) -> Result<Reach, String> {
+    if let Some(reach) = reach_by_rules(profile, group) {
+        return Ok(reach);
+    }
+    let Some(app) = profile.pointer("/servicePrincipal/id").and_then(Value::as_str).filter(|id| !id.is_empty()) else { return Ok(Reach::Unread) };
+    let found = match ctx.api.get_opt(&format!("{GRAPH}/v1.0/servicePrincipals/{app}?$select=id,appRoleAssignmentRequired")).await {
+        Ok(found) => found,
+        Err(ApiError::Permission(_)) => None,
+        Err(e) => return Err(e.to_string()),
+    };
+    let Some(required) = found.as_ref().and_then(|sp| sp.get("appRoleAssignmentRequired")).and_then(Value::as_bool) else { return Ok(Reach::Unread) };
+    let assigned = ctx.api.list(&format!("{GRAPH}/v1.0/servicePrincipals/{app}/appRoleAssignedTo?$select=id,principalId")).await?;
+    let lab = assigned.iter().any(|a| !group.is_empty() && field(a, "principalId").eq_ignore_ascii_case(group));
+    // Without the requirement the app is open to all users, but Microsoft does
+    // not document that the profile is too: said as not known, and left as it is.
+    Ok(if lab { Reach::Lab } else if required { Reach::NotLab } else { Reach::Unread })
+}
+
+/// Adds the lab group to each lab profile that does not reach it, and leaves
+/// everyone already assigned as they are. The names of those it added.
+async fn assign_to_lab(ctx: &StepCtx<'_>, profiles: &[Value]) -> Result<Vec<String>, String> {
+    let group = ctx.output("groupId")?.unwrap_or_default();
+    let mut added = vec![];
+    for profile in lab_profiles(profiles) {
+        if reach(ctx, profile, &group).await? != Reach::NotLab {
+            continue;
+        }
+        let group = ctx.require_output("groupId")?;
+        // A profile with rules of its own goes by them alone; one without goes by its enterprise app.
+        let assigned = if reach_by_rules(profile, &group).is_some() { assign_by_rules(ctx, profile, &group).await? } else { assign_by_app(ctx, profile, &group).await? };
+        let name = field(profile, "name");
+        if !assigned {
+            return Err(format!(
+                "{NEEDS_PORTAL} Entra admin center > Global Secure Access > Connect > Traffic forwarding > {name} > Assignments > User and device assignments > View: choose Selected users and devices, add the group {}, then Save and choose Check now.",
+                ctx.lab.group_name()
+            ));
+        }
+        added.push(name);
+    }
+    Ok(added)
+}
+
+/// How often the app reads a profile's new assignment before it says that
+/// Microsoft did not take it, and how long it waits in between.
+const RULE_READS: usize = 6;
+#[cfg(test)]
+const RULE_WAIT: std::time::Duration = std::time::Duration::from_millis(1);
+#[cfg(not(test))]
+const RULE_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Adds the lab group to the profile's own rules. False when Microsoft
+/// refuses it, or does not show it afterwards.
+async fn assign_by_rules(ctx: &StepCtx<'_>, profile: &Value, group: &str) -> Result<bool, String> {
+    let url = format!("{GRAPH}/beta/networkAccess/forwardingProfiles/{}", field(profile, "id"));
+    let mut groups = vec![];
+    for one in listed(profile, "groups") {
+        // A group deleted since, such as an earlier lab's, reaches nobody and is not taken back.
+        if !matches!(ctx.api.get_opt(&format!("{GRAPH}/v1.0/groups/{}?$select=id", field(&one, "id"))).await, Ok(None)) {
+            groups.push(one);
+        }
+    }
+    groups.push(json!({ "id": group }));
+    let rules = rules_with_groups(profile, groups);
+    let mut applied = rules.clone();
+    applied["labGroupId"] = json!(group);
+    let entry = ctx.record_first(&Change::Patched {
+        label: format!("{} for {}", field(profile, "name"), ctx.lab.group_name()),
+        url: url.clone(),
+        restore_method: "PATCH".into(),
+        prior: json!({ "assignmentRules": profile["assignmentRules"] }),
+        applied,
+        // Dehydrate takes out the lab group alone, whoever else was added since.
+        compare_keys: vec![],
+    })?;
+    if let Err(e) = ctx.api.call(Method::Patch, &url, Some(rules)).await {
+        ctx.abandon(entry, &e)?;
+        return if e.definitely_refused() { Ok(false) } else { Err(e.to_string()) };
+    }
+    for read in 0..RULE_READS {
+        if read > 0 {
+            tokio::time::sleep(RULE_WAIT).await;
+        }
+        if reach_by_rules(&ctx.api.get(&url).await?, group) == Some(Reach::Lab) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Assigns the lab group to the enterprise app Microsoft keeps for the
+/// profile. False when that takes a person in the portal.
+async fn assign_by_app(ctx: &StepCtx<'_>, profile: &Value, group: &str) -> Result<bool, String> {
+    let Some(app) = profile.pointer("/servicePrincipal/id").and_then(Value::as_str).filter(|id| !id.is_empty()) else { return Ok(false) };
+    let roles = ctx.api.get(&format!("{GRAPH}/v1.0/servicePrincipals/{app}?$select=id,appRoles")).await?;
+    // The app's role for users, or the default one when it defines none.
+    let role = roles
+        .get("appRoles")
+        .and_then(Value::as_array)
+        .and_then(|all| all.iter().find(|r| r.get("isEnabled").and_then(Value::as_bool) != Some(false) && r.get("allowedMemberTypes").and_then(Value::as_array).is_some_and(|t| t.iter().any(|t| t == "User"))))
+        .map(|r| field(r, "id"))
+        .unwrap_or_else(|| "00000000-0000-0000-0000-000000000000".into());
+    let list = format!("{GRAPH}/v1.0/servicePrincipals/{app}/appRoleAssignedTo");
+    match ctx.api.call(Method::Post, &list, Some(json!({ "principalId": group, "resourceId": app, "appRoleId": role }))).await {
+        Ok(made) => {
+            ctx.record(Change::Created { label: format!("{} for {}", field(profile, "name"), ctx.lab.group_name()), delete_url: format!("{list}/{}", field(&made, "id")), purge_url: None })?;
+        }
+        Err(e) if e.to_string().to_ascii_lowercase().contains("already exists") => {}
+        Err(ApiError::Permission(_)) => return Ok(false),
+        Err(e) => return Err(e.to_string()),
+    }
+    Ok(true)
 }
 
 /// The lab's profile types Global Secure Access does not list (yet).

@@ -1450,3 +1450,37 @@ async fn a_set_of_signals_cut_short_goes_on_with_the_ones_left() {
     scenarios::forget_signals(&journal, "abc123").unwrap();
     assert!(journal.output("abc123", scenarios::SENT_SO_FAR).unwrap().is_none());
 }
+
+/// Azure can turn a plan on and still fail its extension, inside a 200: the
+/// step does not call that done, and sends the lab's own plan again.
+#[tokio::test]
+async fn a_plan_whose_extension_failed_is_not_done() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    let lab = scenario_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: scenarios::PLANS_STEP };
+    let half = json!({"properties": {"pricingTier": "Standard", "extensions": [{"name": "AgentlessVmScanning", "isEnabled": "True", "operationStatus": {"code": "Failed", "message": "No permission"}}]}});
+    let good = json!({"properties": {"pricingTier": "Standard", "extensions": [{"name": "AgentlessVmScanning", "isEnabled": "True", "operationStatus": {"code": "Succeeded"}}]}});
+    let vaults = json!({"properties": {"pricingTier": "Standard"}});
+    api.expect(Method::Get, "/providers/Microsoft.Security?", 200, json!({"registrationState": "Registered"}))
+        .expect(Method::Get, "pricings/CloudPosture", 200, json!({"properties": {"pricingTier": "Free"}}))
+        .expect(Method::Put, "pricings/CloudPosture", 200, half.clone());
+    let error = scenarios::ScenarioDefender.apply(&ctx).await.unwrap_err();
+    assert!(error.contains("AgentlessVmScanning: No permission"), "{error}");
+    api.expect(Method::Get, "pricings/CloudPosture", 200, half.clone()).expect(Method::Get, "pricings/KeyVaults", 200, vaults.clone());
+    let Inspection::Needed { changes } = scenarios::ScenarioDefender.inspect(&ctx).await.unwrap() else { panic!("half on") };
+    assert!(changes[0].contains("agentless scanning for machines again"), "{changes:?}");
+    api.expect(Method::Get, "/providers/Microsoft.Security?", 200, json!({"registrationState": "Registered"}))
+        .expect(Method::Get, "pricings/CloudPosture", 200, half.clone())
+        .expect(Method::Put, "pricings/CloudPosture", 200, good)
+        .expect(Method::Get, "pricings/KeyVaults", 200, vaults.clone());
+    scenarios::ScenarioDefender.apply(&ctx).await.unwrap();
+    assert_eq!(api.calls_matching(Method::Put, "pricings/CloudPosture").len(), 2);
+    assert_eq!(journal.open_entries("abc123").unwrap().len(), 1, "recorded once, with what was there before the lab");
+    // A plan that was yours is only reported, never sent.
+    let journal = Journal::in_memory().unwrap();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: scenarios::PLANS_STEP };
+    api.expect(Method::Get, "pricings/CloudPosture", 200, half).expect(Method::Get, "pricings/KeyVaults", 200, vaults);
+    let Inspection::Done { evidence } = scenarios::ScenarioDefender.inspect(&ctx).await.unwrap() else { panic!("yours") };
+    assert!(evidence.contains("could not turn on all of Defender CSPM"), "{evidence}");
+}

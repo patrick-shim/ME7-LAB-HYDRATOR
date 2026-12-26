@@ -1491,3 +1491,18 @@ async fn a_sensor_record_microsoft_did_not_delete_yet_is_deleted_the_next_time()
     assert_eq!(removed, ["Defender for Identity sensor record of e7dc-abc123"]);
     assert!(journal.output("abc123", identity::SENSOR_ID_KEY).unwrap().is_none());
 }
+
+/// While the server is not offered for activation, the wait says why.
+#[tokio::test]
+async fn a_server_not_offered_for_the_sensor_says_what_microsoft_asks_of_it() {
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    expect_endpoint_ready(&api);
+    for _ in 0..4000 {
+        api.expect(Method::Get, SENSORS, 200, json!({ "value": [] })).expect(Method::Get, CANDIDATES, 200, json!({ "value": [] }));
+    }
+    let lab = ad_lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: identity::SENSOR_STEP };
+    let error = IdentitySensor.apply(&ctx).await.unwrap_err();
+    assert!(error.contains("does not offer e7dc-abc123 for activation yet") && error.contains("September 2026"), "{error}");
+}

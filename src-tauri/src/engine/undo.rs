@@ -29,7 +29,8 @@ fn target_ids(value: &serde_json::Value) -> Vec<String> {
 
 /// Restores tenant-wide policies without wiping what an admin added later:
 /// TAP loses only the lab's target (and is turned off only if nothing else
-/// remains); MDM scope goes back to "none" only if no other group is in it.
+/// remains); MDM scope goes back to "none" only if no other group is in it;
+/// a traffic profile's assignment loses only the lab group.
 async fn surgical_restore(api: &dyn Api, url: &str, prior: &serde_json::Value, applied: &serde_json::Value, current: &serde_json::Value) -> Result<Option<UndoOutcome>, String> {
     if applied.get("includeTargets").is_some() {
         let prior_ids = target_ids(prior);
@@ -55,6 +56,13 @@ async fn surgical_restore(api: &dyn Api, url: &str, prior: &serde_json::Value, a
             serde_json::json!({ "@odata.type": applied.get("@odata.type").cloned().unwrap_or_default(), "includeTargets": remaining })
         };
         api.call(Method::Patch, url, Some(body)).await?;
+        return Ok(Some(UndoOutcome::Removed));
+    }
+    if applied.get("assignmentRules").is_some() {
+        let lab_group = applied.get("labGroupId").and_then(serde_json::Value::as_str).unwrap_or_default();
+        if let Some(rules) = super::gsa::rules_without_lab(current, prior, lab_group) {
+            api.call(Method::Patch, url, Some(rules)).await?;
+        }
         return Ok(Some(UndoOutcome::Removed));
     }
     if url.contains("mobileDeviceManagementPolicies") && prior.get("appliesTo").and_then(serde_json::Value::as_str) == Some("none") {

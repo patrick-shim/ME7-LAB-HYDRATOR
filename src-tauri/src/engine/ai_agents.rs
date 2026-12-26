@@ -62,7 +62,7 @@ impl Step for DefenderAiProtection {
     fn info(&self) -> StepInfo {
         StepInfo {
             id: "defender-ai-protection", stage: "AI agents", title: "Turn on Defender protection for AI agents",
-            why: "Defender scans the prompts and network traffic of AI agents on the lab devices (OpenClaw, coding agents) and keeps prompt evidence for investigations. Audit mode logs detections without blocking, so you can see what it would stop.",
+            why: "Defender scans the prompts and network traffic of AI agents on the lab devices (OpenClaw, coding agents) and keeps prompt evidence for investigations. Audit mode logs detections without blocking, so you can see what it would stop. Prompt evidence holds the prompts and what the agents send to their tools as they are, with nothing blacked out: use no real secrets or personal data with the agents on lab devices.",
             mode: StepMode::Auto, reversibility: Reversibility::Reversible,
             learn_url: "https://learn.microsoft.com/en-us/defender-endpoint/ai-agent-protection",
             portal_url: Some("https://intune.microsoft.com/#view/Microsoft_Intune_Workflows/SecurityManagementMenu/~/antivirus"),
@@ -74,7 +74,11 @@ impl Step for DefenderAiProtection {
         let group_id = ctx.output("groupId")?.unwrap_or_default();
         Ok(match Self::find(ctx).await? {
             Some(p) if p.get("assignments").and_then(Value::as_array).is_some_and(|a| a.iter().any(|x| x.pointer("/target/groupId").and_then(Value::as_str) == Some(group_id.as_str()))) => {
-                Inspection::Done { evidence: format!("'{}' is assigned to {}.", field(&p, "name"), ctx.lab.group_name()) }
+                let mut evidence = format!("'{}' is assigned to {}.", field(&p, "name"), ctx.lab.group_name());
+                if let Some(gap) = LocalAgents::evidence_gap(ctx).await? {
+                    evidence = format!("{evidence} {gap}");
+                }
+                Inspection::Done { evidence }
             }
             Some(_) => Inspection::Needed { changes: vec![format!("Assign '{}' to {}", protection_policy_name(&ctx.lab.lab_id), ctx.lab.group_name())] },
             None => Inspection::Needed { changes: vec![format!(
@@ -124,6 +128,12 @@ pub fn local_agents_query(vms: &super::hunting::LabVms) -> String {
 /// Agent discovery needs this Defender platform version or later.
 pub const MIN_PLATFORM: &str = "4.18.26090.9";
 
+/// Prompt evidence needs newer versions than discovery: of the platform, the
+/// engine and the signatures.
+pub const EVIDENCE_PLATFORM: &str = "4.18.26100.0";
+pub const EVIDENCE_ENGINE: &str = "1.1.26100.0";
+pub const EVIDENCE_SIGNATURES: &str = "1.451.224.0";
+
 /// What the app read on the VM after it asked Windows Update for the
 /// Defender platform: "<vm>|<version>|<RFC 3339 time>". Intune reports the
 /// platform hours late, so a newer version read here counts.
@@ -157,7 +167,7 @@ const PLATFORM_READ_SCRIPT: &str = r#"$ErrorActionPreference = 'Stop'
 
 /// Run on the lab VM as SYSTEM: installs the Defender platform update
 /// (KB4052623) that Windows Update offers every Windows device; if the
-/// platform is still older than [`MIN_PLATFORM`] (Windows Update offers the
+/// platform is still older than [`EVIDENCE_PLATFORM`] (Windows Update offers the
 /// monthly platform to a few devices at a time), downloads Microsoft's
 /// platform package from the address Microsoft Learn gives for it, runs it
 /// only if Microsoft signed it (PACKAGE), updates the signatures, then prints
@@ -347,6 +357,30 @@ impl LocalAgents {
         Ok((!version.is_empty() && !version_at_least(&version, MIN_PLATFORM)).then_some(version))
     }
 
+    /// What the VM's Defender still lacks to keep prompt evidence: the
+    /// policy alone collects nothing on an older one. None when it has all of
+    /// it, or Intune has not reported the VM.
+    async fn evidence_gap(ctx: &StepCtx<'_>) -> Result<Option<String>, String> {
+        if !ctx.lab.options.include_vm {
+            return Ok(None);
+        }
+        let Some(state) = Self::protection(ctx).await? else { return Ok(None) };
+        let vm = ctx.vm_name()?;
+        let mut platform = field(&state, "antiMalwareVersion");
+        if let Some(read) = Self::platform_read(ctx, &vm)?.map(|r| r.version) {
+            if platform.is_empty() || version_at_least(&read, &platform) {
+                platform = read;
+            }
+        }
+        let (engine, signatures) = (field(&state, "engineVersion"), field(&state, "signatureVersion"));
+        let old = [(&platform, EVIDENCE_PLATFORM), (&engine, EVIDENCE_ENGINE), (&signatures, EVIDENCE_SIGNATURES)].iter().any(|(has, needs)| !has.is_empty() && !version_at_least(has, needs));
+        let or_unknown = |v: String| if v.is_empty() { "?".to_owned() } else { v };
+        Ok(old.then(|| format!(
+            "Defender on {vm} keeps no prompt evidence yet: it has platform {}, engine {} and security intelligence {}, and needs at least {EVIDENCE_PLATFORM}, {EVIDENCE_ENGINE} and {EVIDENCE_SIGNATURES}. Windows Update on {vm} brings them. Intune can report new versions some hours late.",
+            or_unknown(platform), or_unknown(engine), or_unknown(signatures)
+        )))
+    }
+
     async fn old_platform(ctx: &StepCtx<'_>) -> Result<Option<String>, String> {
         match Self::protection(ctx).await? {
             Some(state) => Self::too_old(ctx, &ctx.vm_name()?, &state),
@@ -475,7 +509,7 @@ impl LocalAgents {
     async fn run_platform(ctx: &StepCtx<'_>, vm: &str) -> Result<String, String> {
         use super::vm_agents::VmAgents;
         ctx.note(format!("Asking Windows Update on {vm} for the Defender platform update (KB4052623); this takes a few minutes…"));
-        let script = PLATFORM_SCRIPT.replace("__MIN_PLATFORM__", MIN_PLATFORM).replace("__PACKAGE_URL__", PLATFORM_PACKAGE_URL);
+        let script = PLATFORM_SCRIPT.replace("__MIN_PLATFORM__", EVIDENCE_PLATFORM).replace("__PACKAGE_URL__", PLATFORM_PACKAGE_URL);
         VmAgents::run_on_vm(ctx, vm, "Updating the Defender platform", &script, Duration::from_secs(30 * 60), "Choose Continue hydrating to try again.").await
     }
 

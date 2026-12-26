@@ -827,8 +827,38 @@ fn remove_hint(scope: &str, lab_id: &str) -> String {
     if scope == "Tenant" {
         format!("Dehydrate deletes the agent, so '{name}' stops answering, and its copies in your organization's Teams apps. Microsoft 365 Copilot can list it for a while longer: to take it out of your organization's list, Microsoft 365 admin center > Agents > All agents > '{name}' > Remove (or Block).")
     } else {
-        format!("Microsoft offers no way for an app to take a published agent back. Dehydrate deletes the agent itself, so '{name}' stops answering. To take it out of your own list: Microsoft 365 Copilot > Agents > '{name}' > Remove, and in Teams: Apps > Manage your apps > '{name}' > Remove.")
+        format!("Dehydrate takes '{name}' out of Teams and Microsoft 365 Copilot, then deletes the agent. If it is still in your own list: Microsoft 365 Copilot > Agents > '{name}' > Remove, and in Teams: Apps > Manage your apps > '{name}' > Remove.")
     }
+}
+
+/// Takes back what the publish step published for you alone: Microsoft does
+/// this for a publication of yours, not for one of the whole organization.
+/// `Ok(false)`: not published for you, so there is nothing to take back.
+/// Also an error when the agent is gone already: its entry can still be in your list.
+pub async fn unpublish(api: &dyn crate::api::Api, lab: &super::LabContext, journal: &super::journal::Journal) -> Result<bool, ApiError> {
+    let published = journal.output(&lab.lab_id, PUBLISHED_KEY).ok().flatten().unwrap_or_default();
+    if !published.starts_with("Shared|") {
+        return Ok(false);
+    }
+    let agent = lab_agent_name(journal, &lab.lab_id).unwrap_or_else(|_| agent_name(&lab.lab_id));
+    api.call(Method::Post, &publish_url(&lab.lab_id, &lab.tenant_id, &agent).replace("/microsoft365/publish?", "/microsoft365/unpublish?"), None).await?;
+    // Should the rest of the Dehydrate stop here, the next Hydrate publishes again.
+    for key in [PUBLISHED_KEY, ICON_KEY] {
+        if let Err(e) = journal.delete_output(&lab.lab_id, key) {
+            crate::activitylog::note(&lab.lab_id, "agent-publish", &e);
+        }
+    }
+    Ok(true)
+}
+
+/// The label of the publish step's reminder for an agent published for you alone.
+pub(super) fn published_for_you(label: &str) -> bool {
+    label.ends_with("(you)")
+}
+
+/// What to do by hand when Microsoft did not take the publication back.
+pub(super) fn unpublish_hint(lab_id: &str) -> String {
+    remove_hint("Shared", lab_id)
 }
 
 fn with_note(message: String, note: String) -> String {

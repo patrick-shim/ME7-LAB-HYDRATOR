@@ -221,7 +221,7 @@ pub async fn observe(ctx: &StepCtx<'_>, names: &Names<'_>) -> Result<Observed, S
         }
     };
     let storage = ctx.api.get_opt(&in_rg(ctx, &format!("Microsoft.Storage/storageAccounts/{}?api-version=2023-05-01", names.storage))).await?;
-    let vault = ctx.api.get_opt(&in_rg(ctx, &format!("Microsoft.KeyVault/vaults/{}?api-version=2023-07-01", names.vault))).await?;
+    let vault = ctx.api.get_opt(&in_rg(ctx, &format!("Microsoft.KeyVault/vaults/{}?api-version=2026-02-01", names.vault))).await?;
     let nsg = ctx.api.get_opt(&in_rg(ctx, &super::naming::named(id, format!("Microsoft.Network/networkSecurityGroups/nsg-me7lab-{id}-web?api-version=2023-09-01")))).await?;
     let vm = ctx.api.get_opt(&in_rg(ctx, &format!("Microsoft.Compute/virtualMachines/{}?api-version=2024-03-01", vm_name(id)))).await?;
     if let Some(account) = &storage {
@@ -240,7 +240,7 @@ pub async fn observe(ctx: &StepCtx<'_>, names: &Names<'_>) -> Result<Observed, S
         seen.purge_protected = flag(kv, "/properties/enablePurgeProtection") == Some(true);
         found(Finding::VaultNoPurgeProtection, !seen.purge_protected);
         found(Finding::VaultOpen, open_to_internet(kv));
-        secret = ctx.api.get_opt(&in_rg(ctx, &format!("Microsoft.KeyVault/vaults/{}/secrets/{SECRET}?api-version=2023-07-01", names.vault))).await?;
+        secret = ctx.api.get_opt(&in_rg(ctx, &format!("Microsoft.KeyVault/vaults/{}/secrets/{SECRET}?api-version=2026-02-01", names.vault))).await?;
         if let Some(secret) = &secret {
             found(Finding::SecretNeverExpires, secret.pointer("/properties/attributes/exp").is_none_or(Value::is_null));
         }

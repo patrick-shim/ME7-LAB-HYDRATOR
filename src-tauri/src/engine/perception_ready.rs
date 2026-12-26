@@ -23,32 +23,61 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 
-/// A Conditional Access policy that blocks agents: Perception's agents stop working.
-pub fn blocks_agents(policy: &Value, agent_ids: &[String]) -> bool {
-    if policy.get("state").and_then(Value::as_str) != Some("enabled") {
-        return false;
+/// What a Conditional Access policy does to Perception's agents.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Blocks {
+    No,
+    /// Only while Microsoft rates the agent risky.
+    WhenRisky,
+    Always,
+}
+
+/// Whether a Conditional Access policy blocks one of the agents.
+/// `identities` are their agent identities and `users` their agent users.
+pub fn blocks_agents(policy: &Value, identities: &[String], users: &[String]) -> Blocks {
+    let block = policy.pointer("/grantControls/builtInControls").and_then(Value::as_array).is_some_and(|c| c.iter().any(|x| x.as_str() == Some("block")));
+    if !block || policy.get("state").and_then(Value::as_str) != Some("enabled") {
+        return Blocks::No;
     }
-    let block = policy
-        .pointer("/grantControls/builtInControls")
-        .and_then(Value::as_array)
-        .is_some_and(|c| c.iter().any(|x| x.as_str() == Some("block")));
-    if !block {
-        return false;
-    }
+    let Some(conditions) = policy.get("conditions") else { return Blocks::No };
     // Agent targeting lives under keys that name agents (for example
-    // includeAgentIdServicePrincipals); "All" or one of Perception's ids hits.
-    fn hit(value: &Value, under_agent_key: bool, ids: &[String]) -> bool {
+    // includeAgentIdServicePrincipals): there "All" means every agent. An id
+    // counts anywhere, as an agent user can be named among the plain users.
+    // `out`: what the policy excludes instead of what it includes.
+    fn named(value: &Value, agent_key: bool, out: bool, excluded: bool, ids: &[String], found: &mut Vec<String>) {
         match value {
-            Value::Object(map) => map.iter().any(|(k, v)| {
-                let k = k.to_ascii_lowercase();
-                !k.starts_with("exclude") && hit(v, under_agent_key || k.contains("agent"), ids)
-            }),
-            Value::Array(items) => items.iter().any(|v| hit(v, under_agent_key, ids)),
-            Value::String(s) => under_agent_key && (s.eq_ignore_ascii_case("All") || ids.iter().any(|id| id.eq_ignore_ascii_case(s))),
-            _ => false,
+            Value::Object(map) => {
+                for (k, v) in map {
+                    let k = k.to_ascii_lowercase();
+                    named(v, agent_key || k.contains("agent"), out, excluded || k.starts_with("exclude"), ids, found);
+                }
+            }
+            Value::Array(items) => items.iter().for_each(|v| named(v, agent_key, out, excluded, ids, found)),
+            Value::String(s) if out == excluded => {
+                let all = agent_key && s.eq_ignore_ascii_case("All");
+                found.extend(ids.iter().filter(|id| all || id.eq_ignore_ascii_case(s)).cloned());
+            }
+            _ => {}
         }
     }
-    policy.get("conditions").is_some_and(|c| hit(c, false, agent_ids))
+    let hit = |part: &Value, ids: &[String]| {
+        let (mut on, mut off) = (vec![], vec![]);
+        named(part, false, false, false, ids, &mut on);
+        named(part, false, true, false, ids, &mut off);
+        on.iter().any(|id| !off.contains(id))
+    };
+    let (mut apps, mut people) = (conditions.clone(), json!({}));
+    if let Some(users) = apps.as_object_mut().and_then(|c| c.remove("users")) {
+        people = users;
+    }
+    if !hit(&apps, identities) && !hit(&people, users) {
+        return Blocks::No;
+    }
+    // A risk condition (one string or a list) narrows the policy to risky agents.
+    let risk = conditions.as_object().is_some_and(|c| {
+        c.iter().any(|(k, v)| k.to_ascii_lowercase().ends_with("risklevels") && (v.as_str().is_some_and(|s| !s.is_empty()) || v.as_array().is_some_and(|a| !a.is_empty())))
+    });
+    if risk { Blocks::WhenRisky } else { Blocks::Always }
 }
 
 /// One line of the readiness check.
@@ -129,16 +158,18 @@ pub async fn readiness(ctx: &StepCtx<'_>) -> Result<Vec<Check>, String> {
         // What the grant table cannot show: the Defender role Perception's
         // own setup gives each agent user.
         checks.extend(defender_role_checks(ctx, &clear(&agents)).await?);
-        let ids: Vec<String> = agents.iter().flat_map(|a| std::iter::once(a.identity.id.clone()).chain(a.user.as_ref().map(|u| u.id.clone()))).collect();
+        let identities: Vec<String> = agents.iter().map(|a| a.identity.id.clone()).collect();
+        let users: Vec<String> = agents.iter().filter_map(|a| a.user.as_ref().map(|u| u.id.clone())).collect();
         checks.push(match ctx.api.list(&format!("{GRAPH}/beta/identity/conditionalAccess/policies")).await {
             Ok(policies) => {
-                let blocking: Vec<String> = policies
-                    .iter()
-                    .filter(|p| blocks_agents(p, &ids))
-                    .map(|p| p.get("displayName").and_then(Value::as_str).unwrap_or("unnamed").to_owned())
-                    .collect();
-                if blocking.is_empty() {
+                let that = |what: Blocks| -> Vec<String> {
+                    policies.iter().filter(|p| blocks_agents(p, &identities, &users) == what).map(|p| p.get("displayName").and_then(Value::as_str).unwrap_or("unnamed").to_owned()).collect()
+                };
+                let (blocking, risky) = (that(Blocks::Always), that(Blocks::WhenRisky));
+                if blocking.is_empty() && risky.is_empty() {
                     Check { ok: true, line: "No Conditional Access policy blocks the agents.".into() }
+                } else if blocking.is_empty() {
+                    Check { ok: true, line: format!("No Conditional Access policy blocks the agents, unless Microsoft rates one risky: {}.", risky.join(", ")) }
                 } else {
                     Check { ok: false, line: format!("Conditional Access blocks the agents: {}. Exclude Perception's agents from it (Entra admin center > Conditional Access).", blocking.join(", ")) }
                 }
@@ -531,15 +562,34 @@ mod tests {
 
     #[test]
     fn only_enabled_block_policies_aimed_at_agents_count() {
-        let ids = vec!["sp-recon".to_owned()];
+        let (ids, users) = (vec!["sp-recon".to_owned(), "sp-triage".to_owned()], vec!["user-recon".to_owned()]);
         let policy = |state: &str, control: &str, conditions: Value| json!({"state": state, "grantControls": {"builtInControls": [control]}, "conditions": conditions});
+        let what = |conditions: Value| blocks_agents(&policy("enabled", "block", conditions), &ids, &users);
         let all_agents = json!({"clientApplications": {"includeAgentIdServicePrincipals": ["All"]}});
-        assert!(blocks_agents(&policy("enabled", "block", all_agents.clone()), &ids));
-        assert!(!blocks_agents(&policy("enabledForReportingButNotEnforced", "block", all_agents.clone()), &ids));
-        assert!(!blocks_agents(&policy("enabled", "mfa", all_agents), &ids));
-        assert!(blocks_agents(&policy("enabled", "block", json!({"clientApplications": {"includeAgentIdServicePrincipals": ["sp-recon"]}})), &ids));
-        assert!(!blocks_agents(&policy("enabled", "block", json!({"clientApplications": {"excludeAgentIdServicePrincipals": ["All"]}})), &ids));
+        assert_eq!(what(all_agents.clone()), Blocks::Always);
+        assert_eq!(blocks_agents(&policy("enabledForReportingButNotEnforced", "block", all_agents.clone()), &ids, &users), Blocks::No);
+        assert_eq!(blocks_agents(&policy("enabled", "mfa", all_agents), &ids, &users), Blocks::No);
+        assert_eq!(what(json!({"clientApplications": {"includeAgentIdServicePrincipals": ["sp-recon"]}})), Blocks::Always);
+        assert_eq!(what(json!({"clientApplications": {"excludeAgentIdServicePrincipals": ["All"]}})), Blocks::No);
         // A policy for every user is not a policy for agents.
-        assert!(!blocks_agents(&policy("enabled", "block", json!({"users": {"includeUsers": ["All"]}})), &ids));
+        assert_eq!(what(json!({"users": {"includeUsers": ["All"]}})), Blocks::No);
+    }
+
+    #[test]
+    fn excluded_agents_are_not_blocked_and_a_risk_condition_is_not_a_block() {
+        let (ids, users) = (vec!["sp-recon".to_owned(), "sp-triage".to_owned()], vec!["user-recon".to_owned()]);
+        let what = |conditions: Value| blocks_agents(&json!({"state": "enabled", "grantControls": {"builtInControls": ["block"]}, "conditions": conditions}), &ids, &users);
+        // What the check asks for: exclude Perception's agents.
+        assert_eq!(what(json!({"clientApplications": {"includeAgentIdServicePrincipals": ["All"], "excludeAgentIdServicePrincipals": ["SP-RECON", "sp-triage"]}})), Blocks::No);
+        assert_eq!(what(json!({"clientApplications": {"includeAgentIdServicePrincipals": ["All"], "excludeAgentIdServicePrincipals": ["sp-recon"]}})), Blocks::Always, "one is still blocked");
+        // An agent user named among the plain users.
+        assert_eq!(what(json!({"users": {"includeUsers": ["user-recon"]}})), Blocks::Always);
+        assert_eq!(what(json!({"users": {"includeUsers": ["user-recon"], "excludeUsers": ["user-recon"]}})), Blocks::No);
+        // Microsoft's own advice: block agents at high risk.
+        let risky = |levels: Value| json!({"agentIdRiskLevels": levels, "clientApplications": {"includeAgentIdServicePrincipals": ["All"]}});
+        assert_eq!(what(risky(json!("high"))), Blocks::WhenRisky);
+        assert_eq!(what(risky(json!(["high"]))), Blocks::WhenRisky);
+        assert_eq!(what(risky(Value::Null)), Blocks::Always);
+        assert_eq!(what(json!({"userRiskLevels": [], "clientApplications": {"includeAgentIdServicePrincipals": ["All"]}})), Blocks::Always);
     }
 }

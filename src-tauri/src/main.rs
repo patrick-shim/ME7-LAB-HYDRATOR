@@ -24,11 +24,10 @@ fn use_parent_console() {
 }
 
 fn main() {
-    let mut args = std::env::args();
-    if args.nth(1).as_deref() == Some("cli") {
+    if let Some(command) = me7_lab_hydrator_lib::cli::command_in(std::env::args().skip(1).collect()) {
         #[cfg(windows)]
         use_parent_console();
-        std::process::exit(me7_lab_hydrator_lib::cli::main(args.collect()));
+        std::process::exit(me7_lab_hydrator_lib::cli::main(command));
     }
     me7_lab_hydrator_lib::run();
 }

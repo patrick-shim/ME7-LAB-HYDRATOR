@@ -297,7 +297,7 @@ async fn a_platform_windows_update_does_not_offer_is_asked_of_you_and_not_retrie
 
 #[tokio::test]
 async fn a_platform_windows_update_does_not_offer_comes_from_microsofts_signed_package() {
-    use super::ai_agents::{LocalAgents, MIN_PLATFORM, PLATFORM_KEY, PLATFORM_PACKAGE_URL};
+    use super::ai_agents::{LocalAgents, EVIDENCE_PLATFORM, PLATFORM_KEY, PLATFORM_PACKAGE_URL};
     let api = FakeApi::new();
     let journal = Journal::in_memory().unwrap();
     journal.set_output("abc123", "managedDeviceId", "dev1").unwrap();
@@ -312,7 +312,7 @@ async fn a_platform_windows_update_does_not_offer_comes_from_microsofts_signed_p
     let message = LocalAgents.apply(&ctx).await.unwrap();
     assert!(message.starts_with("Sign in to the lab VM once"), "the platform is no longer the gap: {message}");
     let script = api.calls_matching(Method::Put, "runCommands/")[0].clone().unwrap()["properties"]["source"]["script"].as_str().unwrap().to_owned();
-    assert!(script.contains(PLATFORM_PACKAGE_URL) && script.contains(&format!("[version]'{MIN_PLATFORM}'")) && !script.contains("__"), "{script}");
+    assert!(script.contains(PLATFORM_PACKAGE_URL) && script.contains(&format!("[version]'{EVIDENCE_PLATFORM}'")) && !script.contains("__"), "{script}");
     assert!(script.contains("Get-AuthenticodeSignature") && script.contains("O=Microsoft Corporation"), "runs the package only when Microsoft signed it");
     assert!(journal.output("abc123", PLATFORM_KEY).unwrap().unwrap().ends_with("|package"));
     assert_eq!(api.remaining(), 0);

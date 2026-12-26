@@ -1046,3 +1046,14 @@ async fn what_starts_a_billed_session_waits_for_yes_before_the_window_is_asked()
         assert_eq!(needs_yes(&endpoint, "exposure", action, &None, &[]).await.is_err(), asks, "{action:?}");
     }
 }
+
+#[test]
+fn a_command_without_cli_in_front_runs_and_only_no_command_opens_the_window() {
+    let asked = |words: &[&str]| super::command_in(words.iter().map(|w| w.to_string()).collect());
+    assert_eq!(asked(&["cli", "get", "--write"]).unwrap(), ["get", "--write"]);
+    assert_eq!(asked(&["get", "--write"]).unwrap(), ["get", "--write"]);
+    assert_eq!(asked(&["cli"]).unwrap(), Vec::<String>::new());
+    assert!(asked(&["--version"]).is_some());
+    assert_eq!(asked(&[]), None);
+    assert_eq!(asked(&["-psn_0_12345"]), None, "macOS may add this at a start from the Finder");
+}

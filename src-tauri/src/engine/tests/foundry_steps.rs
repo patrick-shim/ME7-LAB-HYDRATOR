@@ -214,7 +214,7 @@ async fn the_sample_agent_is_published_for_you_then_again_when_shared_with_the_o
     let Inspection::Done { evidence } = AgentPublish.inspect(&ctx).await.unwrap() else { panic!("published") };
     assert!(evidence.contains("for you"), "{evidence}");
     let reminders = journal.open_entries("abc123").unwrap();
-    assert!(matches!(&reminders[0].change, Change::Manual { undo_hint, .. } if undo_hint.contains("no way for an app to take a published agent back")));
+    assert!(matches!(&reminders[0].change, Change::Manual { undo_hint, .. } if undo_hint.contains("takes 'E7 Lab helpdesk abc123' out of Teams")));
     // Not chosen: the approval step has nothing to do.
     let approval = StepCtx { step_id: "agent-approval", ..ctx };
     assert!(matches!(AgentApproval.inspect(&approval).await.unwrap(), Inspection::Done { .. }));
@@ -758,4 +758,29 @@ async fn a_foundry_resource_deleted_while_the_app_waits_says_to_continue_later()
         .expect(Method::Get, "accounts/aif-e7lab-abc123", 200, deleting);
     let error = FoundryAccount.apply(&ctx).await.unwrap_err();
     assert!(error.contains("was deleted by Azure while the app waited for it") && error.contains("Continue hydrating"), "{error}");
+}
+
+/// An agent published for you alone is taken back by Dehydrate; one of the
+/// whole organization cannot be, and a refusal says where to remove it.
+#[tokio::test]
+async fn dehydrate_takes_back_what_was_published_for_you() {
+    use super::foundry::{unpublish, PUBLISHED_KEY};
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let lab = lab();
+    journal.set_output("abc123", PUBLISHED_KEY, "Tenant|sp|T_1|1.2.3").unwrap();
+    assert!(!unpublish(&api, &lab, &journal).await.unwrap());
+    journal.set_output("abc123", PUBLISHED_KEY, "Shared|sp|T_1|1.2.3").unwrap();
+    api.expect(Method::Post, "/agents/e7lab-abc123-helpdesk/microsoft365/unpublish?api-version=v1", 403, json!({"error": {"code": "Forbidden"}}));
+    assert!(unpublish(&api, &lab, &journal).await.is_err());
+    assert!(journal.output("abc123", PUBLISHED_KEY).unwrap().is_some(), "still published");
+
+    let api = FakeApi::lenient();
+    // As a lab from before 1.0.68 recorded it.
+    journal.record("abc123", "agent-publish", &Change::Manual { label: "Agent 'E7 Lab helpdesk abc123' in Teams and Microsoft 365 Copilot (you)".into(), undo_hint: "Microsoft offers no way for an app to take a published agent back.".into(), portal_url: "https://m365.cloud.microsoft".into() }).unwrap();
+    api.expect(Method::Post, "/microsoft365/unpublish?api-version=v1", 204, json!({}));
+    let mut teardown = super::teardown::Teardown::start(&journal, "abc123").unwrap();
+    teardown.undo(&lab, &api, &journal, &[], &mut |_| {}, super::teardown::Pass::Lab).await.unwrap();
+    assert!(teardown.report.removed.iter().any(|r| r.contains("in Teams and Microsoft 365 Copilot (you)")), "{:?}", teardown.report);
+    assert_eq!(journal.output("abc123", PUBLISHED_KEY).unwrap(), None);
 }

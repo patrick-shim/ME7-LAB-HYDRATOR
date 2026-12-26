@@ -56,6 +56,18 @@ use args::{check_usage, parse_args};
 use help::usage;
 use run::run;
 
+/// The command line in the program's arguments: what follows `cli`, or a
+/// command written without it. None opens the window. A forgotten `cli` must
+/// not: a script would open one window after the other.
+pub fn command_in(mut args: Vec<String>) -> Option<Vec<String>> {
+    let first = args.first()?.as_str();
+    if first == "cli" {
+        args.remove(0);
+        return Some(args);
+    }
+    (run::COMMANDS.contains(&first) || matches!(first, "help" | "--help" | "-h" | "/?" | "version" | "--version" | "-V")).then_some(args)
+}
+
 /// Entry point for `me7-lab-hydrator cli ...`. Returns the process exit code.
 pub fn main(args: Vec<String>) -> i32 {
     if args.first().is_some_and(|a| matches!(a.as_str(), "help" | "--help" | "-h" | "/?")) {

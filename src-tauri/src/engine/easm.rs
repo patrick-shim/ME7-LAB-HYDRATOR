@@ -420,8 +420,11 @@ impl Step for EasmDiscovery {
         if finished {
             let aside = outside_lab(ctx.api, &base, &seeds).await?;
             if !aside.is_empty() {
-                set_aside(ctx.api, &base, &aside).await?;
-                ctx.note(format!("Set aside {} assets EASM confirmed that are not the lab's: {}.", aside.len(), names(&aside)));
+                ctx.note(if set_aside(ctx.api, &base, &aside).await? {
+                    format!("Set aside {} assets EASM confirmed that are not the lab's: {}.", aside.len(), names(&aside))
+                } else {
+                    format!("Asked EASM to set aside {} assets it confirmed that are not the lab's: {}. It is still at it.", aside.len(), names(&aside))
+                });
             }
         }
         Ok(evidence(finished))
@@ -528,16 +531,50 @@ async fn outside_lab(api: &dyn Api, base: &str, seeds: &[String]) -> Result<Vec<
     Ok(split(&confirmed(api, base).await?, seeds).1)
 }
 
+/// How often, and how long, the app asks for the outcome of the tasks.
+const TASK_POLLS: u32 = 12;
+const TASK_POLL: std::time::Duration = std::time::Duration::from_millis(if cfg!(test) { 1 } else { 5000 });
+
 /// Dismisses each asset, so EASM no longer bills it. A discovery does not
 /// confirm a dismissed asset again.
-async fn set_aside(api: &dyn Api, base: &str, assets: &[Asset]) -> Result<(), String> {
+///
+/// EASM answers with a task and does the work after it: a task that failed is
+/// an error here, and one still running after [`TASK_POLLS`] looks at them all is left to it.
+/// True when every task finished.
+async fn set_aside(api: &dyn Api, base: &str, assets: &[Asset]) -> Result<bool, String> {
+    let mut tasks = vec![];
     for asset in assets {
         let filter = format!("kind = {} AND name = {}", quoted(&asset.kind), quoted(&asset.name));
-        api.call(Method::Post, &data_url(base, "/assets", &format!("filter={}", encode(&filter))), Some(json!({ "state": "dismissed" })))
+        let task = api
+            .call(Method::Post, &data_url(base, "/assets", &format!("filter={}", encode(&filter))), Some(json!({ "state": "dismissed" })))
             .await
             .map_err(|e| format!("Could not set aside {} in EASM: {e}", asset.name))?;
+        tasks.push((asset, task));
     }
-    Ok(())
+    let mut finished = true;
+    let mut looks = TASK_POLLS;
+    for (asset, mut task) in tasks {
+        let id = text(&task, "/id");
+        while looks > 0 && !id.is_empty() && matches!(text(&task, "/state").as_str(), "pending" | "running" | "paused") {
+            looks -= 1;
+            tokio::time::sleep(TASK_POLL).await;
+            // A read that fails says nothing about the work: the next look at the assets does.
+            task = api.get(&data_url(base, &format!("/tasks/{}", encode(&id)), "")).await.unwrap_or_default();
+        }
+        match text(&task, "/state").as_str() {
+            "failed" | "incomplete" => {
+                let why = text(&task, "/reason");
+                return Err(if why.is_empty() {
+                    format!("EASM did not set aside {}. Try again in a few minutes.", asset.name)
+                } else {
+                    format!("EASM did not set aside {} ({why}). Try again in a few minutes.", asset.name)
+                });
+            }
+            "complete" | "warning" => {}
+            _ => finished = false,
+        }
+    }
+    Ok(finished)
 }
 
 /// Sets aside what EASM confirmed that is not the lab's (the panel's button).

@@ -273,6 +273,16 @@ async fn undo_for_dehydrate(lab: &LabContext, api: &dyn Api, journal: &Journal, 
             // Keep the entry open so the next dehydrate retries the delete.
             Err(e) => Err(format!("Could not delete '{}' yet ({e}). Dehydrate again to retry.", super::steps::edr_policy_name(&lab.lab_id))),
         },
+        // Published for you alone: taken back before the agent itself goes.
+        // Records from before 1.0.68 say that this cannot be done.
+        (Change::Manual { label, portal_url, .. }, "agent-publish") if foundry::published_for_you(label) => match foundry::unpublish(api, lab, journal).await {
+            Ok(true) => Ok(UndoOutcome::Removed),
+            Ok(false) => Ok(UndoOutcome::Manual(foundry::unpublish_hint(&lab.lab_id), portal_url.clone())),
+            Err(e) => {
+                crate::activitylog::write(&lab.lab_id, "error", &entry.step_id, &format!("Dehydrate: Microsoft did not take the published agent back: {e}"));
+                Ok(UndoOutcome::Manual(foundry::unpublish_hint(&lab.lab_id), portal_url.clone()))
+            }
+        },
         // Labs recorded before 0.3.21 carry an older wording.
         (Change::Manual { portal_url, .. }, "defender-portal") => Ok(UndoOutcome::Manual(secops::DEFENDER_PORTAL_UNDO.into(), portal_url.clone())),
         // Juice Shop's DNS records keep working while its home stays.

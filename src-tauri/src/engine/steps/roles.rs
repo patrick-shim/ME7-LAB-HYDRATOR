@@ -33,13 +33,50 @@ async fn role_definition_id(api: &dyn Api, display_name: &str) -> Result<Option<
     Ok(find_one(api, &url).await?.map(|d| field(&d, "id")))
 }
 
+/// A role the principal holds now.
+struct Held {
+    /// Set when it was only activated from an eligible assignment, which
+    /// lasts hours: when it ends (RFC 3339).
+    until: Option<String>,
+}
+
+impl Held {
+    /// When an activation ends, such as "2026-12-26 18:00 UTC".
+    fn ends(&self) -> Option<String> {
+        let until = self.until.as_deref()?;
+        let at = chrono::DateTime::parse_from_rfc3339(until).map(|t| t.with_timezone(&chrono::Utc).format("%Y-%m-%d %H:%M UTC").to_string());
+        Some(at.unwrap_or_else(|_| until.to_owned()))
+    }
+}
+
+fn ends_at(roles: &[String]) -> String {
+    format!("Only activated for a while, each ends at the time shown: {}.", roles.join("; "))
+}
+
 /// Whether the principal holds the role in the whole tenant: a role held
 /// for one administrative unit only does not let the lab's steps through.
-async fn has_active_role(api: &dyn Api, principal: &str, role: &str) -> Result<bool, String> {
+async fn active_role(api: &dyn Api, principal: &str, role: &str) -> Result<Option<Held>, String> {
     let url = format!(
         "{GRAPH}/v1.0/roleManagement/directory/roleAssignmentSchedules?$filter=principalId%20eq%20'{principal}'%20and%20roleDefinitionId%20eq%20'{role}'"
     );
-    Ok(api.list(&url).await?.iter().any(|held| matches!(field(held, "directoryScopeId").as_str(), "/" | "")))
+    let ends = |held: &Value| held.pointer("/scheduleInfo/expiration/endDateTime").and_then(Value::as_str).map(str::to_owned);
+    let now = chrono::Utc::now();
+    let held: Vec<Held> = api
+        .list(&url)
+        .await?
+        .iter()
+        .filter(|held| matches!(field(held, "directoryScopeId").as_str(), "/" | ""))
+        // One that ended but is listed still is not held.
+        .filter(|held| ends(held).and_then(|e| chrono::DateTime::parse_from_rfc3339(&e).ok()).is_none_or(|e| e > now))
+        .map(|held| Held { until: field(held, "assignmentType").eq_ignore_ascii_case("Activated").then(|| ends(held).unwrap_or_default()).filter(|e| !e.is_empty()) })
+        .collect();
+    // An assignment next to an activation is the one that lasts.
+    let lasting = held.iter().position(|h| h.until.is_none()).unwrap_or(0);
+    Ok(held.into_iter().nth(lasting))
+}
+
+async fn has_active_role(api: &dyn Api, principal: &str, role: &str) -> Result<bool, String> {
+    Ok(active_role(api, principal, role).await?.is_some())
 }
 
 #[async_trait]
@@ -57,21 +94,25 @@ impl Step for DirectoryRoles {
 
     async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
         let mut needed = Vec::new();
+        let mut short = Vec::new();
         for persona in selected_personas(ctx) {
             let principal = ctx.output(&format!("user:{}", persona.alias))?;
             for role in persona.directory_roles {
                 let Some(role_id) = role_definition_id(ctx.api, role).await? else { continue };
-                let ok = match &principal {
-                    Some(p) => has_active_role(ctx.api, p, &role_id).await?,
-                    None => false,
+                let held = match &principal {
+                    Some(p) => active_role(ctx.api, p, &role_id).await?,
+                    None => None,
                 };
-                if !ok {
-                    needed.push(format!("{role} → {}", upn(ctx, persona)));
+                match held {
+                    None => needed.push(format!("{role} → {}", upn(ctx, persona))),
+                    Some(held) => short.extend(held.ends().map(|at| format!("{role} → {} ({at})", upn(ctx, persona)))),
                 }
             }
         }
         Ok(if needed.is_empty() {
-            Inspection::Done { evidence: "All persona roles are active.".into() }
+            Inspection::Done {
+                evidence: if short.is_empty() { "All persona roles are active.".into() } else { format!("All persona roles are active. {} Continue hydrating assigns them again after that.", ends_at(&short)) },
+            }
         } else {
             Inspection::Needed { changes: needed }
         })
@@ -276,18 +317,26 @@ impl Step for OperatorRoles {
         let me = Self::me(ctx).await?;
         let mut needed = vec![];
         let mut held = vec![];
+        let mut short = vec![];
         for role in OPERATOR_ROLES {
-            match role_definition_id(ctx.api, role).await? {
-                None => held.push(format!("{role} (not offered in this tenant, skipped)")),
-                Some(id) if has_active_role(ctx.api, &me, &id).await? => held.push(format!("{role} (already held)")),
-                Some(_) => needed.push(format!("Assign {role} to you")),
+            let Some(id) = role_definition_id(ctx.api, role).await? else {
+                held.push(format!("{role} (not offered in this tenant, skipped)"));
+                continue;
+            };
+            match active_role(ctx.api, &me, &id).await? {
+                Some(has) => {
+                    held.push(format!("{role} (already held)"));
+                    short.extend(has.ends().map(|at| format!("{role} ({at})")));
+                }
+                None => needed.push(format!("Assign {role} to you")),
             }
         }
         if !Self::owns_subscription(ctx, &me).await? {
             needed.push("Owner on the lab subscription (the lab's Azure resources, their role assignments and Perception need it; Global Administrator does not include Azure access)".into());
         }
         Ok(if needed.is_empty() {
-            Inspection::Done { evidence: format!("You hold every role the lab needs: {}; Owner on the subscription.", held.join(", ")) }
+            let all = format!("You hold every role the lab needs: {}; Owner on the subscription.", held.join(", "));
+            Inspection::Done { evidence: if short.is_empty() { all } else { format!("{all} {}", ends_at(&short)) } }
         } else {
             Inspection::Needed { changes: needed }
         })

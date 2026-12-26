@@ -108,5 +108,7 @@
  "The apps' network in {0} lets nothing out but what Azure needs to start them and connections to {1}.",
  "Still missing (the step 'Give Perception's agents the access setup leaves out' grants it): {0}.",
  "After the lab workspace is deleted, check Defender portal > Settings > Microsoft Sentinel > Workspaces: if it still lists the lab workspace, select it and choose Disconnect workspace. The app cannot read or change this connection.",
- "Defender portal > System > Settings > Microsoft Sentinel > Workspaces: the lab workspace must show Primary. If another workspace is Primary, Perception still runs, but agents that read the data lake use that workspace."
+ "Defender portal > System > Settings > Microsoft Sentinel > Workspaces: the lab workspace must show Primary. If another workspace is Primary, Perception still runs, but agents that read the data lake use that workspace.",
+ "Entra diagnostic setting exists.",
+ "Microsoft offers no way for an app to take a published agent back. Dehydrate deletes the agent itself, so '{0}' stops answering. To take it out of your own list: Microsoft 365 Copilot > Agents > '{1}' > Remove, and in Teams: Apps > Manage your apps > '{2}' > Remove."
 ]

@@ -114,3 +114,32 @@ async fn a_pim_setting_the_app_cannot_meet_is_said_once_with_where_to_change_it(
     assert!(message.starts_with("Granted 1 role assignment"), "{message}");
     assert_eq!(api.remaining(), 0);
 }
+
+/// A role activated for some hours is held now, and the step says when it
+/// ends; one that ended but is listed still is not held.
+#[tokio::test]
+async fn a_role_that_is_only_activated_says_when_it_ends() {
+    let end = |hours: i64| (chrono::Utc::now() + chrono::Duration::hours(hours)).to_rfc3339();
+    let held = |kind: &str, hours: i64| json!({"id": kind, "directoryScopeId": "/", "assignmentType": kind, "scheduleInfo": {"expiration": {"type": "afterDateTime", "endDateTime": end(hours)}}});
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    api.expect(Method::Get, "/me", 200, json!({"id": "me1"}))
+        .expect(Method::Get, "Billing+Administrator", 200, json!({"value": [{"id": "billing"}]}))
+        .expect(Method::Get, "roleAssignmentSchedules", 200, json!({"value": [held("Activated", 4)]}))
+        .expect(Method::Get, "Security+Administrator", 200, json!({"value": [{"id": "sec"}]}))
+        .expect(Method::Get, "roleAssignmentSchedules", 200, json!({"value": [held("Activated", 4), held("Assigned", 5000)]}))
+        .expect(Method::Get, "'AI+Administrator", 200, json!({"value": []}))
+        .expect(Method::Get, "Agent+ID+Administrator", 200, json!({"value": []}))
+        .expect(Method::Get, "roleAssignments", 200, json!({"value": [{"properties": {"scope": "/subscriptions/22222222-2222-2222-2222-222222222222", "roleDefinitionId": "/providers/x/roleDefinitions/8e3af657-a8ff-443c-a75c-2fe8c4bcb635"}}]}));
+    let ctx = StepCtx { lab: &lab(), api: &api, journal: &journal, step_id: "operator-roles" };
+    let Inspection::Done { evidence } = OperatorRoles.inspect(&ctx).await.unwrap() else { panic!("held now") };
+    assert!(evidence.contains("shown: Billing Administrator (20") && evidence.ends_with(" UTC)."), "{evidence}");
+    api.expect(Method::Get, "/me", 200, json!({"id": "me1"}))
+        .expect(Method::Get, "Billing+Administrator", 200, json!({"value": [{"id": "billing"}]}))
+        .expect(Method::Get, "roleAssignmentSchedules", 200, json!({"value": [held("Activated", -1)]}))
+        .expect(Method::Get, "Security+Administrator", 200, json!({"value": []}))
+        .expect(Method::Get, "'AI+Administrator", 200, json!({"value": []}))
+        .expect(Method::Get, "Agent+ID+Administrator", 200, json!({"value": []}))
+        .expect(Method::Get, "roleAssignments", 200, json!({"value": [{"properties": {"scope": "/subscriptions/22222222-2222-2222-2222-222222222222", "roleDefinitionId": "/providers/x/roleDefinitions/8e3af657-a8ff-443c-a75c-2fe8c4bcb635"}}]}));
+    assert!(matches!(OperatorRoles.inspect(&ctx).await.unwrap(), Inspection::Needed { changes } if changes == ["Assign Billing Administrator to you"]));
+}
