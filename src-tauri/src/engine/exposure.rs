@@ -78,6 +78,9 @@ pub struct HostRow {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RunRow {
+    /// A run of Protect web app.
+    #[serde(skip)]
+    pub protects: bool,
     pub id: String,
     pub name: String,
     /// notStarted, running, succeeded or failed.
@@ -116,6 +119,8 @@ pub(super) fn session_row(session: &Value) -> RunRow {
     let mut row = RunRow {
         no_report: false,
         holds: false,
+        // Perception names a session after the playbook and its target.
+        protects: super::playbooks::of_playbook(session, PROTECT, playbook_title(PROTECT)),
         id: text(session, "/id"),
         name: text(session, "/displayName"),
         status: text(session, "/status"),
@@ -194,8 +199,11 @@ const NO_ANSWER: &str = "Microsoft did not answer in time. Choose Read again.";
 /// The host a session was started on, with the session; none for a session
 /// that tests no host.
 async fn target(api: &dyn Api, session: Value) -> Result<Option<(String, RunRow)>, ApiError> {
-    let Some(inputs) = api.get_opt(&format!("{GRAPH}/{SESSIONS}/{}/inputs", text(&session, "/id"))).await? else { return Ok(None) };
-    let host = inputs.get("value").and_then(Value::as_array).into_iter().flatten().find(|i| text(i, "/kind") == "target").map(|i| text(i, "/value"));
+    let inputs = match api.list(&format!("{GRAPH}/{SESSIONS}/{}/inputs", text(&session, "/id"))).await {
+        Err(ApiError::NotFound(_)) => return Ok(None),
+        inputs => inputs?,
+    };
+    let host = inputs.iter().find(|i| text(i, "/kind") == "target").map(|i| text(i, "/value"));
     Ok(host.map(|h| (h.trim().trim_end_matches('/').trim_start_matches("https://").to_ascii_lowercase(), session_row(&session))))
 }
 
@@ -208,10 +216,10 @@ struct Sessions {
     incomplete: bool,
 }
 
-/// Perception's recent sessions, newest first.
+/// Perception's recent sessions, newest first. A page can hold fewer than
+/// asked for while more follow.
 async fn recent_sessions(api: &dyn Api) -> Result<Vec<Value>, ApiError> {
-    let page = api.get(&format!("{GRAPH}/{SESSIONS}?$top={RECENT}")).await?;
-    let mut sessions: Vec<Value> = page.get("value").and_then(Value::as_array).cloned().ok_or_else(|| ApiError::Failed("Perception's answer held no list of sessions.".into()))?;
+    let mut sessions = api.list_until(&format!("{GRAPH}/{SESSIONS}?$top={RECENT}"), RECENT).await?;
     sessions.sort_by_key(|s| std::cmp::Reverse(text(s, "/createdDateTime")));
     sessions.truncate(RECENT);
     Ok(sessions)
@@ -244,8 +252,8 @@ async fn last_sessions(api: &dyn Api, sessions: Vec<Value>, hosts: &[String]) ->
 /// Perception can call a run done whose test never began, and leaves only its
 /// own short summary of it then.
 pub(super) async fn without_report(api: &dyn Api, id: &str) -> Result<bool, ApiError> {
-    let outputs = api.get(&format!("{GRAPH}/{SESSIONS}/{id}/outputs")).await?;
-    Ok(outputs.get("value").and_then(Value::as_array).is_some_and(|left| left.iter().all(|one| text(one, "/kind") == "summary")))
+    let outputs = api.list(&format!("{GRAPH}/{SESSIONS}/{id}/outputs")).await?;
+    Ok(outputs.iter().all(|one| text(one, "/kind") == "summary"))
 }
 
 /// The session as its agents left it, and whether it left a report. False
@@ -284,7 +292,7 @@ async fn waf_summary(api: &dyn Api, lab: &LabContext) -> Option<(String, bool)> 
 
 /// A Protect web app run that did its work to the end.
 fn protected(run: &RunRow) -> bool {
-    run.name == playbook_title(PROTECT) && run.status == "succeeded" && !run.no_report
+    run.protects && run.status == "succeeded" && !run.no_report
 }
 
 /// Everything the panel shows. Reads only.
@@ -520,7 +528,7 @@ pub fn lines(view: &ExposureView) -> Vec<String> {
         let state = if d.state.is_empty() { "not run yet" } else { d.state.as_str() };
         out.push(format!("DISCOVERY {state} (submitted {}, completed {})", or_dash(&d.submitted), or_dash(&d.completed)));
         if let Some(n) = d.billable {
-            out.push(format!("BILLED BY EASM {n} assets (US$0.011 each a day after the 30-day trial)"));
+            out.push(format!("BILLED BY EASM {n} assets in its newest daily count (US$0.011 each a day after the 30-day trial)"));
         }
         for asset in &d.outside {
             out.push(format!("NOT THE LAB'S {} {} (billed until set aside: exposure --action set-aside)", asset.kind, asset.name));

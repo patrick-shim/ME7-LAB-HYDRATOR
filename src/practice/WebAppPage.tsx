@@ -308,7 +308,7 @@ export function Hosts({ exposure, locked, why, onPrepare, onHydrate, onError }: 
       <div><span>{t("Last discovery")}</span><strong>{discovery.value}</strong><small>{discovery.note}</small></div>
       <div><span>{t("Web hosts")}</span><strong>{view.hosts.length}</strong><small>{t("{count} found by EASM", { count: view.hosts.filter(h => h.seen).length })}</small></div>
       <div><span>{t("Not the lab's")}</span><strong>{outside}</strong><small>{outside > 0 ? t("Billed until set aside") : t("Nothing to set aside")}</small></div>
-      <div><span>{t("Billed by EASM")}</span><strong>{view.discovery?.billable ?? "–"}</strong><small>{t("US$0.011 each a day, after the first 30 days")}</small></div>
+      <div><span>{t("Billed by EASM")}</span><strong>{view.discovery?.billable ?? "–"}</strong><small>{t("In its newest daily count. US$0.011 each a day after the first 30 days.")}</small></div>
     </div>}
     {found.length > 0 && <div className="notice turn" role="status"><Icon name="sparkle" size={17} /><div>
       {t("Defender EASM found a host nobody has tested yet: {hosts}. Choose Get it ready to test in its row; the steps show how to prove that you own it.", { hosts: found.map(h => h.host).join(", ") })}

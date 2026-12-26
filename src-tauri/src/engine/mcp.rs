@@ -403,14 +403,8 @@ async fn gateway_endpoint(ctx: &StepCtx<'_>) -> Result<Option<String>, String> {
 async fn other_gateways(ctx: &StepCtx<'_>) -> Vec<String> {
     let url = format!("{}/subscriptions/{}/providers/Microsoft.ApiManagement/aigateways?{GATEWAY_API}", crate::api::ARM, ctx.lab.subscription_id);
     let own = gateway_name(&ctx.lab.lab_id, &ctx.lab.tenant_id);
-    match ctx.api.get_opt(&url).await {
-        Ok(Some(list)) => list
-            .get("value")
-            .and_then(Value::as_array)
-            .map(|all| all.iter().map(|g| text(g, "/name")).filter(|n| !n.is_empty() && !n.eq_ignore_ascii_case(&own)).collect())
-            .unwrap_or_default(),
-        _ => Vec::new(),
-    }
+    let all = ctx.api.list(&url).await.unwrap_or_default();
+    all.iter().map(|g| text(g, "/name")).filter(|n| !n.is_empty() && !n.eq_ignore_ascii_case(&own)).collect()
 }
 
 fn shared_allowance(others: &[String]) -> Option<String> {

@@ -72,17 +72,33 @@ async fn a_protect_run_that_left_the_waf_as_it_was_says_so() {
         api.expect(Method::Get, "FrontDoorWebApplicationFirewallPolicies", 200, policy);
         exposure::view(&api, &lab, None).await
     };
-    let unchanged = read("Protect web app", "artifact", policy("Detection", json!([]))).await;
+    let unchanged = read("Protect web app - juice-waf.contoso.com", "artifact", policy("Detection", json!([]))).await;
     assert!(unchanged.hosts[1].waf_unchanged && !unchanged.hosts[0].waf_unchanged, "{:?}", unchanged.hosts);
     assert!(exposure::lines(&unchanged).iter().any(|l| l.starts_with("WAF UNCHANGED juice-waf.contoso.com")));
     for other in [
-        read("Protect web app", "artifact", policy("Detection", json!([{ "name": "r1" }]))).await,
-        read("Protect web app", "artifact", policy("Prevention", json!([]))).await,
-        read("Protect web app", "summary", policy("Detection", json!([]))).await,
-        read("Run web pen test", "artifact", policy("Detection", json!([]))).await,
+        read("Protect web app - juice-waf.contoso.com", "artifact", policy("Detection", json!([{ "name": "r1" }]))).await,
+        read("Protect web app - juice-waf.contoso.com", "artifact", policy("Prevention", json!([]))).await,
+        read("Protect web app - juice-waf.contoso.com", "summary", policy("Detection", json!([]))).await,
+        read("Run web pen test - juice-waf.contoso.com", "artifact", policy("Detection", json!([]))).await,
     ] {
         assert!(!other.hosts[1].waf_unchanged, "{:?}", other.hosts[1]);
     }
+}
+
+/// Microsoft Graph gives the sessions and what they left in pages of its own
+/// size: a report on a later page is a report.
+#[tokio::test]
+async fn sessions_and_their_outputs_are_read_past_the_first_page() {
+    let api = FakeApi::lenient();
+    let more = |to: &str| format!("https://graph.microsoft.com/beta/{to}");
+    api.expect(Method::Get, "agenticSecurity/sessions?$top=15", 200, json!({ "value": [], "@odata.nextLink": more("sessions-2") }));
+    api.expect(Method::Get, "beta/sessions-2", 200, json!({ "value": [{ "id": "s-1", "displayName": "Run web pen test - juice.contoso.com", "status": "succeeded", "createdDateTime": "2026-12-26T10:25:37Z" }] }));
+    api.expect(Method::Get, "sessions/s-1/inputs", 200, json!({ "value": [{ "kind": "target", "value": "juice.contoso.com" }] }));
+    api.expect(Method::Get, "sessions/s-1/outputs", 200, json!({ "value": [{ "id": "a", "kind": "summary" }], "@odata.nextLink": more("outputs-2") }));
+    api.expect(Method::Get, "beta/outputs-2", 200, json!({ "value": [{ "id": "b", "kind": "artifact" }] }));
+    let view = exposure::view(&api, &exposure_lab(), None).await;
+    let run = view.hosts[0].last_run.as_ref().expect("the run on the second page");
+    assert!(run.status == "succeeded" && !run.no_report, "{run:?}");
 }
 
 /// Answers what is scripted, and never answers an address that holds `silent`.

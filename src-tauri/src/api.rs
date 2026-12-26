@@ -234,6 +234,11 @@ pub trait Api: Send + Sync {
     /// pages. A list that cannot be read to its end is an error, never a
     /// shorter list: callers take what is not in it as gone.
     async fn list(&self, url: &str) -> Result<Vec<Value>, ApiError> {
+        self.list_until(url, usize::MAX).await
+    }
+
+    /// As [`Api::list`], but asks for no further page once it has `enough`.
+    async fn list_until(&self, url: &str, enough: usize) -> Result<Vec<Value>, ApiError> {
         let origin = origin_of(url);
         let mut next = Some(url.to_owned());
         let mut items = Vec::new();
@@ -251,6 +256,9 @@ pub trait Api: Send + Sync {
             next = page.get("@odata.nextLink").or_else(|| page.get("nextLink")).and_then(Value::as_str).filter(|link| !link.is_empty()).map(str::to_owned);
             if next.as_deref().is_some_and(|link| origin_of(link) != origin) {
                 return Err(ApiError::failed("The list continues at another address, so the app could not read all of it."));
+            }
+            if items.len() >= enough {
+                break;
             }
         }
         Ok(items)
