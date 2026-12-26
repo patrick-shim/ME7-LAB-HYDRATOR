@@ -1156,3 +1156,49 @@ async fn an_ended_sign_in_is_never_said_as_a_missing_permission() {
         assert!(!said.contains("Set up this tenant again") && !said.contains("Permission required"), "{said}");
     }
 }
+
+/// The setting being there is not enough: it has to send the lab's logs, to
+/// the lab's workspace. Other logs you turned on in it stay on.
+#[tokio::test]
+async fn an_entra_log_setting_that_no_longer_sends_is_put_right() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let lab = lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "entra-diagnostics" };
+    ctx.set_output("workspaceId", "/subscriptions/x/workspaces/ws").unwrap();
+    let setting = |workspace: &str, audit: bool| json!({"properties": {"workspaceId": workspace, "logs": [
+        {"category": "AuditLogs", "enabled": audit}, {"category": "SignInLogs", "enabled": true},
+        {"category": "NonInteractiveUserSignInLogs", "enabled": true}, {"category": "ServicePrincipalSignInLogs", "enabled": true},
+        {"category": "RiskyUsers", "enabled": true}]}});
+    api.expect(Method::Get, "diagnosticSettings/", 404, json!({})).expect(Method::Put, "diagnosticSettings/", 200, json!({}));
+    steps::EntraDiagnostics.apply(&ctx).await.unwrap();
+    api.expect(Method::Get, "diagnosticSettings/", 200, setting("/SUBSCRIPTIONS/x/workspaces/ws", true));
+    assert!(matches!(steps::EntraDiagnostics.inspect(&ctx).await.unwrap(), Inspection::Done { .. }));
+    api.expect(Method::Get, "diagnosticSettings/", 200, setting("/subscriptions/x/workspaces/other", false));
+    let Inspection::Needed { changes } = steps::EntraDiagnostics.inspect(&ctx).await.unwrap() else { panic!("sends elsewhere") };
+    assert!(changes.len() == 2 && changes[0].contains("Stream AuditLogs to"), "{changes:?}");
+    api.expect(Method::Get, "diagnosticSettings/", 200, setting("/subscriptions/x/workspaces/other", false)).expect(Method::Put, "diagnosticSettings/", 200, json!({}));
+    steps::EntraDiagnostics.apply(&ctx).await.unwrap();
+    let sent = api.calls_matching(Method::Put, "diagnosticSettings/")[1].clone().unwrap();
+    assert_eq!(sent["properties"]["workspaceId"], "/subscriptions/x/workspaces/ws");
+    assert_eq!(sent["properties"]["logs"].as_array().unwrap().len(), 5, "RiskyUsers stays: {sent}");
+}
+
+/// The policy alone keeps no prompt evidence on an older Defender.
+#[tokio::test]
+async fn the_ai_protection_step_says_when_defender_is_too_old_for_prompt_evidence() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let mut lab = lab();
+    lab.options.include_vm = true;
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "defender-ai-protection" };
+    ctx.set_output("groupId", "g1").unwrap();
+    ctx.set_output("managedDeviceId", "d1").unwrap();
+    let policy = json!({"value": [{"id": "p1", "name": super::ai_agents::protection_policy_name("abc123"), "assignments": [{"target": {"groupId": "g1"}}]}]});
+    for (platform, engine, old) in [("4.18.26090.9", "1.1.26100.4", true), ("4.18.26100.7", "1.1.26090.1", true), ("4.18.26110.2", "1.1.26110.1", false)] {
+        api.expect(Method::Get, "configurationPolicies", 200, policy.clone())
+            .expect(Method::Get, "windowsProtectionState", 200, json!({"antiMalwareVersion": platform, "engineVersion": engine, "signatureVersion": "1.455.1.0"}));
+        let Inspection::Done { evidence } = super::ai_agents::DefenderAiProtection.inspect(&ctx).await.unwrap() else { panic!("assigned") };
+        assert_eq!(evidence.contains("keeps no prompt evidence yet"), old, "{platform} {engine}: {evidence}");
+    }
+}

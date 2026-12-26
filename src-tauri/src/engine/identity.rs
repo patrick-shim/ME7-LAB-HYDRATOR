@@ -1055,6 +1055,8 @@ pub fn stale_sensors(sensors: &[Value], lab_id: &str, current: &str) -> Vec<Stri
 
 const SENSORS_URL: &str = "/v1.0/security/identities/sensors";
 const CANDIDATES_URL: &str = "/v1.0/security/identities/sensorCandidates";
+/// What Microsoft asks of a server before it offers it for sensor v3.
+const SENSOR_NEEDS: &str = "It needs Windows Server's cumulative update of September 2026 or later: if the server is older, run Windows Update on it.";
 const SENSOR_SCOPE: &str = "SecurityIdentitiesSensors.ReadWrite.All";
 
 /// What the app asks you to do when it may not activate or read the sensor.
@@ -1300,6 +1302,8 @@ impl IdentitySensor {
             return Err(sensor_guide(&computer));
         }
         let mut asked = false;
+        // Why the server cannot be activated yet, for the waiting line.
+        let mut held_up = String::new();
         let started = tokio::time::Instant::now();
         let mut said_at = 0;
         loop {
@@ -1323,7 +1327,17 @@ impl IdentitySensor {
             // Not there, or there and not running: activated once, as soon as
             // Defender for Identity offers the server for it.
             if !asked {
-                let candidates = ctx.api.list(&format!("{GRAPH}{CANDIDATES_URL}")).await.unwrap_or_default();
+                let candidates = match ctx.api.list(&format!("{GRAPH}{CANDIDATES_URL}")).await {
+                    Ok(list) => {
+                        held_up = if listed { String::new() } else { format!("Defender for Identity does not offer {computer} for activation yet. {SENSOR_NEEDS}") };
+                        list
+                    }
+                    Err(ApiError::Permission(_)) if !listed => return Self::without_api(ctx, &computer).await,
+                    Err(e) => {
+                        held_up = format!("Defender for Identity did not say which servers it can activate ({}).", super::errors::readable_message(&e.to_string()).trim_end_matches('.'));
+                        vec![]
+                    }
+                };
                 let candidate = candidates.iter().find(|c| {
                     let name = text(c, "/computerDnsName").to_ascii_lowercase();
                     name == computer || name.starts_with(&format!("{computer}."))
@@ -1332,6 +1346,7 @@ impl IdentitySensor {
                     match ctx.api.call(Method::Post, &format!("{GRAPH}{CANDIDATES_URL}/activate"), Some(json!({ "serverIds": [text(candidate, "/id")] }))).await {
                         Ok(_) => {
                             asked = true;
+                            held_up.clear();
                             ctx.note(format!("Activated Defender for Identity's sensor on {computer}. The first activation in a tenant can take up to an hour to show as running."));
                         }
                         // Listed already: it may be starting by itself.
@@ -1350,13 +1365,15 @@ impl IdentitySensor {
             }
             if minute >= said_at + 5 {
                 said_at = minute;
-                ctx.note(format!("Waiting for Defender for Identity's sensor on {computer} to run ({minute} min so far, up to {SENSOR_WAIT})…"));
+                let waiting = format!("Waiting for Defender for Identity's sensor on {computer} to run ({minute} min so far, up to {SENSOR_WAIT})…");
+                ctx.note(if held_up.is_empty() { waiting } else { format!("{waiting} {held_up}") });
             }
             super::stop::pause(&ctx.lab.lab_id, timing::WATCH).await?;
         }
-        Err(format!(
+        let late = format!(
             "Defender for Identity's sensor on {computer} is not running after {SENSOR_WAIT} minutes. Check it in the Defender portal (Settings > Identities > Sensors), then choose Continue hydrating: the app picks up where it left off."
-        ))
+        );
+        Err(if held_up.is_empty() { late } else { format!("{late} {held_up}") })
     }
 }
 

@@ -334,6 +334,12 @@ describe("translations", () => {
       text: "Ask a subscription Owner to add admin@contoso.com as Owner (Azure portal > Subscriptions > Visual Studio Enterprise > Access control (IAM) > Add role assignment > Owner), or choose another subscription on Connect, then choose Re-check.",
       gone: ["Ask a subscription Owner", "or choose another", "Re-check"],
     },
+    // Why the sensor does not run yet, after the wait and after the step gave up.
+    { text: "Waiting for Defender for Identity's sensor on ME7-DC01 to run (5 min so far, up to 75)… Defender for Identity does not offer ME7-DC01 for activation yet. It needs Windows Server's cumulative update of September 2026 or later: if the server is older, run Windows Update on it.", gone: ["Waiting for", "does not offer", "It needs Windows"] },
+    { text: "Defender for Identity's sensor on ME7-DC01 is not running after 75 minutes. Check it in the Defender portal (Settings > Identities > Sensors), then choose Continue hydrating: the app picks up where it left off. Defender for Identity does not offer ME7-DC01 for activation yet. It needs Windows Server's cumulative update of September 2026 or later: if the server is older, run Windows Update on it.", gone: ["is not running", "picks up", "does not offer", "It needs Windows"] },
+    // Roles held only for a while.
+    { text: "All persona roles are active. Only activated for a while, each ends at the time shown: Security Administrator → user1@contoso.com (2026-12-26 18:00 UTC). Continue hydrating assigns them again after that.", gone: ["All persona", "Only activated", "after that"] },
+    { text: "You hold every role the lab needs: Security Administrator (already held), Billing Administrator (already held); Owner on the subscription. Only activated for a while, each ends at the time shown: Security Administrator (2026-12-26 18:00 UTC); Billing Administrator (2026-12-26 19:00 UTC).", gone: ["You hold", "Only activated", "already held"] },
     // A result that is a list, closed before the word for checking it.
     {
       text: "Billing Administrator: already held; Security Administrator: assigned for 30 days; AI Administrator: not offered in this tenant; Owner on the subscription: assigned. Verifying…",

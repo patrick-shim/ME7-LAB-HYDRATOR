@@ -136,3 +136,72 @@ async fn a_conflict_on_activation_is_only_done_when_the_tenant_says_so() {
         assert_eq!(super::gsa::GsaTenant.apply(&ctx).await.is_ok(), done, "{then}");
     }
 }
+
+/// Enabled is not enough: Microsoft gives a profile to assigned users only.
+#[tokio::test]
+async fn an_enabled_profile_nobody_is_assigned_to_is_not_done_and_gets_the_lab_group() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_output("abc123", "groupId", "g1").unwrap();
+    let lab = lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "gsa-profiles" };
+    let profiles = json!({"value": [
+        {"id": "p1", "name": "Microsoft profile", "state": "enabled", "trafficForwardingType": "m365", "associations": [], "servicePrincipal": {"id": "sp1"}},
+        {"id": "p2", "name": "Internet profile", "state": "enabled", "trafficForwardingType": "internet", "associations": [], "servicePrincipal": {"id": "sp2"}},
+        {"id": "p3", "name": "Private profile", "state": "disabled", "trafficForwardingType": "private", "servicePrincipal": {"id": "sp3"}},
+    ]});
+    let expect = |to_internet: serde_json::Value| {
+        api.expect(Method::Get, "forwardingProfiles", 200, profiles.clone())
+            .expect(Method::Get, "servicePrincipals/sp1?", 200, json!({"id": "sp1", "appRoleAssignmentRequired": false}))
+            .expect(Method::Get, "servicePrincipals/sp1/appRoleAssignedTo", 200, json!({"value": []}))
+            .expect(Method::Get, "servicePrincipals/sp2?", 200, json!({"id": "sp2", "appRoleAssignmentRequired": true}))
+            .expect(Method::Get, "servicePrincipals/sp2/appRoleAssignedTo", 200, json!({"value": to_internet}));
+    };
+    expect(json!([{"id": "a0", "principalId": "someone-else"}]));
+    let Inspection::Needed { changes } = super::gsa::GsaProfiles.inspect(&ctx).await.unwrap() else { panic!("the lab's users do not get the Internet profile") };
+    assert!(changes.len() == 1 && changes[0].starts_with("Assign Internet profile to "), "{changes:?}");
+    expect(json!([{"id": "a0", "principalId": "someone-else"}]));
+    api.expect(Method::Get, "servicePrincipals/sp2?$select=id,appRoles", 200, json!({"id": "sp2", "appRoles": [{"id": "role-app", "allowedMemberTypes": ["Application"]}, {"id": "role-user", "isEnabled": true, "allowedMemberTypes": ["User"]}]}))
+        .expect(Method::Post, "servicePrincipals/sp2/appRoleAssignedTo", 201, json!({"id": "a1"}));
+    let said = super::gsa::GsaProfiles.apply(&ctx).await.unwrap();
+    assert!(said.contains("Assigned Internet profile to "), "{said}");
+    assert_eq!(api.calls_matching(Method::Post, "appRoleAssignedTo")[0], Some(json!({"principalId": "g1", "resourceId": "sp2", "appRoleId": "role-user"})));
+    assert!(api.calls_matching(Method::Patch, "forwardingProfiles").is_empty(), "both were on, and nobody already assigned is touched");
+    // Dehydrate takes the lab's own assignment away.
+    assert!(matches!(&journal.open_entries("abc123").unwrap()[0].change, Change::Created { delete_url, .. } if delete_url.ends_with("/servicePrincipals/sp2/appRoleAssignedTo/a1")));
+    expect(json!([{"id": "a0", "principalId": "someone-else"}, {"id": "a1", "principalId": "G1"}]));
+    // Open to everyone by its app, which Microsoft does not say of the profile: not claimed.
+    assert!(matches!(super::gsa::GsaProfiles.inspect(&ctx).await.unwrap(), Inspection::Done { evidence } if evidence.contains("does not say who")));
+    assert_eq!(api.remaining(), 0);
+}
+
+#[tokio::test]
+async fn a_profiles_own_assignment_rules_count_and_an_unread_assignment_is_said() {
+    use super::gsa::{reach_by_rules, Reach};
+    let rules = |kind: &str, groups: serde_json::Value| json!({"assignmentRules": {"assignments": {"@odata.type": format!("#microsoft.graph.networkaccess.forwardingProfileAssignments{kind}"), "users": [], "groups": groups, "devices": []}}});
+    assert_eq!(reach_by_rules(&rules("AllMembership", json!([])), "g1"), Some(Reach::Everyone));
+    assert_eq!(reach_by_rules(&rules("EnumeratedMembership", json!([{"id": "g1"}])), "g1"), Some(Reach::Lab));
+    assert_eq!(reach_by_rules(&rules("EnumeratedMembership", json!([])), "g1"), Some(Reach::NotLab));
+    assert_eq!(reach_by_rules(&json!({"associations": []}), "g1"), None, "associations hold remote networks, not users");
+    // Rules that still leave the lab out, and no way to add it: how to do it by hand.
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_output("abc123", "groupId", "g1").unwrap();
+    let lab = lab();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "gsa-profiles" };
+    let profile = |kind: &str, extra: serde_json::Value| {
+        let mut p = extra;
+        p["id"] = json!(kind);
+        p["name"] = json!(format!("{kind} profile"));
+        p["state"] = json!("enabled");
+        p["trafficForwardingType"] = json!(kind);
+        p
+    };
+    api.expect(Method::Get, "forwardingProfiles", 200, json!({"value": [profile("m365", rules("AllMembership", json!([]))), profile("internet", rules("EnumeratedMembership", json!([])))]}));
+    let error = super::gsa::GsaProfiles.apply(&ctx).await.unwrap_err();
+    assert!(error.starts_with(super::NEEDS_PORTAL) && error.contains("internet profile > Assignments"), "{error}");
+    // Microsoft says nothing about who: the step says that it does not know.
+    api.expect(Method::Get, "forwardingProfiles", 200, json!({"value": [profile("m365", json!({})), profile("internet", json!({}))]}));
+    let Inspection::Done { evidence } = super::gsa::GsaProfiles.inspect(&ctx).await.unwrap() else { panic!("enabled") };
+    assert!(evidence.contains("does not say who they are assigned to"), "{evidence}");
+}

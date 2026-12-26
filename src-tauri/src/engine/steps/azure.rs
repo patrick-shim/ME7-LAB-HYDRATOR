@@ -153,6 +153,21 @@ impl EntraDiagnostics {
     }
 }
 
+fn on(log: &Value) -> bool {
+    log.get("enabled").and_then(Value::as_bool) == Some(true)
+}
+
+impl EntraDiagnostics {
+    /// The lab's logs the setting does not send.
+    fn not_sent(setting: &Value) -> Vec<&'static str> {
+        let logs = setting.pointer("/properties/logs").and_then(Value::as_array).cloned().unwrap_or_default();
+        if logs.iter().any(|l| on(l) && field(l, "categoryGroup").eq_ignore_ascii_case("allLogs")) {
+            return vec![];
+        }
+        ENTRA_LOG_CATEGORIES.iter().copied().filter(|c| !logs.iter().any(|l| on(l) && field(l, "category").eq_ignore_ascii_case(c))).collect()
+    }
+}
+
 const ENTRA_LOG_CATEGORIES: &[&str] = &["AuditLogs", "SignInLogs", "NonInteractiveUserSignInLogs", "ServicePrincipalSignInLogs"];
 
 #[async_trait]
@@ -171,14 +186,29 @@ impl Step for EntraDiagnostics {
     async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
         Ok(match ctx.api.get_opt(&Self::url(ctx)).await? {
             Some(_) if !ctx.recorded(&Self::url(ctx))? => Inspection::Needed { changes: vec!["Continue with the Entra diagnostic setting, already made for this lab (by an earlier run that was cut off, or on another computer)".into()] },
-            Some(_) => Inspection::Done { evidence: "Entra diagnostic setting exists.".into() },
+            Some(setting) => {
+                let mut changes = vec![];
+                let off = Self::not_sent(&setting);
+                if !off.is_empty() {
+                    changes.push(format!("Stream {} to the lab workspace again: the diagnostic setting no longer sends them", off.join(", ")));
+                }
+                let sent_to = setting.pointer("/properties/workspaceId").and_then(Value::as_str).unwrap_or_default();
+                if ctx.output("workspaceId")?.is_some_and(|lab| !sent_to.trim_end_matches('/').eq_ignore_ascii_case(lab.trim_end_matches('/'))) {
+                    changes.push("Point the Entra diagnostic setting at the lab workspace: it sends the logs elsewhere".into());
+                }
+                if changes.is_empty() { Inspection::Done { evidence: "Entra ID logs stream to the lab workspace.".into() } } else { Inspection::Needed { changes } }
+            }
             None => Inspection::Needed { changes: vec![format!("Stream {} to the lab workspace", ENTRA_LOG_CATEGORIES.join(", "))] },
         })
     }
 
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
         let workspace = ctx.require_output("workspaceId")?;
-        let logs: Vec<Value> = ENTRA_LOG_CATEGORIES.iter().map(|c| json!({ "category": c, "enabled": true })).collect();
+        let mut logs: Vec<Value> = ENTRA_LOG_CATEGORIES.iter().map(|c| json!({ "category": c, "enabled": true })).collect();
+        // The setting is written whole: other logs you turned on in it stay on.
+        if let Some(setting) = ctx.api.get_opt(&Self::url(ctx)).await? {
+            logs.extend(setting.pointer("/properties/logs").and_then(Value::as_array).into_iter().flatten().filter(|l| on(l) && !ENTRA_LOG_CATEGORIES.contains(&field(l, "category").as_str())).cloned());
+        }
         ctx.api
             .call(Method::Put, &Self::url(ctx), Some(json!({ "properties": { "workspaceId": workspace, "logs": logs } })))
             .await?;

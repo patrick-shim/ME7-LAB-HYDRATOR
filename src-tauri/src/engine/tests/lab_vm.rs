@@ -172,6 +172,14 @@ async fn a_running_vm_the_desktop_service_does_not_show_yet_is_built_not_rebuilt
     let ctx = StepCtx { lab: &with_vm, api: &api, journal: &journal, step_id: "session-host" };
     let inspection = steps::SessionHost.inspect(&ctx).await.unwrap();
     assert!(matches!(&inspection, Inspection::Done { evidence } if evidence.contains("reports it as Upgrading")), "{inspection:?}");
+    // A failure is not said to clear by itself.
+    api.expect(Method::Get, "deployments/", 200, json!({"properties": {"provisioningState": "Succeeded", "parameters": {"vmName": {"value": "e7lab-abc123"}}}}))
+        .expect(Method::Get, "hostPools/", 200, json!({"properties": {"hostPoolType": "Pooled", "maxSessionLimit": 4}}))
+        .expect(Method::Get, "sessionHosts", 200, json!({"value": [{"name": "hp-e7lab-abc123/e7lab-abc123.contoso.com", "properties": {"status": "UpgradeFailed"}}]}))
+        .expect(Method::Get, "virtualMachines/e7lab-abc123/instanceView", 200, json!({"statuses": [{"code": "PowerState/running"}]}))
+        .expect(Method::Get, "schedules/shutdown-computevm-e7lab-abc123", 200, json!({"properties": {"dailyRecurrence": {"time": "1900"}, "timeZoneId": "Korea Standard Time"}}));
+    let inspection = steps::SessionHost.inspect(&ctx).await.unwrap();
+    assert!(matches!(&inspection, Inspection::Done { evidence } if evidence.contains("nobody can sign in") && evidence.contains("UpgradeFailed")), "{inspection:?}");
     // Another computer's VM in the pool does not count as this one's.
     api.expect(Method::Get, "deployments/", 200, json!({"properties": {"provisioningState": "Succeeded", "parameters": {"vmName": {"value": "e7lab-abc123"}}}}))
         .expect(Method::Get, "hostPools/", 200, json!({"properties": {"hostPoolType": "Pooled", "maxSessionLimit": 4}}))

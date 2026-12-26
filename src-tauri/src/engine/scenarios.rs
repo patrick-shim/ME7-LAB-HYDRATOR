@@ -739,6 +739,28 @@ pub fn cspm_monthly(count: u64) -> u64 {
     (count as f64 * CSPM_USD).round() as u64
 }
 
+fn half_on(name: &str, why: &str) -> String {
+    format!("Azure turned on {name} but not all of it ({why}). Choose Continue hydrating to try again.")
+}
+
+/// Why Azure could not turn on an extension of a plan. The plan's own
+/// request succeeds all the same: only the extension's status says it.
+fn extension_failure(plan: &Value) -> Option<String> {
+    plan.pointer("/properties/extensions")?.as_array()?.iter().find_map(|e| {
+        let failed = text(e, "/operationStatus/code").eq_ignore_ascii_case("Failed");
+        failed.then(|| {
+            let why = text(e, "/operationStatus/message");
+            if why.is_empty() { text(e, "/name") } else { format!("{}: {why}", text(e, "/name")) }
+        })
+    })
+}
+
+/// Whether the lab turned this plan on: only then may it send it again.
+fn lab_turned_on(ctx: &StepCtx<'_>, plan: &str) -> Result<bool, String> {
+    let part = format!("/pricings/{plan}?").to_ascii_lowercase();
+    Ok(ctx.journal.open_entries(&ctx.lab.lab_id)?.iter().any(|e| e.step_id == PLANS_STEP && matches!(&e.change, Change::Patched { url, .. } if url.to_ascii_lowercase().contains(&part))))
+}
+
 pub struct ScenarioDefender;
 
 #[async_trait]
@@ -780,8 +802,17 @@ impl Step for ScenarioDefender {
         if tier(&vaults) != "Standard" {
             changes.push(format!("Turn on Defender for Key Vault for subscription {sub}: about US$0.25 a month for each key vault in it. Save cost and Dehydrate turn it off again"));
         }
+        let failure = cspm.as_ref().filter(|_| tier(&cspm) == "Standard").and_then(extension_failure);
+        if let Some(why) = failure.as_ref().filter(|_| lab_turned_on(ctx, "CloudPosture").unwrap_or(false)) {
+            changes.push(format!("Turn on agentless scanning for machines again: Azure turned on Defender CSPM but not all of it ({why})"));
+        }
         if !changes.is_empty() {
             return Ok(Inspection::Needed { changes });
+        }
+        if let Some(why) = failure {
+            return Ok(Inspection::Done {
+                evidence: format!("Defender CSPM and Defender for Key Vault are on for the subscription, but Azure could not turn on all of Defender CSPM ({why}), so attack paths can be missing. See Defender for Cloud > Environment settings > the subscription > Defender CSPM > Settings."),
+            });
         }
         let agentless = cspm.as_ref().and_then(|p| p.pointer("/properties/extensions")).and_then(Value::as_array).is_some_and(|list| {
             list.iter().any(|e| text(e, "/name") == "AgentlessVmScanning" && text(e, "/isEnabled").eq_ignore_ascii_case("True"))
@@ -804,18 +835,33 @@ impl Step for ScenarioDefender {
             let current = ctx.api.get_opt(&url).await?;
             let was = tier(&current);
             if was == "Standard" {
+                // On, but Azure did not turn on its extension: sent once more
+                // when the lab turned the plan on, and never when it was yours.
+                if current.as_ref().and_then(extension_failure).is_some() && lab_turned_on(ctx, plan)? {
+                    let answer = ctx.api.call(Method::Put, &url, Some(body)).await?;
+                    if let Some(why) = extension_failure(&answer) {
+                        return Err(half_on(name, &why));
+                    }
+                    turned.push(name);
+                }
                 continue;
             }
             // Also put on the lab's list in the tenant (ledger), so Save cost
             // and Dehydrate on any computer put the tier back.
             let Some(change) = plan_change(&sub, plan, &was) else { continue };
             let entry = ctx.record_first(&change)?;
-            if let Err(e) = ctx.api.call(Method::Put, &url, Some(body)).await {
-                ctx.abandon(entry, &e)?;
-                return Err(match e {
-                    ApiError::Permission(_) => format!("Could not turn on {name}: you need Owner, Contributor or Security Admin on subscription {sub}. Choose Continue hydrating once you have it."),
-                    other => format!("Could not turn on {name} ({other}). Choose Continue hydrating to try again."),
-                });
+            let answer = match ctx.api.call(Method::Put, &url, Some(body)).await {
+                Ok(answer) => answer,
+                Err(e) => {
+                    ctx.abandon(entry, &e)?;
+                    return Err(match e {
+                        ApiError::Permission(_) => format!("Could not turn on {name}: you need Owner, Contributor or Security Admin on subscription {sub}. Choose Continue hydrating once you have it."),
+                        other => format!("Could not turn on {name} ({other}). Choose Continue hydrating to try again."),
+                    });
+                }
+            };
+            if let Some(why) = extension_failure(&answer) {
+                return Err(half_on(name, &why));
             }
             turned.push(name);
         }

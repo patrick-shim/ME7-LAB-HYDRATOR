@@ -89,7 +89,9 @@ async fn discovery_starts_from_the_hosts_and_sets_aside_the_rest() {
     api.expect(Method::Get, "/discoGroups/e7lab-abc123?", 200, json!({ "name": "e7lab-abc123", "seeds": [{ "kind": "host", "name": "juice.contoso.com" }] }))
         .expect(Method::Get, "/discoGroups/e7lab-abc123/runs", 200, json!({ "value": [{ "state": "completed", "submittedDate": "2026-12-24T10:00:00Z" }] }))
         .expect(Method::Get, "/assets?filter=", 200, json!({ "value": [{ "kind": "domain", "name": "contoso.com" }] }))
-        .expect(Method::Post, "/assets?filter=", 200, json!({ "id": "task-1", "state": "pending" }));
+        .expect(Method::Post, "/assets?filter=", 200, json!({ "id": "task-1", "state": "pending" }))
+        .expect(Method::Get, "/tasks/task-1?", 200, json!({ "id": "task-1", "state": "running" }))
+        .expect(Method::Get, "/tasks/task-1?", 200, json!({ "id": "task-1", "state": "complete" }));
     // What it confirmed is for the page that reads it: nothing here says that it found none.
     assert_eq!(EasmDiscovery.apply(&ctx).await.unwrap(), "Discovery finished: Web app attack and defense shows what EASM found.");
     let dismissed = api.calls_matching(Method::Post, "/assets?filter=");
@@ -118,4 +120,17 @@ async fn a_new_group_is_written_with_host_seeds_and_run() {
     assert_eq!(body["seeds"], json!([{ "kind": "host", "name": "juice.contoso.com" }, { "kind": "host", "name": "juice-waf.contoso.com" }]));
     assert_eq!(body["frequencyMilliseconds"], 604800000u64);
     assert_eq!(api.calls_matching(Method::Post, ":run").len(), 1);
+}
+
+/// EASM accepts the request and does the work later: a task that failed is
+/// not reported as set aside.
+#[tokio::test]
+async fn an_asset_easm_could_not_set_aside_is_an_error() {
+    let lab = easm_lab();
+    let api = FakeApi::lenient();
+    api.expect(Method::Get, "/assets?filter=", 200, json!({ "value": [{ "kind": "domain", "name": "contoso.com" }] }))
+        .expect(Method::Post, "/assets?filter=", 200, json!({ "id": "task-1", "state": "pending" }))
+        .expect(Method::Get, "/tasks/task-1?", 200, json!({ "id": "task-1", "state": "failed", "reason": "Busy" }));
+    let error = easm::set_aside_outside(&api, &lab, "https://eastus.easm.defender.microsoft.com").await.unwrap_err();
+    assert_eq!(error, "EASM did not set aside contoso.com (Busy). Try again in a few minutes.");
 }

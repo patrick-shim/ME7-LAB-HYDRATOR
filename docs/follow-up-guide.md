@@ -85,7 +85,7 @@ To do it by hand instead: Microsoft's `ReconAgent-Permissions.ps1` script (linke
 
 In the app: the step **Check that Perception is ready to use**. It changes nothing and passes only when all of these are true: pay-as-you-go is on, Perception's API lists its playbooks, at least one agent is set up and every agent that is set up is enabled in Entra, every agent that is set up has the access above, each agent user that Perception gives a Defender role is in one, no enabled Conditional Access policy blocks agents, and, once the lab's workspace holds the agents' sign-in records, no sign-in of an agent failed in the last day without a success after it and no account signs in to Azure without an Azure role that lets it read the lab subscription. The Recon, Attack Investigation, Incident Remediation and Threat Hunting agents are optional: when one is not set up, the check says so and where to set it up, and still passes. Each line that fails says where to fix it. Fix it. The app then checks the step again by itself, every 20 seconds while the Hydrate page is open, or at once with **Check now**. Choose **Continue hydrating** only when a line says **Still missing**: the app then gives the agents that access.
 
-If a Conditional Access policy blocks agents, open Entra admin center > **Conditional Access** > **Policies**, open the policy the check names and exclude Perception's agents (or turn the policy off in the lab tenant).
+If a Conditional Access policy blocks agents, open Entra admin center > **Conditional Access** > **Policies**, open the policy the check names and exclude Perception's agents (or turn the policy off in the lab tenant). The check reads the policy's exclusions, so it passes once every agent is excluded. A policy that blocks only what Microsoft rates risky does not stop the check: it names the policy, because it can still block an agent later.
 
 If an agent user has no Defender role, the app cannot give it: Perception makes that role when the agent is set up. Open Defender portal > **System** > **Permissions** > **Microsoft Defender XDR** > **Roles** and look for the role named **Agent** that holds the agent's user, and open **Perception** > **Agents** for the agent's setup.
 
@@ -128,12 +128,13 @@ In the app: the step **Watch the domain with Defender for Identity**, only with 
 
 ## Global Secure Access
 
-The app activates Global Secure Access and enables the Microsoft and Internet traffic profiles. The client supports one interactive session per machine. New labs get a single-session desktop, and Intune installs the client on it. A lab saved earlier with a multi-session desktop: choose **Lab options > Desktop type > Single-session** and hydrate again (this rebuilds the VM), or install it on another single-session Windows device from https://aka.ms/GlobalSecureAccess-windows. If your account lacks Global Secure Access Administrator, do the first part in the Entra admin center:
+The app activates Global Secure Access, enables the Microsoft and Internet traffic profiles and assigns both to the lab group (a profile assigned to nobody reaches nobody). The client supports one interactive session per machine. New labs get a single-session desktop, and Intune installs the client on it. A lab saved earlier with a multi-session desktop: choose **Lab options > Desktop type > Single-session** and hydrate again (this rebuilds the VM), or install it on another single-session Windows device from https://aka.ms/GlobalSecureAccess-windows. If your account lacks Global Secure Access Administrator, do the first part in the Entra admin center:
 
 1. Open https://entra.microsoft.com/#view/Microsoft_Azure_Network_Access/Welcome.ReactView (**Global Secure Access** > **Get started**) and choose **Activate**.
 2. **Connect** > **Traffic forwarding**: turn on **Microsoft traffic profile** and **Internet access profile**.
+3. In each of the two profiles, **Assignments** > **User and device assignments** > **View**: choose **Selected users and devices**, add the lab group `LAB-ME7-<id>`, then **Save**. Skip this when the profile is assigned to all users. The step names the exact group when the app could not assign it, or when Microsoft does not say who a profile is assigned to.
 
-**Done when:** Get started shows Global Secure Access as activated and both profiles are on. In the app the two Global Secure Access rows turn Done within about a minute; choose **Check now** to read them at once. The client step shows as done without installing anything if the lab has no VM or uses a multi-session desktop.
+**Done when:** Get started shows Global Secure Access as activated and both profiles are on and assigned to the lab group or to all users. In the app the two Global Secure Access rows turn Done within about a minute; choose **Check now** to read them at once. The client step shows as done without installing anything if the lab has no VM or uses a multi-session desktop.
 
 ## Agent 365: activate and accept the terms (Global Administrator)
 
@@ -199,7 +200,7 @@ In Teams, use the current version, which the publish step names; add the current
 
 **If the app's Publish step is refused**, publish by hand. This needs Foundry Project Manager on the Foundry resource, which the lab does not give: https://ai.azure.com > project `lab-<id>` > **Agents** > `me7lab-<id>-helpdesk` > **Publish** > **Microsoft 365 Copilot and Teams**. Then mark the step done in the app.
 
-**Removing it.** Dehydrate deletes the agent in Foundry, so the published entry stops answering, and deletes its Teams copies and agent blueprints (see above). Microsoft 365 Copilot can list the agent for a while longer; to take it off the list yourself:
+**Removing it.** Dehydrate takes an agent published for you out of Teams and Microsoft 365 Copilot, then deletes it in Foundry, so the published entry stops answering, and deletes its Teams copies and agent blueprints (see above). Microsoft 365 Copilot can list the agent for a while longer; to take it off the list yourself:
 
 - Published for you: in Microsoft 365 Copilot, **Agents** > the agent > **Remove**. In Teams, **Apps** > **Manage your apps** > the agent > **Remove**.
 - Shared with your organization: Microsoft 365 admin center > **Agents** > **All agents** > the agent > **Remove** (or **Block**).
@@ -304,9 +305,3 @@ The step **Install Claude Desktop and OpenClaw on the lab VM** does this by itse
 - **On the VM:** `C:\ProgramData\ME7Lab\agents-install.log` lists each install step. Each person's start log is `%LOCALAPPDATA%\ME7Lab\start-agents.log`, and the OpenClaw gateway's output is `%LOCALAPPDATA%\ME7Lab\openclaw-gateway.log`. Task Scheduler > `ME7Lab` > **Start AI agents** is the sign-in task.
 - **Connect OpenClaw to a model:** OpenClaw runs without one. To chat with it, sign in to the VM and run `openclaw onboard` in a terminal, then follow its prompts. It asks for an AI provider and its key; use one your organization allows.
 - **Claude Desktop:** each person signs in with their own Claude account the first time it opens.
-
-## Not automated yet
-
-| Feature | Where to start in the portal |
-| --- | --- |
-| Global Secure Access traffic profile assignment to the lab group | Entra admin center > **Global Secure Access** > **Connect** > **Traffic forwarding** > the profile > **User and group assignments** |

@@ -41,6 +41,11 @@ pub fn host_pool_name(lab_id: &str) -> String {
     named(lab_id, format!("hp-me7lab-{lab_id}"))
 }
 
+/// Session host states that mean something failed on the VM.
+fn host_failed(status: &str) -> bool {
+    matches!(status, "UpgradeFailed" | "NotJoinedToDomain" | "DomainTrustRelationshipLost")
+}
+
 pub struct SessionHost;
 
 /// How far the lab VM is built (see SessionHost::built).
@@ -299,6 +304,12 @@ impl SessionHost {
                 ctx.lab.options.time_zone
             )),
             Some("starting") => Built::Ready(format!("{vm} is built and starting.")),
+            // Failures, not a passing state: they do not clear by themselves,
+            // and nobody can sign in to the desktop until they do.
+            Some(_) if registered.as_deref().is_some_and(host_failed) => Built::Ready(format!(
+                "{vm} is built, but nobody can sign in to it: Azure Virtual Desktop reports it as {}, which does not clear by itself. Stop and start the VM on VM and users; if it stays, see the session host's health in the Azure portal (Azure Virtual Desktop > Host pools).",
+                registered.unwrap_or_default()
+            )),
             // Running and registered, but not "Available" yet: the minutes after a
             // start, an agent update or a pending restart. Built, never deployed again.
             Some(_) if registered.is_some() => Built::Ready(format!(
