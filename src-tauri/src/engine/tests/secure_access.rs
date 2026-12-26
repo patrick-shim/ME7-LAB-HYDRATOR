@@ -38,6 +38,30 @@ async fn gsa_activation_reports_its_real_states() {
     assert!(matches!(&second[0].inspection, Inspection::Blocked { reason } if reason.contains("License missing")));
 }
 
+/// A state this version does not know is neither on nor off: it is named, and nothing is changed.
+#[tokio::test]
+async fn an_unknown_state_changes_nothing() {
+    let api = FakeApi::new();
+    let journal = Journal::in_memory().unwrap();
+    let lab = lab();
+    journal.set_output("abc123", "groupId", "g1").unwrap();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "x" };
+    let paused = json!({"value": [{"id": "p1", "name": "Microsoft profile", "state": "paused", "trafficForwardingType": "m365"}]});
+    api.expect(Method::Get, "tenantStatus", 200, json!({"onboardingStatus": "suspended"}))
+        .expect(Method::Get, "forwardingProfiles", 200, paused.clone())
+        .expect(Method::Get, "forwardingProfiles", 200, paused)
+        .expect(Method::Get, "mobileDeviceManagementPolicies", 200, json!({"appliesTo": "filtered"}))
+        .expect(Method::Get, "mobileDeviceManagementPolicies", 200, json!({"appliesTo": "filtered"}));
+    let blocked = |found: Inspection, state: &str| assert!(matches!(&found, Inspection::Blocked { reason } if reason.contains(state) && reason.contains("changed nothing")), "{found:?}");
+    blocked(super::gsa::GsaTenant.inspect(&ctx).await.unwrap(), "(suspended)");
+    blocked(super::gsa::GsaProfiles.inspect(&ctx).await.unwrap(), "Microsoft profile that this version of the app does not know (paused)");
+    assert!(super::gsa::GsaProfiles.apply(&ctx).await.is_err());
+    blocked(MdmScope.inspect(&ctx).await.unwrap(), "(filtered)");
+    assert!(MdmScope.apply(&ctx).await.is_err());
+    assert_eq!(api.remaining(), 0);
+    assert!(journal.open_entries("abc123").unwrap().is_empty());
+}
+
 #[tokio::test]
 async fn gsa_client_installs_on_a_single_session_desktop() {
     let api = FakeApi::new();

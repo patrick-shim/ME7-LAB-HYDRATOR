@@ -51,6 +51,8 @@ impl Step for GsaTenant {
             "onboardingErrorOccurred" | "offboardingErrorOccurred" => Inspection::Blocked {
                 reason: format!("Global Secure Access activation failed: {}. Check Entra admin center > Global Secure Access > Get started.", field(&status, "onboardingErrorMessage")),
             },
+            // Never activated, or deactivated since.
+            other if !matches!(other, "" | "offboarded") => Inspection::Blocked { reason: super::unknown_state("Global Secure Access", other) },
             other => Inspection::Needed { changes: vec![format!("Activate Global Secure Access (now: {})", if other.is_empty() { "not activated" } else { other })] },
         })
     }
@@ -104,6 +106,9 @@ impl Step for GsaProfiles {
 
     async fn inspect(&self, ctx: &StepCtx<'_>) -> Result<Inspection, String> {
         let profiles = forwarding_profiles(ctx).await?;
+        if let Some(profile) = unknown_profile(&profiles) {
+            return Ok(Inspection::Blocked { reason: super::unknown_state(&field(profile, "name"), &field(profile, "state")) });
+        }
         let off: Vec<String> = disabled_lab_profiles(&profiles).iter().map(|p| field(p, "name")).collect();
         let absent = absent_lab_profiles(&profiles);
         if !absent.is_empty() {
@@ -133,6 +138,9 @@ impl Step for GsaProfiles {
 
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
         let profiles = forwarding_profiles(ctx).await?;
+        if let Some(profile) = unknown_profile(&profiles) {
+            return Err(super::unknown_state(&field(profile, "name"), &field(profile, "state")));
+        }
         let mut enabled = vec![];
         for profile in disabled_lab_profiles(&profiles) {
             let url = format!("{GRAPH}/beta/networkAccess/forwardingProfiles/{}", field(profile, "id"));
@@ -278,6 +286,11 @@ fn not_listed_yet(kind: &str) -> String {
     format!(
         "Global Secure Access does not list the {name} profile yet. It appears a few minutes after Global Secure Access is activated; if it never does, the tenant's licence may not include it (Microsoft Entra Suite or Internet Access)."
     )
+}
+
+/// A lab profile in a state that is neither on nor off to this version.
+fn unknown_profile(profiles: &[Value]) -> Option<&Value> {
+    lab_profiles(profiles).find(|p| !matches!(field(p, "state").to_ascii_lowercase().as_str(), "" | "enabled" | "disabled"))
 }
 
 pub fn disabled_lab_profiles(profiles: &[Value]) -> Vec<&Value> {

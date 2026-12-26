@@ -64,7 +64,7 @@ impl<'a> Perception<'a> {
     /// The playbook with this unique name; `title` is what people call it.
     pub async fn playbook(&mut self, unique: &str, title: &str) -> Result<Value, String> {
         let playbooks = self.tool("list_playbooks", json!({})).await?;
-        let found = playbooks.get("value").and_then(Value::as_array).into_iter().flatten().find(|p| text(p, "/uniqueName") == unique).cloned();
+        let found = playbooks.get("value").and_then(Value::as_array).ok_or(crate::api::UNREADABLE_LIST)?.iter().find(|p| text(p, "/uniqueName") == unique).cloned();
         found.ok_or_else(|| format!("Perception does not offer the playbook {title} in this tenant. Check Perception > Playbooks in the Defender portal."))
     }
 

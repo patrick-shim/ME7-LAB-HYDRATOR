@@ -606,6 +606,9 @@ impl IdentityServers {
                     if !no_room(&answer) && !size_refused(&answer, &size.name) {
                         // Azure's answer as it is shown, between the app's own sentences.
                         let said = said_by_azure(&message);
+                        if let Some(mfa) = super::mfa_refusal(&answer) {
+                            return Err([mfa, &said].join(" "));
+                        }
                         if answer.contains("RequestDisallowedByPolicy") {
                             return Err(["An Azure Policy on this subscription refuses a resource of the lab's domain.".to_owned(), said, "Ask whoever manages the subscription's policies which one, or turn Active Directory and Defender for Identity off in Lab options.".to_owned()].join(" "));
                         }

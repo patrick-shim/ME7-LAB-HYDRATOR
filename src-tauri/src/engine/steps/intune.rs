@@ -45,7 +45,8 @@ impl Step for MdmScope {
                     Inspection::Needed { changes: vec!["Add the lab group to Intune automatic enrollment (existing groups kept)".into()] }
                 })
             }
-            _ => Ok(Inspection::Needed { changes: vec!["Set Intune automatic enrollment scope to Some, containing only the lab group".into()] }),
+            "" | "none" => Ok(Inspection::Needed { changes: vec!["Set Intune automatic enrollment scope to Some, containing only the lab group".into()] }),
+            other => Ok(Inspection::Blocked { reason: crate::engine::unknown_state("Intune automatic enrollment", other) }),
         }
     }
 
@@ -56,6 +57,9 @@ impl Step for MdmScope {
         let applies_to = field(&policy, "appliesTo");
         if applies_to == "all" {
             return Ok("Already enrolling all users.".into());
+        }
+        if !matches!(applies_to.as_str(), "" | "none" | "selected") {
+            return Err(crate::engine::unknown_state("Intune automatic enrollment", &applies_to));
         }
         // Graph refuses PATCH appliesTo=selected ("Possible values are 'all'
         // or 'none'"): the scope becomes "selected" when a group is included.

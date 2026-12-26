@@ -100,6 +100,10 @@ fn safe(text: &str) -> String {
     text.chars().filter(|c| c.is_ascii_alphanumeric() || *c == '-').collect()
 }
 
+/// An agent's name: AgentName in the table's reference, Name in Microsoft's
+/// own sample queries. A column a table does not have would fail the query.
+const AGENT_NAME: &str = "column_ifexists(\"AgentName\", column_ifexists(\"Name\", \"\"))";
+
 /// Local AI agents on this lab's VMs that are still installed, one row per
 /// agent with its latest record. The app's own check and the query shown
 /// to you share these lines.
@@ -112,7 +116,7 @@ fn local_agents_on(vms: &LabVms) -> String {
 | summarize arg_max(Timestamp, *) by AgentId
 | where tostring(LifecycleStatus) !in~ (\"Deleted\", \"Uninstalled\")
 | extend AgentMetadata = RawAgentInfo.localAgentMetadata
-| extend Device = tostring(AgentMetadata.deviceName)
+| extend Device = tostring(AgentMetadata.deviceName), Agent = {AGENT_NAME}
 | where Device startswith \"{prefix}\"",
         vms.since_line()
     )
@@ -132,7 +136,7 @@ fn agents_on_vm(vms: &LabVms) -> HuntingQuery {
         purpose: format!("The same check the app makes, with the useful columns first. It matches every VM of this lab: their names start with {prefix}.{} No rows yet: Defender has not reported an agent on the VM; it can take a few hours after the agent starts.", if vms.since.is_some() { vms.since_purpose() } else { String::new() }),
         text: format!(
             "// AI agents that Defender for Endpoint found on the lab's VMs (names starting with {prefix}{since})\n{}
-| project LastSeen = Timestamp, Agent = Name, Vendor = tostring(AgentMetadata.vendor), Version, Device,
+| project LastSeen = Timestamp, Agent, Vendor = tostring(AgentMetadata.vendor), Version, Device,
           Process = tostring(AgentMetadata.relatedProcess), Account = tostring(AgentMetadata.accountName)
 | sort by Agent asc",
             local_agents_on(vms)
@@ -144,17 +148,16 @@ fn agents_in_tenant() -> HuntingQuery {
     HuntingQuery {
         title: "Every local AI agent Defender found in this tenant".into(),
         purpose: "Lists agents on every onboarded device, with the device name Defender reports. Use it when the query for the lab VM shows nothing, to see whether the VM reports under another name.".into(),
-        text: "// Local AI agents that Defender for Endpoint found on any device in this tenant
+        text: format!("// Local AI agents that Defender for Endpoint found on any device in this tenant
 AgentsInfo
 | where Timestamp > ago(30d)
 | where Platform == \"LocalAgents\"
 | summarize arg_max(Timestamp, *) by AgentId
 | where tostring(LifecycleStatus) !in~ (\"Deleted\", \"Uninstalled\")
 | extend AgentMetadata = RawAgentInfo.localAgentMetadata
-| project LastSeen = Timestamp, Device = tostring(AgentMetadata.deviceName), Agent = Name,
+| project LastSeen = Timestamp, Device = tostring(AgentMetadata.deviceName), Agent = {AGENT_NAME},
           Vendor = tostring(AgentMetadata.vendor), Version, Process = tostring(AgentMetadata.relatedProcess)
-| sort by Device asc, Agent asc"
-            .into(),
+| sort by Device asc, Agent asc"),
     }
 }
 

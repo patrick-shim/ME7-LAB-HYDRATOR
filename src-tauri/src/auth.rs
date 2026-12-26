@@ -184,12 +184,26 @@ pub struct AuthSession {
     tokens: HashMap<Resource, CachedToken>,
     refresh_token: Option<RefreshToken>,
     http: reqwest::Client,
+    /// What Microsoft asked a resource's next token to carry.
+    challenges: HashMap<Resource, Challenge>,
 }
+
+/// A claims challenge: Microsoft refused a token that did not carry these.
+#[derive(Clone)]
+struct Challenge {
+    claims: String,
+    /// A token renewed with them was refused too: only a browser sign-in helps.
+    browser: bool,
+}
+
+/// Why a browser sign-in opens for a [`Challenge`]. It begins with a space
+/// and names Microsoft's code, as a refused renewal's reason does.
+pub const MORE_VERIFICATION: &str = " Microsoft asks for more verification for this, such as multifactor authentication (insufficient_claims).";
 
 impl AuthSession {
     /// The session a sign-in's Graph token and refresh token start.
     fn new(config: AuthConfig, http: reqwest::Client, graph: Refreshed) -> Self {
-        AuthSession { config, tokens: HashMap::from([(Resource::Graph, graph.token)]), refresh_token: graph.refresh_token, http }
+        AuthSession { config, tokens: HashMap::from([(Resource::Graph, graph.token)]), refresh_token: graph.refresh_token, http, challenges: HashMap::new() }
     }
 
     pub fn requested_tenant(&self) -> &str {
@@ -209,7 +223,7 @@ impl AuthSession {
     pub async fn resume(config: AuthConfig, refresh_token: String) -> Result<Self, String> {
         let config = config.validate()?;
         let http = token_http_client()?;
-        let kept = Refresher { config: config.clone(), refresh_token: RefreshToken::new(refresh_token), http: http.clone() };
+        let kept = Refresher { config: config.clone(), refresh_token: RefreshToken::new(refresh_token), http: http.clone(), challenges: HashMap::new() };
         let graph = kept.refresh(Resource::Graph, "", REFRESH_WAITS).await.map_err(|why| resume_failure(&why))?;
         let refresh_token = graph.refresh_token.or(Some(kept.refresh_token));
         Ok(Self::new(config, http, Refreshed { token: graph.token, refresh_token }))
@@ -238,7 +252,23 @@ impl AuthSession {
     /// What a refresh needs, so it can run without holding the session lock.
     pub fn refresher(&self) -> Result<Refresher, String> {
         let refresh_token = self.refresh_token.clone().ok_or_else(|| "This session cannot refresh access. Sign in again to continue.".to_string())?;
-        Ok(Refresher { config: self.config.clone(), refresh_token, http: self.http.clone() })
+        Ok(Refresher { config: self.config.clone(), refresh_token, http: self.http.clone(), challenges: self.challenges.clone() })
+    }
+
+    /// Microsoft refused `resource`'s token for lack of `claims`: the next
+    /// one asks for them, silently, or in the browser when `browser`.
+    pub fn challenge(&mut self, resource: Resource, claims: &str, browser: bool) {
+        self.challenges.insert(resource, Challenge { claims: claims.to_owned(), browser });
+    }
+
+    /// Whether only a browser sign-in answers what Microsoft asked for.
+    pub fn needs_browser(&self, resource: Resource) -> bool {
+        self.challenges.get(&resource).is_some_and(|c| c.browser)
+    }
+
+    /// A browser sign-in answered the challenge.
+    pub fn challenge_met(&mut self, resource: Resource) {
+        self.challenges.remove(&resource);
     }
 
     /// Keeps a refreshed token; returns its value.
@@ -255,7 +285,7 @@ impl AuthSession {
     /// so it runs without holding the session lock (see `BrowserSignIn`).
     pub fn browser_sign_in(&self, resource: Resource) -> BrowserSignIn {
         let claim = |name: &str| self.tokens.get(&Resource::Graph).and_then(|graph| token_claim(graph.value.secret(), name));
-        BrowserSignIn { config: self.config.clone(), resource, hint: claim("upn").or_else(|| claim("preferred_username")), oid: claim("oid") }
+        BrowserSignIn { config: self.config.clone(), resource, hint: claim("upn").or_else(|| claim("preferred_username")), oid: claim("oid"), claims: self.challenges.get(&resource).map(|c| c.claims.clone()) }
     }
 
     /// Tokens are for Rust provider use only; do not return this value from IPC.
@@ -280,6 +310,8 @@ pub struct BrowserSignIn {
     resource: Resource,
     hint: Option<String>,
     oid: Option<String>,
+    /// What Microsoft asked the token to carry (a claims challenge).
+    claims: Option<String>,
 }
 
 impl BrowserSignIn {
@@ -289,7 +321,7 @@ impl BrowserSignIn {
         let signed_in = tokio::select! {
             biased;
             _ = cancel.cancelled() => return Err("The browser sign-in was cancelled.".into()),
-            result = tokio::time::timeout(SIGN_IN_TIMEOUT, sign_in_as(self.config, &scopes, self.hint.as_deref(), (Purpose::Access(resource_name(self.resource)), cancel.clone()), crate::browser::open_sign_in)) => {
+            result = tokio::time::timeout(SIGN_IN_TIMEOUT, sign_in_as(self.config, &scopes, (self.hint.as_deref(), self.claims.as_deref()), (Purpose::Access(resource_name(self.resource)), cancel.clone()), crate::browser::open_sign_in)) => {
                 result.map_err(|_| "The browser sign-in timed out after five minutes.".to_string())??
             }
         };
@@ -407,6 +439,7 @@ pub struct Refresher {
     config: AuthConfig,
     refresh_token: RefreshToken,
     http: reqwest::Client,
+    challenges: HashMap<Resource, Challenge>,
 }
 
 /// A refreshed access token, and the refresh token Microsoft rotated to.
@@ -566,6 +599,9 @@ impl Refresher {
             for scope in resource_scopes(resource) {
                 exchange = exchange.add_scope(Scope::new(scope));
             }
+            if let Some(challenge) = self.challenges.get(&resource) {
+                exchange = exchange.add_extra_param("claims", challenge.claims.clone());
+            }
             // Never format token endpoint errors: they may contain response bodies.
             let error = match exchange.request_async(&self.http).await {
                 Ok(response) => return refreshed(&response).map_err(RefreshError::Refused),
@@ -620,7 +656,7 @@ where
     let graph = tokio::select! {
         biased;
         _ = cancel.cancelled() => return Err("Sign-in was cancelled.".into()),
-        result = tokio::time::timeout(SIGN_IN_TIMEOUT, sign_in_as(config.clone(), &scopes, None, (Purpose::Connect, cancel.clone()), open_browser)) => {
+        result = tokio::time::timeout(SIGN_IN_TIMEOUT, sign_in_as(config.clone(), &scopes, (None, None), (Purpose::Connect, cancel.clone()), open_browser)) => {
             result.map_err(|_| "Sign-in timed out after five minutes. Start sign-in again.".to_string())??
         }
     };
@@ -647,7 +683,7 @@ where
         .iter()
         .map(|s| format!("https://graph.microsoft.com/{s}"))
         .collect();
-    let signed_in = tokio::time::timeout(SIGN_IN_TIMEOUT, sign_in_as(config, &scopes, None, (Purpose::Setup, cancel), open_browser))
+    let signed_in = tokio::time::timeout(SIGN_IN_TIMEOUT, sign_in_as(config, &scopes, (None, None), (Purpose::Setup, cancel), open_browser))
         .await
         .map_err(|_| SETUP_SIGN_IN_TIMED_OUT.to_string())??;
     Ok(signed_in.token.value.secret().to_owned())
@@ -683,9 +719,10 @@ pub const LATER_WRITE_SCOPES: &[(&str, &str, &str)] = &[
 ];
 
 /// One browser sign-in for `scopes`: the access token, and the refresh token
-/// that comes with it. `wait` is what it is for and the token its caller
+/// that comes with it. `ask` is the account to offer and the claims Microsoft
+/// asked for, where there are any. `wait` is what it is for and the token its caller
 /// waits with, for the message the window shows meanwhile.
-async fn sign_in_as<F>(config: AuthConfig, scopes: &[String], login_hint: Option<&str>, wait: (Purpose, CancellationToken), open_browser: F) -> Result<Refreshed, String>
+async fn sign_in_as<F>(config: AuthConfig, scopes: &[String], (login_hint, claims): (Option<&str>, Option<&str>), wait: (Purpose, CancellationToken), open_browser: F) -> Result<Refreshed, String>
 where
     F: FnOnce(&str) -> Result<(), String>,
 {
@@ -711,6 +748,9 @@ where
     if let Some(hint) = login_hint {
         request = request.add_extra_param("login_hint", hint.to_owned());
     }
+    if let Some(claims) = claims {
+        request = request.add_extra_param("claims", claims.to_owned());
+    }
     for scope in scopes {
         request = request.add_scope(Scope::new(scope.clone()));
     }
@@ -721,8 +761,11 @@ where
     waiting.answered();
     let code = code?;
     let http = token_http_client()?;
-    let response = client.exchange_code(AuthorizationCode::new(code))
-        .set_pkce_verifier(verifier)
+    let mut exchange = client.exchange_code(AuthorizationCode::new(code)).set_pkce_verifier(verifier);
+    if let Some(claims) = claims {
+        exchange = exchange.add_extra_param("claims", claims.to_owned());
+    }
+    let response = exchange
         .request_async(&http)
         .await
         .map_err(|e| {

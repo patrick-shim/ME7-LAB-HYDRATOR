@@ -448,7 +448,9 @@ impl ScenarioCloud {
         // app's own sentences: each is a text of its own, and what to do
         // stays where the window shows the failure.
         let said = said_by_azure(message);
-        if code.contains("RequestDisallowedByPolicy") || message.contains("RequestDisallowedByPolicy") {
+        if let Some(mfa) = super::mfa_refusal(&format!("{code} {message}")) {
+            [mfa, &said].join(" ")
+        } else if code.contains("RequestDisallowedByPolicy") || message.contains("RequestDisallowedByPolicy") {
             ["An Azure Policy on this subscription refuses a resource the scenario needs.".to_owned(), said, "Ask whoever manages the subscription's policies which one, or turn Perception scenarios off in Lab options.".to_owned()].join(" ")
         } else if code.is_empty() && message.is_empty() {
             format!("The scenario's deployment failed and Azure gave no reason. Open resource group {rg} > Deployments > {DEPLOYMENT} in the Azure portal to read it, then choose Continue hydrating.")

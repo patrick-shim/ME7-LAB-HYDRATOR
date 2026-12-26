@@ -5,7 +5,7 @@ use super::personas::{selected_personas, upn};
 use super::{enc, field};
 use crate::api::{Api, ApiError, Method, ARM, GRAPH};
 use crate::engine::journal::Change;
-use crate::engine::{find_one, Inspection, Reversibility, Step, StepCtx, StepInfo, StepMode, NEEDS_PORTAL};
+use crate::engine::{find_one, pim, Inspection, Reversibility, Step, StepCtx, StepInfo, StepMode, NEEDS_PORTAL};
 use async_trait::async_trait;
 use serde_json::{json, Value};
 use std::time::Duration;
@@ -121,6 +121,7 @@ impl Step for DirectoryRoles {
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
         let mut granted = 0;
         let mut skipped = Vec::new();
+        let mut waiting = Vec::new();
         // The shortest assignment the tenant's PIM policy allowed.
         let mut shortest = 0;
         for persona in selected_personas(ctx) {
@@ -155,10 +156,11 @@ impl Step for DirectoryRoles {
                     principal_id: principal.clone(),
                     role_definition_id: role_id.clone(),
                 })?;
-                loop {
+                let who = format!("{role} for {}", upn(ctx, persona));
+                let answer = loop {
                     attempt += 1;
                     match ctx.api.call(Method::Post, &url, Some(body(durations[duration]))).await {
-                        Ok(_) => break,
+                        Ok(answer) => break Some(answer),
                         // PIM answers 404 RoleAssignmentDoesNotExist until a new
                         // user reaches it, which can take a few minutes.
                         Err(e) if attempt <= PIM_REPLICATION_WAITS.len() && not_in_pim_yet(&e) => {
@@ -170,14 +172,30 @@ impl Step for DirectoryRoles {
                         }
                         Err(e) => {
                             ctx.abandon(entry, &e)?;
-                            let who = format!("{role} for {}", upn(ctx, persona));
+                            if pim::already_asked(&e) {
+                                break None;
+                            }
                             return Err(pim_rule_refusal(&e.to_string(), role, &who).unwrap_or_else(|| format!("{who}: {e}")));
                         }
+                    }
+                };
+                match answer.map(|a| pim::check(&a, pim::Asked::Assign)).transpose() {
+                    Ok(None | Some(pim::State::Waiting)) => {
+                        waiting.push(who);
+                        continue;
+                    }
+                    Ok(Some(_)) => {}
+                    Err(why) => {
+                        ctx.journal.discard(entry)?;
+                        return Err(format!("{who}: {why}"));
                     }
                 }
                 granted += 1;
                 shortest = shortest.max(duration);
             }
+        }
+        if !waiting.is_empty() {
+            return Err(pim::approve(&waiting));
         }
         let mut message = match ["30 days", "15 days", "7 days", "1 day"][shortest] {
             _ if granted == 0 => "Every persona role was already active.".to_owned(),
@@ -345,6 +363,7 @@ impl Step for OperatorRoles {
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
         let me = Self::me(ctx).await?;
         let mut report = vec![];
+        let mut waiting = vec![];
         for role in OPERATOR_ROLES {
             let Some(role_id) = role_definition_id(ctx.api, role).await? else {
                 report.push(format!("{role}: not offered in this tenant"));
@@ -370,16 +389,31 @@ impl Step for OperatorRoles {
                     }
                 });
                 match ctx.api.call(Method::Post, &format!("{GRAPH}/v1.0/roleManagement/directory/roleAssignmentScheduleRequests"), Some(body)).await {
-                    Ok(_) => {
+                    Ok(answer) => {
+                        match pim::check(&answer, pim::Asked::Assign) {
+                            Ok(pim::State::Waiting) => waiting.push(role.to_string()),
+                            Ok(_) => {}
+                            Err(why) => {
+                                ctx.journal.discard(entry)?;
+                                return Err(format!("{role}: {why}"));
+                            }
+                        }
                         assigned = Some(duration);
                         break;
                     }
                     Err(ApiError::Failed(m)) if pim_duration_refused(&m) => continue,
                     Err(e) => {
                         ctx.abandon(entry, &e)?;
+                        if pim::already_asked(&e) {
+                            waiting.push(role.to_string());
+                            break;
+                        }
                         return Err(pim_rule_refusal(&e.to_string(), role, role).unwrap_or_else(|| format!("{role}: {e}")));
                     }
                 }
+            }
+            if waiting.last().is_some_and(|w| w == role) {
+                continue;
             }
             let Some(duration) = assigned else {
                 // Every duration was refused by the PIM policy: nothing was assigned.
@@ -414,6 +448,9 @@ impl Step for OperatorRoles {
                 }
                 Err(e) => return Err(e.to_string()),
             }
+        }
+        if !waiting.is_empty() {
+            return Err(pim::approve(&waiting));
         }
         Ok(report.join("; "))
     }

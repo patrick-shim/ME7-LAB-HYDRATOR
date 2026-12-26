@@ -482,16 +482,20 @@ pub(crate) struct Ask<'a> {
 /// that need it say what to do).
 pub(crate) async fn ensure_access(state: &AppState, lab_id: &str, resource: Resource, notify: &(dyn Fn(&str) + Sync), ask: &Ask<'_>) -> Result<(), String> {
     let generation = state.generation.load(Ordering::SeqCst);
-    let (refresher, browser, config) = {
+    let (refresher, browser, config, needs_browser) = {
         let guard = state.session.lock().await;
         let session = guard.as_ref().filter(|s| s.lab_id == lab_id).ok_or("Sign in to this lab's tenant first.")?;
-        if session.auth.cached(resource).is_some() {
+        // Microsoft asked for more than the token carries: reads still work with it.
+        let needs_browser = session.auth.needs_browser(resource);
+        if session.auth.cached(resource).is_some() && !(needs_browser && ask.browser) {
             return Ok(());
         }
-        (session.auth.refresher()?, session.auth.browser_sign_in(resource), session.auth.config.clone())
+        (session.auth.refresher()?, session.auth.browser_sign_in(resource), session.auth.config.clone(), needs_browser)
     };
     let name = auth::resource_name(resource);
-    let refreshed = match refresher.refresh(resource, lab_id, auth::REFRESH_WAITS).await {
+    let renewed = if needs_browser { Err(auth::RefreshError::Refused(auth::MORE_VERIFICATION.into())) } else { refresher.refresh(resource, lab_id, auth::REFRESH_WAITS).await };
+    let mut by_browser = false;
+    let refreshed = match renewed {
         Ok(refreshed) => refreshed,
         Err(auth::RefreshError::Refused(reason)) if auth::browser_can_fix(resource, &reason) && !ask.browser => {
             // Three texts joined: the request, what Microsoft said, the next step.
@@ -537,7 +541,10 @@ pub(crate) async fn ensure_access(state: &AppState, lab_id: &str, resource: Reso
                 open.retain(|(r, _)| *r != resource);
             }
             match result {
-                Ok(refreshed) => refreshed,
+                Ok(refreshed) => {
+                    by_browser = true;
+                    refreshed
+                }
                 Err(_) if cancel.is_cancelled() => {
                     let message = if ask.run {
                         format!("{} while the browser sign-in for {name} was open, so nothing was started and nothing in the tenant was changed. {}", engine::stop::STOPPED, ask.again)
@@ -575,5 +582,8 @@ pub(crate) async fn ensure_access(state: &AppState, lab_id: &str, resource: Reso
     let mut guard = state.session.lock().await;
     let session = guard.as_mut().filter(|s| s.lab_id == lab_id).ok_or_else(crate::state::signed_out_message)?;
     session.store(resource, refreshed);
+    if by_browser {
+        session.auth.challenge_met(resource);
+    }
     Ok(())
 }

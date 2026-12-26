@@ -777,6 +777,7 @@ pub(crate) fn deployment_next_step(code: &str, message: &str, ctx: &StepCtx<'_>,
         "QuotaExceeded" | "OperationNotAllowed" if message.to_ascii_lowercase().contains("quota") => format!(
             "The subscription's core quota in {region} is used up for {size}. Choose a smaller size in Lab options > VM size (on the command line: options --vm-size Standard_D2s_v5), free cores, or request more in the Azure portal (Quotas), then choose Continue hydrating."
         ),
+        "RequestDisallowedByPolicy" if crate::engine::mfa_refusal(message).is_some() => crate::engine::mfa_refusal(message).unwrap_or_default().into(),
         "RequestDisallowedByPolicy" => "An Azure Policy on the subscription refuses it: ask the subscription owner for an exemption for the lab resource group, then choose Continue hydrating.".into(),
         "VMExtensionProvisioningError" | "VMAgentStatusCommunicationError" => {
             "A setup extension inside the VM failed (desktop agent or Entra sign-in). Choose Continue hydrating to try again; if it fails twice, choose Save cost (it removes the VM) and then Continue hydrating to build it again.".into()

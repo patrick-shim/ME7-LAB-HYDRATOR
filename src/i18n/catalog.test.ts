@@ -228,6 +228,27 @@ describe("translations", () => {
       keeps: ["The service is busy"],
       gone: ["did not delete", "Microsoft answered", "delete it in"],
     },
+    // Microsoft changed something, or answered in a way this version does not know.
+    {
+      text: "Microsoft no longer answers at the address this version of the app uses for this, so the app could not check it and changed nothing here. On App settings, choose Check for updates, then try again. Microsoft answered 404 (BadRequest): Resource not found for the segment 'networkAccess'.",
+      keeps: ["Resource not found for the segment 'networkAccess'"],
+      gone: ["no longer answers", "On App settings"],
+    },
+    { text: "Microsoft reports a state for Intune automatic enrollment that this version of the app does not know (filtered), so the app changed nothing here. On App settings, choose Check for updates, or look at it in the portal, then try again.", keeps: ["(filtered)"], gone: ["reports a state", "automatic enrollment", "On App settings"] },
+    {
+      text: "Microsoft asks you to sign in again for Azure (extra verification, or the sign-in ended). Microsoft asks for more verification for this, such as multifactor authentication (insufficient_claims). In the window, choose Refresh beside the subscription list on Connect and sign in, then try again. On the command line, run cli sign-in --lab <id> --remember again.",
+      gone: ["asks you to sign in", "more verification", "In the window", "On the command line"],
+    },
+    {
+      text: "Azure asks for multifactor authentication (MFA) for this change, and this sign-in did not use it. On Connect, choose Sign in again and finish the MFA check, then try again. If Microsoft does not ask for one, add an MFA method to your account first (your account page > Security info). Microsoft answered 403 (RequestDisallowedByAzure): Resource 'rg' was disallowed by Azure.",
+      keeps: ["Resource 'rg' was disallowed by Azure."],
+      gone: ["asks for multifactor", "On Connect", "If Microsoft does not"],
+    },
+    ...["Dehydrate lab again", "Remove leftovers again", "Remove lab 20261221-2100's objects again"].map(again => ({
+      text: `Entra PIM took the request to remove this role, but the role is still active. Choose ${again} in a few minutes.`,
+      gone: ["took the request", "in a few minutes"],
+    })),
+    { text: "Security Administrator for lab-secadmin@contoso.com: Entra PIM did not give this role (request status: Denied). See the request in the Entra admin center (Privileged Identity Management > Microsoft Entra roles > Pending requests), then choose Continue hydrating.", keeps: ["Denied"], gone: ["did not give", "See the request"] },
     // The lab VM, the scenario and the domain when Azure has no room or a policy refuses.
     { text: "The subscription's core quota in eastus2 is used up for Standard_D4as_v5 (the app chose it because Azure had no room for Standard_D4s_v5). Choose a smaller size in Lab options > VM size (on the command line: options --vm-size Standard_D2s_v5), free cores, or request more in the Azure portal (Quotas), then choose Continue hydrating.", gone: ["the app chose it", "core quota"] },
     {

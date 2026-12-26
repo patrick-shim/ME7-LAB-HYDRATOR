@@ -76,6 +76,17 @@ fn todays_api_errors_read_as_a_sentence_with_the_next_action() {
     let retired = "GET /subscriptions/s/providers/Microsoft.Security/locations returned 400 (NoRegisteredProviderFound): No registered resource provider found for location 'koreacentral' and API version '2015-06-01-preview' for type 'locations'. The supported api-versions are '2020-01-01, 2022-01-01'. The supported locations are 'koreacentral'.";
     assert!(summarize_error(retired).starts_with("Azure no longer takes the API version this version of the app uses for it: on App settings, choose Check for updates, then try again. Microsoft answered 400"), "{}", summarize_error(retired));
 
+    // Codes that always mean the version, and an address Microsoft withdrew.
+    let unsupported = "GET /subscriptions/s/providers/Microsoft.Security/locations returned 400 (UnsupportedApiVersionValue): The api-version is not supported.";
+    assert!(summarize_error(unsupported).starts_with("Azure no longer takes the API version"), "{}", summarize_error(unsupported));
+    let moved = "GET /beta/networkAccess/tenantStatus returned 404 (BadRequest): Resource not found for the segment 'networkAccess'.";
+    assert!(summarize_error(moved).starts_with("Microsoft no longer answers at the address this version of the app uses for this"), "{}", summarize_error(moved));
+    let gone = "GET /v1.0/groups/x returned 404 (Request_ResourceNotFound): Resource 'x' does not exist.";
+    assert!(summarize_error(gone).starts_with("Microsoft answered 404"), "{}", summarize_error(gone));
+    // Azure's MFA rule uses a policy's codes.
+    let mfa = "PUT /subscriptions/s/resourcegroups/rg returned 403 (RequestDisallowedByAzure): Resource 'rg' was disallowed by Azure: Users must authenticate with multi-factor authentication to create or update resources.";
+    assert!(summarize_error(mfa).starts_with("Azure asks for multifactor authentication (MFA) for this change") && !summarize_error(mfa).contains("An Azure Policy"), "{}", summarize_error(mfa));
+
     // A 403 that is not a missing permission keeps Microsoft's reason and Details.
     let policy = "PUT /subscriptions/s/resourcegroups/rg returned 403 (RequestDisallowedByPolicy): Resource 'rg' was disallowed by policy. Details: Policy 'Allowed locations' denies eastus2";
     let text = summarize_error(policy);

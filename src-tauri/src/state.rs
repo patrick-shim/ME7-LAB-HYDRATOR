@@ -137,6 +137,21 @@ struct SessionTokens {
     write: bool,
 }
 
+impl SessionTokens {
+    fn resource(&self, audience: Audience) -> Resource {
+        match (audience, self.write) {
+            (Audience::Graph, true) => Resource::GraphWrite,
+            (Audience::Graph, false) => Resource::Graph,
+            (Audience::Arm, _) => Resource::Azure,
+            (Audience::Foundry, _) => Resource::Foundry,
+            (Audience::Easm, _) => Resource::Easm,
+            (Audience::Perception, _) => Resource::Perception,
+            (Audience::Exchange, _) => Resource::Exchange,
+            (Audience::Compliance, _) => Resource::Compliance,
+        }
+    }
+}
+
 fn resource_audience(resource: Resource) -> Option<Audience> {
     Some(match resource {
         Resource::Graph | Resource::GraphWrite => Audience::Graph,
@@ -237,16 +252,7 @@ async fn token_or_renew<F: Future<Output = Result<Refreshed, RefreshError>>>(ses
 #[async_trait]
 impl TokenSource for SessionTokens {
     async fn token(&self, audience: Audience) -> Result<String, ApiError> {
-        let resource = match (audience, self.write) {
-            (Audience::Graph, true) => Resource::GraphWrite,
-            (Audience::Graph, false) => Resource::Graph,
-            (Audience::Arm, _) => Resource::Azure,
-            (Audience::Foundry, _) => Resource::Foundry,
-            (Audience::Easm, _) => Resource::Easm,
-            (Audience::Perception, _) => Resource::Perception,
-            (Audience::Exchange, _) => Resource::Exchange,
-            (Audience::Compliance, _) => Resource::Compliance,
-        };
+        let resource = self.resource(audience);
         session_token(&self.session, &self.lab_id, resource).await.map_err(|why| {
             let message = why.message(resource);
             // The network, or a proxy's page in place of Microsoft's answer.
@@ -274,6 +280,19 @@ impl TokenSource for SessionTokens {
             }
         }
         self.token(audience).await
+    }
+
+    /// The sign-in answers silently when it can; else the next run opens
+    /// the browser for it before it starts (`ensure_access`).
+    async fn answer_challenge(&self, audience: Audience, refused: &str, claims: &str, again: bool) -> Result<String, ApiError> {
+        let resource = self.resource(audience);
+        if let Some(session) = self.session.lock().await.as_mut().filter(|s| s.lab_id == self.lab_id) {
+            session.auth.challenge(resource, claims, again);
+        }
+        if again {
+            return Err(ApiError::SignedOut(RefreshError::Refused(crate::auth::MORE_VERIFICATION.into()).message(resource).into()));
+        }
+        self.renew(audience, refused).await
     }
 }
 
@@ -428,6 +447,26 @@ mod tests {
         }
         let tokens = SessionTokens { session: Arc::default(), lab_id: "abc123".into(), write: false };
         assert_eq!(tokens.token(Audience::Graph).await, Err(ApiError::SignedOut(signed_out_message().into())));
+    }
+
+    /// Azure asks for more than a fresh token carries: said as a sign-in, and
+    /// kept so that the next run opens the browser before it starts. Reads go
+    /// on with the token there is.
+    #[tokio::test]
+    async fn a_challenge_a_renewal_does_not_meet_waits_for_the_browser() {
+        let mut signed_in = signed_in();
+        signed_in.auth.store(Resource::Azure, Refreshed::for_a_test("azure"));
+        let session: SharedSession = Arc::new(Mutex::new(Some(signed_in)));
+        let tokens = SessionTokens { session: session.clone(), lab_id: "abc123".into(), write: true };
+        let refused = tokens.answer_challenge(Audience::Arm, "azure", "{}", true).await.unwrap_err();
+        assert!(matches!(&refused, ApiError::SignedOut(m) if m.contains("Microsoft asks you to sign in again for Azure") && m.contains("multifactor authentication")), "{refused}");
+        assert!(!crate::engine::access_lost(&refused.to_string()), "only this step stops");
+        assert_eq!(tokens.token(Audience::Arm).await.unwrap(), "azure");
+        let mut guard = session.lock().await;
+        let auth = &mut guard.as_mut().unwrap().auth;
+        assert!(auth.needs_browser(Resource::Azure) && !auth.needs_browser(Resource::GraphWrite));
+        auth.challenge_met(Resource::Azure);
+        assert!(!auth.needs_browser(Resource::Azure));
     }
 
     #[tokio::test(start_paused = true)]
