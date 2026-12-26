@@ -40,16 +40,17 @@ export function minutes(run: PlaybookRun, now = Date.now()): number {
 
 /** The playbook's last run: how it stands and which agents work in it. What it found is read in Perception. */
 export function LastRun({ run, onError }: { run: PlaybookRun; onError: (value: unknown) => void }) {
-  const state = runState(run.status, run.statusDetail);
+  const state = run.noReport ? { text: t("No test report"), tone: "bad" as const, icon: "warning" as const } : runState(run.status, run.statusDetail);
   const on = goesOn(run);
   return <div className={`playbook-run ${state.tone}`}>
     <span role="status" className={`chip ${state.tone === "bad" ? "turn" : state.tone === "run" ? "" : state.tone}`}><Icon name={state.icon} size={12} spin={state.icon === "refresh"} />{state.text}</span>
     <span>{on ? t("Started {time}, {minutes} min so far", { time: when(run.created), minutes: minutes(run) }) : t("Last run {time}, {minutes} min", { time: when(run.created), minutes: minutes(run) })}</span>
-    <button className="link-button" onClick={() => openLink(sessionPage(run.id)).catch(onError)}>{run.statusDetail === "waitingForInput" ? t("Answer it in Perception") : on ? t("Follow it in Perception") : t("See the result in Perception")}<Icon name="external" size={13} /></button>
+    <button className="link-button" onClick={() => openLink(sessionPage(run.id)).catch(onError)}>{run.statusDetail === "waitingForInput" ? t("Answer it in Perception") : on ? t("Follow it in Perception") : run.noReport ? t("See why in Perception") : t("See the result in Perception")}<Icon name="external" size={13} /></button>
     {run.agents.length > 0 && <ul>{run.agents.map((agent, index) => {
       const its = runState(agent.status);
       return <li key={index}><Icon name={its.icon} size={12} spin={its.icon === "refresh"} /><span lang="en">{agent.name}</span><span className="faint">{its.text}</span></li>;
     })}</ul>}
+    {run.noReport && <p>{t("Perception finished this run without a report, so it did not test. Open it in the Defender portal to see why, then start it again.")}</p>}
   </div>;
 }
 

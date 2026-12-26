@@ -39,14 +39,14 @@ async fn the_hosts_show_their_last_perception_run() {
     ]}));
     api.expect(Method::Get, "sessions/s-new/inputs", 200, json!({ "value": [{ "kind": "target", "value": "juice-waf.contoso.com" }] }));
     api.expect(Method::Get, "sessions/s-old/inputs", 200, json!({ "value": [{ "kind": "target", "value": "https://Juice.contoso.com/" }] }));
-    api.expect(Method::Get, "sessions/s-old/outputs", 200, json!({ "value": [] }));
+    api.expect(Method::Get, "sessions/s-old/outputs", 200, json!({ "value": [{ "id": "c3VtbWFyeQ", "kind": "summary" }] }));
     let view = exposure::view(&api, &lab, None).await;
     assert!(!view.workspace);
     let hosts: Vec<&str> = view.hosts.iter().map(|h| h.host.as_str()).collect();
     assert_eq!(hosts, ["juice.contoso.com", "juice-waf.contoso.com"]);
     assert_eq!(view.hosts[0].last_run.as_ref().unwrap().id, "s-old");
     assert!(view.hosts[1].last_run.as_ref().unwrap().running());
-    // Finished with no output: Perception did not test.
+    // Finished with nothing but Perception's own summary: it did not test.
     assert!(view.hosts[0].last_run.as_ref().unwrap().no_report);
     assert!(!view.hosts[1].last_run.as_ref().unwrap().no_report);
     // No token pasted: the app cannot check the record, Perception does.
@@ -189,6 +189,18 @@ async fn every_run_of_the_last_day_holds_its_host() {
     }
 }
 
+/// Seen 2026-12-26: the run whose pen test never began left summary.md, and
+/// showed as done.
+#[tokio::test]
+async fn a_summary_alone_is_no_test_report() {
+    let (summary, report) = (json!({ "id": "a", "kind": "summary" }), json!({ "id": "b", "kind": "artifact" }));
+    for (left, none) in [(json!([]), true), (json!([summary]), true), (json!([report]), false), (json!([summary, report]), false)] {
+        let api = FakeApi::new();
+        api.expect(Method::Get, "sessions/s-1/outputs", 200, json!({ "value": left }));
+        assert_eq!(exposure::without_report(&api, "s-1").await.unwrap(), none, "{left}");
+    }
+}
+
 #[tokio::test]
 async fn a_session_is_done_when_its_last_agent_is() {
     let session = json!({ "id": "s-1", "displayName": "Protect web app", "status": "succeeded", "statusDetail": "completed", "createdDateTime": "2026-12-24T16:38:33Z", "lastModifiedDateTime": "2026-12-24T17:11:26.2217873Z" });
@@ -197,6 +209,7 @@ async fn a_session_is_done_when_its_last_agent_is() {
         let api = FakeApi::new();
         api.expect(Method::Get, "sessions/s-1", 200, session.clone());
         api.expect(Method::Get, "sessions/s-1/agentRuns", 200, json!({ "value": [tested.clone(), last] }));
+        api.expect(Method::Get, "sessions/s-1/outputs", 200, json!({ "value": [{ "id": "a", "kind": "artifact" }] }));
         api
     };
     let api = read(json!({ "status": "succeeded", "completedDateTime": "2026-12-24T18:17:04.1Z" }));
@@ -221,7 +234,9 @@ async fn sessions_start_only_on_the_labs_hosts_once_owned() {
     assert!(api.calls.lock().unwrap().is_empty(), "nothing is asked of Perception before the checks pass");
     // No token pasted: the app leaves the ownership check to Perception and goes on.
     api.expect(Method::Get, "agenticSecurity/sessions?$top=15", 200, json!({ "value": [] }));
-    api.expect(Method::Get, "agenticSecurity/playbookDefinitions", 200, json!({ "value": [] }));
+    for body in hello().into_iter().chain([json!({ "id": 2, "result": { "structuredContent": { "value": [] } } })]) {
+        api.expect(Method::Post, crate::api::PERCEPTION_MCP, 200, body);
+    }
     let missing = exposure::start(&api, &lab, exposure::PROTECT, "juice-waf.contoso.com", None).await.unwrap_err();
     assert!(missing.contains("does not offer the playbook Protect web app"), "{missing}");
 }
@@ -231,11 +246,6 @@ async fn a_session_id_is_checked_before_it_goes_in_a_url() {
     let api = FakeApi::new();
     assert!(exposure::session(&api, "../me").await.is_err());
     assert!(exposure::session(&api, "").await.is_err());
-}
-
-#[test]
-fn protect_web_app_gets_the_target_only() {
-    assert_eq!(exposure::inputs("juice-waf.contoso.com"), json!([{ "kind": "target", "value": "juice-waf.contoso.com" }]));
 }
 
 /// One MCP answer per call, in the order the app makes them.
@@ -262,28 +272,52 @@ fn pen_test_playbook() -> Value {
     ]}]})
 }
 
-#[tokio::test]
-async fn the_pen_test_starts_through_perceptions_mcp_server() {
+/// Protect web app takes its target and nothing else.
+fn protect_playbook() -> Value {
+    json!({ "id": "pb-2", "uniqueName": exposure::PROTECT, "triggers": [{ "inputs": [
+        { "key": "target", "required": true, "acceptedInputTypes": ["target"], "minItems": 1, "maxItems": 1, "displayNameRequired": false },
+    ]}]})
+}
+
+/// Starts the playbook as the page does, and returns what Perception's MCP
+/// server was given for it.
+async fn started(playbook: Value, host: &str) -> Value {
     let [first, second] = hello();
+    let unique = playbook["uniqueName"].as_str().unwrap().to_owned();
     let api = mcp_api(vec![
         first,
         second,
-        json!({ "id": 2, "result": { "structuredContent": { "value": [pen_test_playbook()] } } }),
+        json!({ "id": 2, "result": { "structuredContent": { "value": [playbook] } } }),
         // An answer without structuredContent carries the same JSON as text.
         json!({ "id": 3, "result": { "content": [{ "type": "text", "text": "{\"id\":\"s-9\",\"status\":\"running\",\"createdAt\":\"2026-12-25T00:00:00Z\"}" }] } }),
     ]);
-    let run = exposure::start(&api, &starting_lab(), exposure::PEN_TEST, "juice.contoso.com", None).await.unwrap();
+    let run = exposure::start(&api, &starting_lab(), &unique, host, None).await.unwrap();
     assert_eq!((run.id.as_str(), run.created.as_str()), ("s-9", "2026-12-25T00:00:00Z"));
     assert!(run.running());
     let sent = api.calls_matching(Method::Post, crate::api::PERCEPTION_MCP);
     assert_eq!(sent.len(), 4);
+    assert!(api.calls_matching(Method::Post, "agenticSecurity").is_empty(), "a session Graph makes never tests");
     let start = &sent[3].as_ref().unwrap()["params"];
     assert_eq!(start["name"], "start_session");
-    assert_eq!(start["arguments"], json!({ "playbookId": "pb-1", "method": "manual", "inputs": [
+    start["arguments"].clone()
+}
+
+#[tokio::test]
+async fn the_pen_test_starts_with_every_kind_of_test() {
+    let given = started(pen_test_playbook(), "juice.contoso.com").await;
+    assert_eq!(given, json!({ "playbookId": "pb-1", "method": "manual", "inputs": [
         { "key": "target", "type": "target", "values": ["juice.contoso.com"], "displayName": "juice.contoso.com" },
         { "key": "attack-category", "type": "attackCategory", "values": ["injection", "cloud"] },
         { "key": "action-approval", "type": "actionApproval", "values": ["required"] },
     ]}));
+}
+
+/// Seen 2026-12-24 and 2026-12-26: a Protect web app session made through
+/// Graph ended within seconds, before its pen test began.
+#[tokio::test]
+async fn protect_web_app_starts_the_same_way_as_the_pen_test() {
+    let given = started(protect_playbook(), "juice-waf.contoso.com").await;
+    assert_eq!(given, json!({ "playbookId": "pb-2", "method": "manual", "inputs": [{ "key": "target", "type": "target", "values": ["juice-waf.contoso.com"] }] }));
 }
 
 #[tokio::test]

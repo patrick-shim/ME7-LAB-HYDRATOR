@@ -1231,21 +1231,24 @@ fn playbook_texts_follow_the_findings_the_scenario_still_shows() {
     let finding = |id: &str, state: FindingState| FindingView { id: id.into(), text: String::new(), state, note: String::new(), resource: String::new(), short: String::new(), playbooks: vec![] };
     let keep = |list: Vec<FindingView>| journal.set_output("abc123", FINDINGS_KEY, &serde_json::to_string(&list).unwrap()).unwrap();
     // As built.
-    keep(vec![finding("ssh-open", FindingState::Present), finding("storage-http", FindingState::Present)]);
+    let identity = |state| finding("over-privileged-identity", state);
+    keep(vec![finding("ssh-open", FindingState::Present), identity(FindingState::Present), finding("storage-http", FindingState::Present)]);
     let view = scenario_view::view(&journal, "abc123", "sub-1", &options).unwrap();
-    assert!(get(&view, "Identify attack paths").contains("open to the internet with a critically vulnerable library"));
     assert!(get(&view, "Reduce exposures risk").ends_with("such as the open SSH port or the storage account that accepts plain HTTP."));
     // SSH closed since.
-    keep(vec![finding("ssh-open", FindingState::Fixed), finding("storage-http", FindingState::Present)]);
+    keep(vec![finding("ssh-open", FindingState::Fixed), identity(FindingState::Present), finding("storage-http", FindingState::Present)]);
     let view = scenario_view::view(&journal, "abc123", "sub-1", &options).unwrap();
-    let paths = get(&view, "Identify attack paths");
-    assert!(paths.contains("no longer has SSH open to the internet") && paths.contains("may find no path"), "{paths}");
-    assert_eq!(view.playbooks.iter().find(|p| p.name == "Identify attack paths").unwrap().state, "partly");
+    // The Recon Agent needs no open port: the path runs through the identity.
+    let state = |v: &scenario_view::ScenarioView| v.playbooks.iter().find(|p| p.name == "Identify attack paths").unwrap().state;
+    assert!(get(&view, "Identify attack paths").contains("No port needs to be open for this."));
+    assert_eq!(state(&view), "ready");
     assert!(get(&view, "Reduce exposures risk").ends_with("such as the storage account that accepts plain HTTP."));
     // Nothing of the examples left.
-    keep(vec![finding("ssh-open", FindingState::Blocked), finding("storage-http", FindingState::Fixed)]);
+    keep(vec![finding("ssh-open", FindingState::Blocked), identity(FindingState::Fixed), finding("storage-http", FindingState::Fixed)]);
     let view = scenario_view::view(&journal, "abc123", "sub-1", &options).unwrap();
     assert!(get(&view, "Reduce exposures risk").ends_with("that the scenario's findings list as present."));
+    assert_eq!(state(&view), "partly");
+    assert!(get(&view, "Identify attack paths").contains("may report a shorter path or none"));
 }
 
 #[test]

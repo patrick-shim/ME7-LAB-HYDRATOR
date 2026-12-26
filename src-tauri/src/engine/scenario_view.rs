@@ -341,21 +341,17 @@ impl<'a> Facts<'a> {
         self.either(of_the_scenario, of_the_domain, self.needs_signals())
     }
 
+    /// The Recon Agent reads roles and settings and assumes the server is
+    /// taken over: with no inbound rule at all it still reported the path as
+    /// its highest (seen 2026-12-19 and 2026-12-25). Defender for Cloud's own
+    /// list starts from what the internet reaches, so it can stay empty.
     fn attack_paths(&self) -> Ready {
         let rg = rg_name(self.lab_id);
-        let ssh_open = self.shows(Finding::SshOpen);
-        let how = (self.cloud && self.plans).then(|| {
-            if ssh_open {
-                format!("Defender CSPM finds paths from the web server in {rg}, open to the internet with a critically vulnerable library, to the key vault and storage account its identity reaches. It needs the first agentless scan, which runs once a day: allow up to 24 hours after Hydrate.")
-            } else {
-                format!("The web server in {rg} no longer has SSH open to the internet (its finding shows as fixed or blocked: a policy of your organization can close it soon after Hydrate), so Defender CSPM may find no path from the internet to the key vault and storage account its identity reaches. Its other findings still count.")
-            }
-        });
-        match self.when(how, "Waits for the cloud scenario and the Defender for Cloud plans on Hydrate.") {
-            // Its main path starts at the open SSH port.
-            ("ready", how) if !ssh_open => ("partly", how),
-            other => other,
+        if self.cloud && !self.shows(Finding::OverPrivilegedIdentity) {
+            return ("partly", format!("The identity of the web server in {rg} has less access than the scenario gave it, so the Recon Agent may report a shorter path or none. To set it up again, choose Reset the scenario on Threat signals."));
         }
+        let how = self.cloud.then(|| format!("The Recon Agent reads roles and settings. It reports how far someone who takes over the web server in {rg} gets through its identity: to the key vault's secret and the customer data. No port needs to be open for this. Defender for Cloud's own list of attack paths is separate, and can stay empty when a policy of your organization closes SSH on the server."));
+        self.when(how, WAITS_FOR_CLOUD)
     }
 
     fn posture(&self) -> Ready {

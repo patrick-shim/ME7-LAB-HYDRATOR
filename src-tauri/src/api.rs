@@ -612,9 +612,9 @@ impl HttpApi {
             if !renewed && (status == 401 || missing_scope(status, &answer.text) || not_authorized) {
                 renewed = true;
                 if status == 401 {
-                    crate::activitylog::note(&self.lab_id, "", &format!("{} {origin} returned 401 (request-id {request_id}); trying again with a fresh token.", method.as_str()));
+                    crate::activitylog::note(&self.lab_id, "", &format!("{} {origin} returned 401 (request-id {}); trying again with a fresh token.", method.as_str(), crate::activitylog::id_or_none(request_id)));
                 } else if !not_authorized {
-                    crate::activitylog::note(&self.lab_id, "", &format!("{} {origin} returned 403 for a permission its token lacks (request-id {request_id}); trying again with a fresh token.", method.as_str()));
+                    crate::activitylog::note(&self.lab_id, "", &format!("{} {origin} returned 403 for a permission its token lacks (request-id {}); trying again with a fresh token.", method.as_str(), crate::activitylog::id_or_none(request_id)));
                 }
                 token = self.tokens.renew(audience, &token).await.map_err(|e| e.after_a_lost_try(maybe_applied))?;
                 continue;
@@ -633,7 +633,7 @@ impl HttpApi {
             refused += 1;
             maybe_applied |= change && status >= 500;
             if let Some(wait) = retry_wait(method, url, status, &answer.text, answer.retry_after, refused).filter(in_time) {
-                crate::activitylog::note(&self.lab_id, "", &format!("{} {origin} returned {status} (request-id {request_id}); trying again in {wait} s.", method.as_str()));
+                crate::activitylog::note(&self.lab_id, "", &format!("{} {origin} returned {status} (request-id {}); trying again in {wait} s.", method.as_str(), crate::activitylog::id_or_none(request_id)));
                 self.pause(wait).await.map_err(|e| e.after_a_lost_try(maybe_applied))?;
                 continue;
             }

@@ -119,7 +119,8 @@ pub(crate) async fn setup_tenant(lab_id: String, app: tauri::AppHandle, state: S
     .await;
     give_back(state.setup_cancel.lock().await, &cancel);
     let _ = app.emit("setup-running", serde_json::json!({ "labId": lab_id, "running": false }));
-    let result = result?;
+    // How it ended stands in the log too, not only in the window.
+    let result = result.inspect_err(|e| activitylog::write(&lab_id, if e == bootstrap::SETUP_CANCELLED { "note" } else { "error" }, "", &format!("Set up this tenant: {e}")))?;
     // With permissions it may have lacked: the next Hydrate tries again what it could not delete.
     let _ = state.journal.delete_output(&lab_id, engine::published::TIDY_KEY);
     // The sign-in service may not know a new registration for a minute or
@@ -139,9 +140,12 @@ pub(crate) async fn setup_tenant(lab_id: String, app: tauri::AppHandle, state: S
     })?;
     // The window takes the saved lab also when the command line started the setup.
     let _ = app.emit("lab-saved", &profile);
+    activitylog::note(&lab_id, "", &format!("Set up this tenant: {FINISHED}"));
     renew_sign_in(&app, &state, &profile).await;
     Ok(profile)
 }
+
+const FINISHED: &str = "Finished without an error.";
 
 /// After setup: a sign-in made with another app registration lacks what
 /// this one was just given (seen 2026-12-18: the test phish refused with

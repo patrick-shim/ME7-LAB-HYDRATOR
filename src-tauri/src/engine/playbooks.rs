@@ -231,7 +231,11 @@ pub async fn runs(api: &dyn Api) -> Result<Vec<PlaybookRun>, String> {
     let sessions = perception.sessions().await?;
     let mut runs = Vec::new();
     for playbook in &STARTABLE {
-        runs.extend(newest(&mut perception, &sessions, playbook).await?);
+        let Some(mut last) = newest(&mut perception, &sessions, playbook).await? else { continue };
+        if playbook.takes == Takes::Host && last.run.status == "succeeded" {
+            last.run.no_report = exposure::without_report(api, &last.run.id).await?;
+        }
+        runs.push(last);
     }
     Ok(runs)
 }
@@ -264,7 +268,8 @@ async fn newest(perception: &mut Perception<'_>, sessions: &[Value], playbook: &
 pub fn run_line(run: &PlaybookRun) -> String {
     let agents: Vec<String> = run.agents.iter().map(|a| format!("{} {}", a.name, a.status)).collect();
     let agents = if agents.is_empty() { String::new() } else { format!(" | {}", agents.join(", ")) };
-    format!("RUN {} | {} ({}) | started {} | changed {} | session {}{agents}", run.playbook, run.run.status, run.run.status_detail, run.run.created, run.run.modified, run.run.id)
+    let status = if run.run.no_report { r"ended without a test report" } else { run.run.status.as_str() };
+    format!("RUN {} | {status} ({}) | started {} | changed {} | session {}{agents}", run.playbook, run.run.status_detail, run.run.created, run.run.modified, run.run.id)
 }
 
 /// The lines the command line prints for an offer.

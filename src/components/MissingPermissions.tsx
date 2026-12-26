@@ -6,7 +6,7 @@ import { gapsUnread, type LabGaps } from "../lab-view";
 
 /** What a page needs that this tenant's lab app was set up without (src-tauri/src/auth.rs LATER_WRITE_SCOPES names the pages). */
 export function MissingPermissions({ page, labId, signedIn, onConnect }: {
-  page: "dehydrate" | "signals" | "webapp" | "identity"; labId: string; signedIn: boolean; onConnect: () => void;
+  page: "dehydrate" | "signals" | "identity"; labId: string; signedIn: boolean; onConnect: () => void;
 }) {
   const [found, setFound] = useState<LabGaps>({ labId: "", gaps: [] });
   useEffect(() => {
