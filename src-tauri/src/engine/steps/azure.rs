@@ -204,11 +204,21 @@ impl Step for EntraDiagnostics {
 
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
         let workspace = ctx.require_output("workspaceId")?;
-        let mut logs: Vec<Value> = ENTRA_LOG_CATEGORIES.iter().map(|c| json!({ "category": c, "enabled": true })).collect();
+        let lab = || ENTRA_LOG_CATEGORIES.iter().map(|c| json!({ "category": c, "enabled": true }));
         // The setting is written whole: other logs you turned on in it stay on.
-        if let Some(setting) = ctx.api.get_opt(&Self::url(ctx)).await? {
-            logs.extend(setting.pointer("/properties/logs").and_then(Value::as_array).into_iter().flatten().filter(|l| on(l) && !ENTRA_LOG_CATEGORIES.contains(&field(l, "category").as_str())).cloned());
-        }
+        // Azure refuses a group such as allLogs next to single logs, and
+        // allLogs holds the lab's: then it stays alone.
+        let logs: Vec<Value> = match ctx.api.get_opt(&Self::url(ctx)).await? {
+            Some(setting) => {
+                let yours: Vec<Value> = setting.pointer("/properties/logs").and_then(Value::as_array).into_iter().flatten().filter(|l| on(l)).cloned().collect();
+                if Self::not_sent(&setting).is_empty() {
+                    yours
+                } else {
+                    lab().chain(yours.into_iter().filter(|l| !field(l, "category").is_empty() && !ENTRA_LOG_CATEGORIES.contains(&field(l, "category").as_str()))).collect()
+                }
+            }
+            None => lab().collect(),
+        };
         ctx.api
             .call(Method::Put, &Self::url(ctx), Some(json!({ "properties": { "workspaceId": workspace, "logs": logs } })))
             .await?;

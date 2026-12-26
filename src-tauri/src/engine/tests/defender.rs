@@ -1182,6 +1182,11 @@ async fn an_entra_log_setting_that_no_longer_sends_is_put_right() {
     let sent = api.calls_matching(Method::Put, "diagnosticSettings/")[1].clone().unwrap();
     assert_eq!(sent["properties"]["workspaceId"], "/subscriptions/x/workspaces/ws");
     assert_eq!(sent["properties"]["logs"].as_array().unwrap().len(), 5, "RiskyUsers stays: {sent}");
+    // Azure refuses allLogs next to single logs, so it stays alone.
+    let all = json!([{"categoryGroup": "allLogs", "enabled": true}]);
+    api.expect(Method::Get, "diagnosticSettings/", 200, json!({"properties": {"workspaceId": "/subscriptions/x/workspaces/other", "logs": all}})).expect(Method::Put, "diagnosticSettings/", 200, json!({}));
+    steps::EntraDiagnostics.apply(&ctx).await.unwrap();
+    assert_eq!(api.calls_matching(Method::Put, "diagnosticSettings/")[2].clone().unwrap()["properties"]["logs"], all);
 }
 
 /// The policy alone keeps no prompt evidence on an older Defender.
