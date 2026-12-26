@@ -37,6 +37,7 @@
   --button-b: #6a4fe0;
   --on-button: #ffffff;
   --ok: #3ddc97;
+  --on-ok: #05261a;
   --ok-soft: rgba(61, 220, 151, 0.12);
   --ms: #b39dff;
   --ms-soft: rgba(167, 139, 250, 0.14);
@@ -120,6 +121,7 @@
   --accent: #1f6be0;
   --accent-text: #1a5cc4;
   --ok: #0c8050;
+  --on-ok: #ffffff;
   --ok-soft: rgba(12, 128, 80, 0.1);
   --ms: #6447d6;
   --ms-soft: rgba(100, 71, 214, 0.1);

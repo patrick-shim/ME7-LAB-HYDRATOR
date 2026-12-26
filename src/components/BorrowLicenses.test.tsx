@@ -18,7 +18,7 @@ const render = (value: LicensePlan, mode: "options" | "step", saved: string[] = 
 describe("Borrow licenses", () => {
   it("names who lends before anything is borrowed, with one confirmation", () => {
     const html = render(plan({}), "step");
-    expect(html).toContain("Borrow 2 license(s) from sample users");
+    expect(html).toContain("Borrow 2 licenses from sample users");
     expect(html).toContain(seatsText(plan({})));
     expect(html).toContain("Zed Former");
     expect(html).toContain("sign-in blocked");

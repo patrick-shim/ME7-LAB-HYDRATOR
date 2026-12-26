@@ -9,7 +9,7 @@ import type { DnsRecord, LabProfile, Operation, PlannedStep } from "./types";
 const lab = { labId: "abc123", tenant: "contoso.onmicrosoft.com", defaultDomain: "contoso.onmicrosoft.com", options: null } as LabProfile;
 
 /** What the boxes of the steps that wait for you do: nothing, here. */
-const actions = (set: Partial<TurnActions> = {}): TurnActions => ({ busy: null, checking: null, locked: false, hydrating: false, held: false, onPortal: () => undefined, onVerify: () => undefined, onHydrate: () => undefined, onError: () => undefined, ...set });
+const actions = (set: Partial<TurnActions> = {}): TurnActions => ({ busy: null, checking: null, locked: false, hydrating: false, held: false, after: null, onPortal: () => undefined, onVerify: () => undefined, onHydrate: () => undefined, onError: () => undefined, ...set });
 
 /** A step Lab options turned off whose earlier build is still in the lab. */
 const left: PlannedStep = {

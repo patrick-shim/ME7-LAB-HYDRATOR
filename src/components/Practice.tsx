@@ -14,7 +14,7 @@ export interface PracticeProps {
   lab: LabProfile; signedIn: boolean; operation: Operation | null;
   /** The page's actions wait: something runs, or nobody is signed in. `why` says which. */
   locked: boolean; why?: string;
-  onConnect: () => void; onOptions: () => void; onError: (value: unknown) => void;
+  onConnect: () => void; onOptions: () => void; onHydrate: () => void; onError: (value: unknown) => void;
 }
 
 export function PracticeHeading({ practice, text }: { practice: Practice; text: string }) {
@@ -47,6 +47,12 @@ export function StateChip({ state }: { state: PracticeState }) {
 export function OptionOff({ text, onOptions }: { text: string; onOptions: () => void }) {
   return <div className="notice turn"><Icon name="hand" size={17} /><div>{text}{" "}
     <button className="button small" onClick={onOptions}>{t("Open Lab options")}</button></div></div>;
+}
+
+/** The practice waits for something Hydrate builds: says so, with the way there. */
+export function NotBuilt({ text, onHydrate }: { text: string; onHydrate: () => void }) {
+  return <div className="notice turn"><Icon name="hand" size={17} /><div>{text}{" "}
+    <button className="button small" onClick={onHydrate}>{t("Open Hydrate")}</button></div></div>;
 }
 
 /** Asked for before an action starts: what it does, a button that starts it, and Cancel. Stays rendered while closed, so the focus finds its way back. */

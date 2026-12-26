@@ -81,13 +81,13 @@ describe("Overview", () => {
     expect(fresh).toContain("0 of 59");
     const waits = status(step("a"), step("b", "waiting_for_user"), step("c", "failed"), step("d", "pending", `${BLOCKED_PREFIX}No room in the region.`), step("e", "pending"));
     expect(openSteps(waits)).toBe(3);
-    expect(glance(waits)).toContain("3 step(s) of the last run wait for you or did not finish.");
+    expect(glance(waits)).toContain("Steps of the last run that wait for you or did not finish: 3.");
     // A run going on says so itself, on every page.
     expect(glance(waits, true)).not.toContain("Open Hydrate");
     const done = glance(status(step("a"), step("b")));
     expect(done).toContain("2 of 59");
     expect(done).toContain("Nothing");
-    expect(done).toContain("deallocated");
+    expect(done).toContain("Stopped, no compute charges");
     expect(done).toContain("rg-e7lab-20261225-0900");
   });
 
@@ -123,7 +123,7 @@ describe("the left menu", () => {
   it("before a sign-in, opens Connect and says what the other pages need", () => {
     const html = menu([lab()], lab(), false);
     expect(html).toContain('<p class="nav-need">Sign in and choose a subscription first.</p>');
-    expect(menu([], null)).toContain('<p class="nav-need">Pick a lab first.</p>');
+    expect(menu([], null)).toContain('<p class="nav-need">Add your lab tenant first.</p>');
     expect(menu([lab()], lab())).not.toContain("nav-need");
     expect(menu([lab()], { ...lab(), options: null } as LabProfile)).toContain("Save lab options first.</p>");
     // Every closed page names the same next thing, also where the line is hidden.

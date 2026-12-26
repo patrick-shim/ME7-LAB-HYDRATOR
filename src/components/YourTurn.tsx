@@ -17,6 +17,8 @@ export interface TurnActions {
   hydrating: boolean;
   /** Another operation holds the lab: no Hydrate looks at this step, and the page's own check waits until it ends. */
   held: boolean;
+  /** What follows this step: other steps the app builds, nothing (it is the last one), or another step of yours. */
+  after: "continue" | "finished" | null;
   onPortal: (stepId: string) => void; onVerify: (stepId: string) => void; onHydrate: () => void; onError: (value: unknown) => void;
 }
 
@@ -26,7 +28,7 @@ export function TurnBox({ step, lab, message, checkedAt, checkLocked, actions }:
   /** Check now and I've done it: open beside a Hydrate this window runs once that run has left this step to you, off while anything else holds the lab. */
   checkLocked: boolean; actions: TurnActions;
 }) {
-  const { busy, checking, locked, hydrating, held, onPortal, onVerify, onHydrate, onError } = actions;
+  const { busy, checking, locked, hydrating, held, after, onPortal, onVerify, onHydrate, onError } = actions;
   // The app goes on with this step itself once your part is done. One that only checks has nothing to go on with: Check now is all it takes.
   const appBuilt = step.info.mode !== "guided" && !step.onlyChecks;
   const inApp = IN_APP_PORTAL_STEPS.includes(step.info.id);
@@ -56,7 +58,8 @@ export function TurnBox({ step, lab, message, checkedAt, checkLocked, actions }:
     {found.length > 0 ? <div className="turn-found"><strong>{t("What the app found")}</strong><ul>{found.map(line => <li key={line}>{tx(line)}</li>)}</ul></div>
       : message && <p className="turn-why"><Icon name="info" size={15} />{message}</p>}
     {inApp && <div className="turn-primary">
-      <div><strong>{t("The app can do this for you.")}</strong> {t("It opens Microsoft Defender in its own window; sign in there once and it makes this change and checks it. Then choose Continue hydrating for the steps that wait for it.")}</div>
+      <div><strong>{t("The app can do this for you.")}</strong> {sentences(t("It opens Microsoft Defender in its own window; sign in there once and it makes this change and checks it."),
+        after === "continue" ? t("Then choose Continue hydrating for the steps that are left.") : after === "finished" ? t("That finishes the lab.") : null)}</div>
       <button className="button primary small" onClick={() => onPortal(step.info.id)} disabled={locked}><Icon name={busy === step.info.id ? "refresh" : "play"} size={13} spin={busy === step.info.id} />{busy === step.info.id ? t("Working in Defender…") : t("Do it for me")}</button>
     </div>}
     {inApp && step.guide.length > 0 ? <details className="turn-manual"><summary>{t("Or do it yourself in the portal")}</summary>{clicks}</details> : clicks}

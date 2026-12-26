@@ -241,7 +241,8 @@ if (-not $armScope) { throw 'Could not find the Azure Service Management user_im
 $body = @{
     displayName            = 'Microsoft ME7 Lab Hydrator'
     signInAudience         = 'AzureADMyOrg'
-    isFallbackPublicClient = $true
+    # Off: the app signs in through the browser only, never with a device code.
+    isFallbackPublicClient = $false
     tags                   = @($tag)
     publicClient           = @{ redirectUris = @('http://localhost') }
     requiredResourceAccess = @(

@@ -2,6 +2,7 @@ import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { t, tx } from "../i18n";
 import { Icon, engineError, openLink } from "../ui";
+import { More } from "./PageParts";
 import type { LabProfile, PerceptionCost } from "../types";
 
 const money = (amount: number, currency: string) => `${amount.toFixed(2)} ${currency}`;
@@ -33,7 +34,8 @@ export function PerceptionCostPanel({ lab, signedIn, onError }: { lab: LabProfil
 
   return <section className="panel form-panel">
     <div className="panel-title"><span className="brand-chip"><Icon name="billing" size={20} /></span><h2>{t("Perception cost this month")}</h2></div>
-    <p className="panel-copy">{t("Read from Cost Management in the resource group where Perception pay-as-you-go bills. The Defender portal's Cost & usage page reads the billing account, which Microsoft's internal billing accounts refuse; the resource group's costs can be read wherever your account may read that group. This only reads: it changes nothing of Perception's billing.")}</p>
+    <p className="panel-copy">{t("What Perception has cost this month so far, read from Azure. Nothing is changed.")}</p>
+    <More>{t("Read from Cost Management in the resource group where Perception pay-as-you-go bills. The Defender portal's Cost & usage page reads the billing account, which Microsoft's internal billing accounts refuse; the resource group's costs can be read wherever your account may read that group. This only reads: it changes nothing of Perception's billing.")}</More>
     {cost && <CostView cost={cost} />}
     {failed && <p className="guide-note" role="alert">{tx(failed)}</p>}
     <div className="form-actions">

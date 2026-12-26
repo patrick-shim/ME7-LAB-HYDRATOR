@@ -203,8 +203,9 @@ export function ConnectPage({ lab, session, log, notice, gaps, updating, running
         <option value="">{loadingSubs ? t("Loading your subscriptions…") : t("Choose a subscription…")}</option>
         {subs.map(item => <option key={item.id} value={item.id} disabled={item.state.toLowerCase() !== "enabled"}>{item.displayName} {item.state.toLowerCase() !== "enabled" ? `(${subscriptionState(item.state)})` : ""}</option>)}
         {lab.subscriptionId && !subs.some(item => item.id === lab.subscriptionId) && <option value={lab.subscriptionId}>{lab.subscriptionName || lab.subscriptionId}</option>}
-      </select>{lab.subscriptionId && <span className="field-hint">{lab.subscriptionId}</span>}</label>
+      </select></label>
         <button className="button small" onClick={() => loadSubs(true)} disabled={busy || loadingSubs}><Icon name="refresh" size={14} spin={loadingSubs} />{t("Refresh")}</button></div>}
+      {session && lab.subscriptionId && <p className="field-hint">{lab.subscriptionId}</p>}
       {subsWarning && <div className="notice"><Icon name="info" size={17} /><div>{tx(subsWarning)}</div></div>}
       {subs.some(item => item.state.toLowerCase() !== "enabled") && <p className="field-hint">{t("Greyed-out subscriptions are disabled, past due or expired in Azure and cannot hold the lab.")}</p>}
     </StepPanel>

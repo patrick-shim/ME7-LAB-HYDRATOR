@@ -84,8 +84,8 @@ export function LabsPage({ labs, selected, busyLab, onChoose, onCreated, onForge
                 : forgetting.left === 0
                 ? t("Forget it on this computer? Nothing in the tenant changes.")
                 : forgetting.usd > 0
-                  ? t("Forget it on this computer? Nothing in the tenant changes: the {count} change(s) the lab made stay there, about US${amount} a month. Dehydrate first to remove them, or add the tenant again later to continue the lab.", { count: forgetting.left, amount: forgetting.usd })
-                  : t("Forget it on this computer? Nothing in the tenant changes: the {count} change(s) the lab made stay there. Dehydrate first to remove them, or add the tenant again later to continue the lab.", { count: forgetting.left })}</span>
+                  ? t("Forget it on this computer? Nothing in the tenant changes: what the lab made ({count} changes on record) stays there, about US${amount} a month. Dehydrate first to remove it, or add the tenant again later to continue the lab.", { count: forgetting.left, amount: forgetting.usd })
+                  : t("Forget it on this computer? Nothing in the tenant changes: what the lab made ({count} changes on record) stays there. Dehydrate first to remove it, or add the tenant again later to continue the lab.", { count: forgetting.left })}</span>
               <button className="button small danger" onClick={() => forget(item.labId)}>{forgetting.left === 0 && !forgetting.unread ? t("Forget") : t("Forget anyway")}</button><button className="button ghost small" onClick={() => setForgetting(null)}>{t("Keep")}</button></span>
             : <button ref={element => { forgetButtons.current[item.labId] = element; }} className="button ghost small" onClick={() => askForget(item.labId)} disabled={busyLab === item.labId || reading === item.labId} title={busyLab === item.labId ? t("The lab is running. Stop it or wait for it to finish first.") : t("Removes this lab from the list on this computer only. Nothing in the tenant changes.")}>{t("Forget")}</button>}
         </div>

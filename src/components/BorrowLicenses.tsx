@@ -6,7 +6,7 @@ import type { LabOptions, Lender, LicensePlan } from "../types";
 
 /** What the box says about the seats: how many are free, how many the lab needs. */
 export function seatsText(plan: LicensePlan): string {
-  return t("Only {free} {license} license(s) are free and {need} lab user(s) need one.", { free: plan.free ?? 0, license: plan.name, need: plan.need.length });
+  return t("Free {license} licenses: {free}. Lab users that need one: {need}.", { free: plan.free ?? 0, license: plan.name, need: plan.need.length });
 }
 
 /** The lenders shown first: the chosen ones, in the plan's order. */
@@ -83,7 +83,7 @@ export function BorrowView({ plan, saved, mode, locked, onLenders, onError }: {
   return <div className="notice turn borrow-box">
     <Icon name="people" size={17} />
     <div>
-      <strong>{t("Borrow {count} license(s) from sample users", { count: plan.short })}</strong>
+      <strong>{plan.short === 1 ? t("Borrow 1 license from a sample user") : t("Borrow {count} licenses from sample users", { count: plan.short })}</strong>
       <p>{seatsText(plan)} {t("Your demo tenant gave the others to its sample users. The app can borrow {count} from these users when Hydrate runs, and Dehydrate gives them back. It never takes yours, an admin's, a guest's or one a group gives.", { count: plan.short })}</p>
       <ul className="change-list">{shown.slice(0, plan.short).map(lender => <li key={lender.id}><strong>{lender.displayName}</strong> <code>{lender.upn}</code>{!lender.enabled && <em> {t("(sign-in blocked, so nobody uses it)")}</em>}</li>)}</ul>
       <p className="field-hint">{tx(plan.note)}</p>

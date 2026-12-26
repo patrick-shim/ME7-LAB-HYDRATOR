@@ -6,7 +6,7 @@ import type { Starting } from "./practice/PlaybookStart";
 import { Results } from "./practice/WebAppPage";
 import { playbookId, sortedFindings, sortedPlaybooks } from "./components/scenario-states";
 import { ByPlaybook, ScenarioTree } from "./components/ScenarioTree";
-import { SignalItems } from "./components/SignalItems";
+import { IdentityCard, SignalItems } from "./components/SignalItems";
 import { IdentityPractice } from "./practice/IdentityPage";
 import { AGENT_GLYPHS, AgentChips } from "./components/AgentChip";
 import type { IdentityView, LabProfile, Playbook, ScenarioFinding, ScenarioView } from "./types";
@@ -135,7 +135,7 @@ describe("Perception scenario tree", () => {
 
   it("sums up what the lab gives Perception", () => {
     expect(html).toContain("What this lab gives Perception");
-    expect(html).toContain("2 findings to find; 1 are not set up here.");
+    expect(html).toContain("Findings to find: 2. Not set up here: 1.");
     expect(html).toContain("6 of 9 playbooks are ready.");
   });
 
@@ -213,6 +213,23 @@ describe("What a set of signals sends", () => {
     const html = renderToStaticMarkup(<SignalItems items={view.signalItems.map(item => ({ ...item, last: null }))} sentAt={null} />);
     expect(html).not.toContain("Not in the last set");
   });
+
+  it("shows Defender for Identity as a card like the others, with the way to the page that sends its signals", () => {
+    const item = (id: string, last: string | null) => ({ id, product: "Microsoft Defender for Identity", short: "MDI", sends: "Sends it.", raises: "", last });
+    const card = (identity: Partial<IdentityView> | null) => renderToStaticMarkup(<IdentityCard identity={identity as IdentityView | null} onIdentity={() => {}} onOptions={() => {}} />);
+    const sent = card({ watched: true, signalsAt: "2026-12-26 01:12", signalItems: [item("samr", "Did it."), item("ldap", "Did it.")] });
+    for (const text of ['title="Microsoft Defender for Identity">MDI<', "What is sent", "Alert to look for", "All 2 activities ran on 2026-12-26 01:12.", "The button below does not send these.", "Send them on Active Directory"]) expect(sent).toContain(text);
+    const partly = card({ watched: true, signalsAt: "2026-12-26 01:12", signalItems: [item("samr", "Did it."), item("ldap", null)] });
+    expect(partly).toContain("Partly sent");
+    expect(partly).toContain("1 of 2 activities ran on 2026-12-26 01:12.");
+    const waiting = card({ watched: false, signalsAt: null, signalItems: [item("samr", null)] });
+    expect(waiting).toContain("Not sent yet");
+    expect(waiting).not.toContain("Last set");
+    expect(waiting).toContain("See what is left on Active Directory");
+    const off = card(null);
+    expect(off).toContain("Off in Lab options");
+    expect(off).toContain("Turn it on in Lab options");
+  });
 });
 
 describe("Active Directory page", () => {
@@ -234,7 +251,7 @@ describe("Active Directory page", () => {
     expect(html).toContain("The domain is ready; waiting for Defender for Identity&#x27;s sensor on e7dc-abc123.");
     expect(html).toContain("An admin whose password never expires (e7lab-admin-noexpire).");
     expect(html).toContain("The member server, trusted for unconstrained delegation.");
-    expect(html).toMatch(/<button class="button primary" disabled=""[^>]*>.*Send the signals again/);
+    expect(html).toMatch(/<button class="button primary" disabled=""[^>]*>.*Send the signals/);
     expect(html).toContain("Costs about US$288 a month");
   });
 

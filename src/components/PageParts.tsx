@@ -14,6 +14,11 @@ export function NeedSignIn({ onGo }: { onGo?: () => void }) {
     {onGo && <> <button className="button small" onClick={onGo}>{t("Open Connect")}</button></>}</div></div>;
 }
 
+/** What only some want to know: opened on request, so the short answer stays in view. */
+export function More({ children }: { children: ReactNode }) {
+  return <details className="more"><summary>{t("More about this")}</summary><div className="field-hint">{children}</div></details>;
+}
+
 /** A part of a page that could not be read: why, and the way to read it again. */
 export function ReadProblem({ text, reading = false, onAgain }: { text: string; reading?: boolean; onAgain: () => void }) {
   return <div className="notice turn" role="status"><Icon name="warning" size={17} /><div>{text}{" "}

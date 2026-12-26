@@ -6,7 +6,7 @@ import { named } from "../naming";
 import { useLabStatus, useLabVm } from "../lab-reads";
 import { ENTRA_URL, INTUNE_URL } from "../lab-links";
 import { NeedSignIn, ReadProblem } from "../components/PageParts";
-import { OptionOff, Part, PracticeHeading, type PracticeProps } from "../components/Practice";
+import { NotBuilt, OptionOff, Part, PracticeHeading, type PracticeProps } from "../components/Practice";
 import type { DesktopAccess, LabProfile, PersonaStatus } from "../types";
 
 /** A VM's power state as Azure reports it, in words of the window's language. */
@@ -15,6 +15,11 @@ const POWER_WORDS: Record<string, string> = {
   deallocated: mark("deallocated"), deallocating: mark("deallocating"),
 };
 export const powerWord = (power: string) => POWER_WORDS[power] ? t(POWER_WORDS[power]) : power;
+
+/** The same as a figure of its own (Overview), with what it means for the bill. */
+export const powerFigure = (power: string) => power === "running" ? t("Running")
+  : power === "deallocated" ? t("Stopped, no compute charges")
+  : power === "stopped" ? t("Shut down, still charged") : powerWord(power);
 
 /** Copies a pass. The app clears it from the clipboard after a minute if it
  *  still holds it, even while this window is in the background, and asks
@@ -54,7 +59,6 @@ function VmState({ vm, vmOff, signedIn, unread }: { vm: DesktopAccess | undefine
   const facts = vmFacts(vm, vmOff);
   const host = <strong>{vm.host}</strong>;
   if (facts.deleting) return <T text="{host} is being deleted (Save cost or Dehydrate); it disappears within about 15 minutes." host={host} />;
-  if (facts.missing) return <>{t("The lab VM is not built: Save cost or Dehydrate removed it, or Hydrate has not built it yet. Open Hydrate and choose Continue hydrating.")}</>;
   if (facts.available) return <T text="{host} is ready to connect." host={host} />;
   if (facts.deallocating) return <T text="{host} is being deallocated: compute charges stop in a minute or two." host={host} />;
   if (facts.deallocated) return vmOff ? <T text="{host} is stopped (deallocated), so its compute costs nothing." host={host} />
@@ -66,7 +70,7 @@ function VmState({ vm, vmOff, signedIn, unread }: { vm: DesktopAccess | undefine
 }
 
 /** Try the lab > VM and users: start the VM, sign in to it as a persona, and stop it again. */
-export function DesktopPage({ lab, signedIn, operator, operation, locked, why, onConnect, onOptions, onError }: PracticeProps & { operator: string | null }) {
+export function DesktopPage({ lab, signedIn, operator, operation, locked, why, onConnect, onOptions, onHydrate, onError }: PracticeProps & { operator: string | null }) {
   const { status, problem, read } = useLabStatus(lab, operation);
   const { vm, problem: vmProblem, reading, read: readVm } = useLabVm(lab, signedIn);
   const [busy, setBusy] = useState<"start" | "deallocate" | null>(null);
@@ -96,25 +100,26 @@ export function DesktopPage({ lab, signedIn, operator, operation, locked, why, o
 
     <Part name="ready" className={shown ? `desktop-card ${facts.available ? "ok" : facts.stopped ? "stopped" : facts.halted ? "halted" : "wait"}` : ""}>
       {vmOff && !facts.leftOver && <OptionOff text={t("The lab VM is off for this lab. The personas below work without it, in any browser.")} onOptions={onOptions} />}
+      {!vmOff && facts.missing && <NotBuilt text={t("The lab VM is not built. Hydrate builds it, and shows the cost first.")} onHydrate={onHydrate} />}
       {facts.leftOver && <p className="guide-note" role="note">{facts.deallocated
         ? t("The VM option is off in Lab options, but the VM from an earlier run is still in the lab. Its disk costs money, and so does its compute until it is deallocated: it is deallocated now; remove it with Save cost or Dehydrate.")
         : t("The VM option is off in Lab options, but the VM from an earlier run is still in the lab. Its disk costs money, and so does its compute until it is deallocated: choose Stop the VM below, or remove it with Save cost or Dehydrate.")}</p>}
-      {shown && <>
+      {shown && !facts.missing && <>
         <div className="desktop-status" role="status"><i className="status-dot" /><div><VmState vm={vm} vmOff={vmOff} signedIn={signedIn} unread={!!vmProblem} /></div></div>
         {vmProblem && <ReadProblem text={vm === undefined ? t("Could not check the desktop: {error}", { error: tx(vmProblem) })
           : t("Could not check the desktop just now, so it may have changed since: {error}", { error: tx(vmProblem) })} reading={reading} onAgain={() => void readVm()} />}
-        <div className="form-actions">
-          <button className="button" onClick={() => power("start")} disabled={held || !facts.canStart} title={why}><Icon name={busy === "start" ? "refresh" : "power"} size={14} spin={busy === "start"} />{t("Start the VM")}</button>
-        </div>
+        {(facts.canStart || busy === "start") && <div className="form-actions">
+          <button className="button primary" onClick={() => power("start")} disabled={held || !facts.canStart} title={why}><Icon name={busy === "start" ? "refresh" : "power"} size={14} spin={busy === "start"} />{t("Start the VM")}</button>
+        </div>}
         {said("start")}
       </>}
     </Part>
 
     <Part name="try">
-      {(!vmOff || facts.leftOver) && <>
+      {(!vmOff || facts.leftOver) && !facts.missing && <>
         <h3 className="subhead">{t("Connect to the lab VM")}</h3>
         <ol className="connect-steps">
-          <li>{t("Choose the account.")} <T text="{admin} signs in as a VM administrator." admin={<strong>{t("Your admin account")}{operator ? <> (<code>{operator}</code>)</> : null}</strong>} /> {users.length > 0 && <T text="Lab users sign in as one of these, with an access pass from below: {users}." users={users.map((user, index) => <Fragment key={user.alias}>{index > 0 && ", "}<code>{user.upn}</code></Fragment>)} />}</li>
+          <li>{t("Choose the account.")} <T text="{admin} signs in as a VM administrator." admin={<strong>{t("Your admin account")}{operator ? <> (<code>{operator}</code>)</> : null}</strong>} /> {users.length > 0 && <T text="Lab users sign in as one of these, with an access pass from Lab users below: {users}." users={users.map((user, index) => <Fragment key={user.alias}>{index > 0 && ", "}<code>{user.upn}</code></Fragment>)} />}</li>
           <li>{t("Open the Windows App and sign in with that account. To use a second account, open it in a private browser window.")}</li>
           <li><T text="Choose the {desktop} desktop." desktop={<strong>{named(lab.labId, `ME7 lab ${lab.labId}`)}</strong>} /> {lab.options?.singleSession ? t("One person can be signed in at a time: sign out (not just disconnect) when you're done so the next person can connect.") : t("Up to four people can be signed in at once.")}</li>
         </ol>
@@ -148,7 +153,7 @@ function Personas({ lab, personas, operator, signedIn, onError }: { lab: LabProf
     try { setPass({ alias, value: await invoke<string>("issue_access_pass", { labId: lab.labId, alias }) }); } catch (value) { onError(value); } finally { setBusy(null); }
   }
   return <>
-    <h3 className="subhead">{t("Personas")}</h3>
+    <h3 className="subhead">{t("Lab users (personas)")}</h3>
     <p className="panel-copy">{t("A Temporary Access Pass lets you sign in as a persona without a password, for up to 8 hours, or less (and for one sign-in) when the tenant's Temporary Access Pass policy says so. It is shown once here and never stored; a copied pass is cleared from the clipboard after a minute.")}</p>
     {pass && <div className="tap-box" role="status"><div><span>{t("Access pass for {user}", { user: pass.alias })}</span><code>{pass.value}</code></div>
       <button className="button small" onClick={() => copy(pass.alias, pass.value)}><Icon name={copied === pass.alias ? "check" : "copy"} size={13} />{copied === pass.alias ? t("Copied") : t("Copy")}</button><button className="button ghost small" onClick={() => setPass(null)}>{t("Hide")}</button>

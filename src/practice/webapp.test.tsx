@@ -63,7 +63,7 @@ describe("Web app attack and defense", () => {
   });
 
   const page = (options: object, signedIn = false) => renderToStaticMarkup(<WebAppPage lab={{ labId: "abc", options } as unknown as LabProfile} signedIn={signedIn} operation={null} locked={!signedIn}
-    runOperation={async () => ({ ok: true, value: null })} onLab={() => {}} onConnect={() => {}} onOptions={() => {}} onError={() => {}} />);
+    runOperation={async () => ({ ok: true, value: null })} onLab={() => {}} onConnect={() => {}} onOptions={() => {}} onHydrate={() => {}} onError={() => {}} />);
 
   it("asks for a sign-in before reading EASM", () => {
     const html = page({ juiceShop: true, easm: true, juiceWaf: true });

@@ -14,34 +14,34 @@ describe("the cleanup result", () => {
     const lookAlike = { kind: "note" as const, label: "Check in the portal: LAB-E7-abc123", reason: "Left as is: Entra group (has the lab's name but not its marker)." };
     const v = cleanupVerdict(report([deleting, lookAlike]), "dehydrate");
     expect(v.tone).toBe("unknown");
-    expect(v.headline).toMatch(/^Almost clean: Azure is still deleting 1 item/);
+    expect(v.headline).toMatch(/^Almost clean: Azure is still deleting some things/);
   });
 
   it("is not clean while your roles wait for the rest", () => {
     const held = { kind: "failed" as const, label: "Your admin roles and subscription Owner", reason: "Kept for now: removing the 1 item(s) above may still need them." };
     const v = cleanupVerdict(report([held]), "dehydrate");
     expect(v.tone).toBe("unknown");
-    expect(v.headline).toMatch(/^Not clean: 1 item/);
+    expect(v.headline).toMatch(/^Not clean: some things could not be removed yet/);
   });
 
   it("is almost clean while your roles only wait for Azure to finish deleting", () => {
     const deleting = { label: "Resource group rg-e7lab-abc123", reason: "Still being deleted: Azure is still deleting it; this can take half an hour, and costs stop as it goes.", kind: "pending" as const };
     const held = { kind: "note" as const, label: "Your admin roles and subscription Owner", reason: "Left as is for now: Azure is still deleting the 1 item(s) above, and a retry may need these roles." };
     const v = cleanupVerdict(report([deleting, held]), "dehydrate");
-    expect(v.headline).toMatch(/^Almost clean: Azure is still deleting 1 item/);
+    expect(v.headline).toMatch(/^Almost clean: Azure is still deleting some things/);
   });
 
   it("is clean apart from portal-only reminders", () => {
     const v = cleanupVerdict(report([{ label: "Agent 365 connected to Azure AI Gateway", reason: "Tenant-wide; usually left on.", portalUrl: "https://admin.cloud.microsoft/", kind: "portal" as const }]), "dehydrate");
     expect(v.tone).toBe("ok");
-    expect(v.headline).toMatch(/^Clean, apart from 1 change/);
+    expect(v.headline).toMatch(/^Clean, apart from what only you can undo/);
   });
 
   it("is not clean when something could not be removed, including a refused device delete", () => {
     const device = { kind: "failed" as const, label: "Entra device vm", reason: "Costs nothing, but kept on the list: Microsoft refused to delete the device record.", portalUrl: "https://entra.microsoft.com/" };
     const v = cleanupVerdict(report([device, { label: "Group LAB", reason: "Forbidden (403)", kind: "failed" as const }]), "dehydrate");
     expect(v.tone).toBe("unknown");
-    expect(v.headline).toMatch(/^Not clean: 2 item/);
+    expect(v.headline).toMatch(/^Not clean: some things could not be removed yet/);
   });
 
   it("says still billing before anything else", () => {
@@ -51,14 +51,14 @@ describe("the cleanup result", () => {
 
   it("counts what you chose to keep, and never calls it a failure", () => {
     const v = cleanupVerdict(report([{ label: "Global Secure Access", reason: "Kept: you chose to leave it.", kind: "kept" as const }, { label: "TAP", reason: "Left as is: someone changed this setting after the lab did (state).", kind: "note" as const }]), "dehydrate");
-    expect(v.headline).toMatch(/^Clean, apart from 1 change\(s\) kept on purpose/);
+    expect(v.headline).toMatch(/^Clean, apart from what was kept on purpose/);
     expect(v.headline).not.toContain("everything the lab made is removed");
     expect(v.detail).toContain("1 kept: you chose to leave them");
   });
 
   it("is not clean when something failed, even if a billing check could not be read", () => {
     const v = cleanupVerdict(report([{ label: "Group LAB", reason: "Forbidden (403)", kind: "failed" as const }, { label: "Billing check: could not check (Azure)", reason: "Could not check", kind: "unknown" as const }]), "dehydrate");
-    expect(v.headline).toMatch(/^Not clean: 1 item/);
+    expect(v.headline).toMatch(/^Not clean: some things could not be removed yet/);
     expect(v.headline).toContain("Whether anything still costs money could not be checked either.");
     // A failure with grants not checked says that, not that the bill was not checked.
     const grants = cleanupVerdict(report([{ label: "Group LAB", reason: "Forbidden (403)", kind: "failed" as const }, { label: "Could not check: grants this lab may have made on another computer", reason: "Could not check", kind: "unknown" as const }]), "dehydrate");
@@ -148,7 +148,7 @@ describe("what still costs money", () => {
     const dehydrate = cleanupVerdict(report([plan]), "dehydrate");
     expect(dehydrate).toMatchObject({ tone: "unknown", headline: `Clean: everything the lab made is removed. ${on}` });
     const portal = { label: "Defender portal workspace", reason: "Disconnect it in the Defender portal.", portalUrl: "https://security.microsoft.com/", kind: "portal" as const };
-    expect(cleanupVerdict(report([portal, plan]), "dehydrate").headline).toBe(`Clean, apart from 1 change(s) only you can undo in a Microsoft portal (listed below). ${on}`);
+    expect(cleanupVerdict(report([portal, plan]), "dehydrate").headline).toBe(`Clean, apart from what only you can undo in a Microsoft portal (listed below). ${on}`);
     const saved = cleanupVerdict(report([plan]), "remove-billable");
     expect(saved).toMatchObject({ tone: "unknown", headline: `Billable resources removed. The tenant setup stays for the next Hydrate. ${on}` });
     // Active Directory is removed whole: the plan is an Azure setting, not something left in the Defender portal.
@@ -157,7 +157,7 @@ describe("what still costs money", () => {
     for (const v of [dehydrate, saved, removed]) expect(v.headline).not.toMatch(/[Nn]othing billable|Defender portal/);
     // It never hides a worse result.
     const failed = { label: "Resource group rg-e7lab-abc123", reason: "HTTP 500", kind: "failed" as const };
-    expect(cleanupVerdict(report([failed, plan]), "dehydrate").headline).toMatch(/^Not clean: 1 item/);
+    expect(cleanupVerdict(report([failed, plan]), "dehydrate").headline).toMatch(/^Not clean: some things could not be removed yet/);
   });
 
   it("never says nothing billable is left while something kept still bills", () => {
@@ -171,13 +171,13 @@ describe("what still costs money", () => {
 
 describe("what Remove leftovers says of the items Azure is still deleting", () => {
   it("says nothing failed only when nothing did", () => {
-    expect(stillDeletingNote(2, 0)).toBe("Azure is still deleting 2 item(s). Nothing failed: choose Look again in 15 minutes to confirm they are gone.");
+    expect(stillDeletingNote(0)).toBe("Azure is still deleting what is listed here. Nothing failed: choose Look again in 15 minutes to confirm they are gone.");
   });
 
   // The note stands right under the red list of removals that failed.
   it("says it of these items alone under a list of removals that failed", () => {
-    const note = stillDeletingNote(1, 3);
-    expect(note).toBe("Azure is still deleting 1 item(s). These did not fail: choose Look again in 15 minutes to confirm they are gone.");
+    const note = stillDeletingNote(3);
+    expect(note).toBe("Azure is still deleting what is listed here. These did not fail: choose Look again in 15 minutes to confirm they are gone.");
     expect(note).not.toContain("Nothing failed");
   });
 });

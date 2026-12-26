@@ -939,14 +939,18 @@ mod tests {
         assert!(["windows-x86_64", "windows-aarch64", "darwin-aarch64", "darwin-x86_64", "linux-x86_64"].contains(&platform_key()));
     }
 
-    /// Code signing changes the installer's bytes, so the update signature
-    /// is made again afterwards, bound to the version (requireSignedVersion).
+    /// Code signing changes the installer's bytes, so the update signature is
+    /// made afterwards, bound to the version (requireSignedVersion), and only
+    /// in the job that compiles nothing.
     #[test]
-    fn a_code_signed_installer_gets_a_new_update_signature() {
+    fn updates_are_signed_after_the_build_by_the_only_job_that_holds_the_key() {
         let release = include_str!("../../.github/workflows/release.yml");
         let signpath = release.find("signpath/github-action-submit-signing-request@").expect("SignPath step");
-        let resign = release.find("npx tauri signer sign --app-version $version").expect("update signature made again");
-        assert!(resign > signpath, "the update is signed after the code signing");
+        let job = release.find("\n  sign-updates:").expect("job sign-updates");
+        let end = job + release[job..].find("\n  windows-universal:").expect("the next job");
+        assert!(job > signpath && release[job..end].contains("needs: build"), "the update is signed after the code signing");
+        assert!(release[job..end].contains("npx tauri signer sign --app-version \"$version\"") && release[job..end].contains("npm ci --ignore-scripts"));
+        assert_eq!(release.matches("secrets.TAURI_SIGNING_PRIVATE_KEY").count(), release[job..end].matches("secrets.TAURI_SIGNING_PRIVATE_KEY").count(), "no other job holds the update key");
         let pin = &release[signpath + "signpath/github-action-submit-signing-request@".len()..][..40];
         assert!(pin.chars().all(|c| c.is_ascii_hexdigit()), "the third-party action is pinned to a commit");
         assert!(release.contains("pattern: \"[wm]*\""), "the copies handed to SignPath are not published");

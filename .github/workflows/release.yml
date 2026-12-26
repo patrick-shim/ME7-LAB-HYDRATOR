@@ -8,9 +8,10 @@ name: Release
 # touch), leave it out: put [skip install test] in the tag's message
 # (git tag -a v1.2.3 -m "1.2.3 [skip install test]"), or turn off install_test
 # when starting a run by hand.
-# Every installer is signed with the project's update key (repository secrets TAURI_SIGNING_PRIVATE_KEY and
-# TAURI_SIGNING_PRIVATE_KEY_PASSWORD), and latest.json tells installed apps
-# about the release once it is published.
+# Every update is signed with the project's update key (repository secrets
+# TAURI_SIGNING_PRIVATE_KEY and TAURI_SIGNING_PRIVATE_KEY_PASSWORD), which only
+# the job sign-updates holds: it compiles nothing. latest.json tells installed
+# apps about the release once it is published.
 #
 # Code signing switches itself on when its settings exist (docs/build.md):
 # - Windows, SignPath: secret SIGNPATH_API_TOKEN and variables
@@ -140,8 +141,8 @@ jobs:
           - name: macos-apple-silicon
             runner: macos-latest
             target: aarch64-apple-darwin
-            # app: the app and its updater archive (.app.tar.gz). The disk
-            # image for the first install is made below by scripts/make-dmg.sh.
+            # The disk image for the first install and the archive for
+            # updates are made from the app below.
             bundles: app
     runs-on: ${{ matrix.runner }}
     # SignPath reads the uploaded artifact through the run's token.
@@ -192,14 +193,10 @@ jobs:
           security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
           printf '%s' "$APPLE_API_KEY_P8" > "$RUNNER_TEMP/notary.p8"
           echo "APPLE_API_KEY_PATH=$RUNNER_TEMP/notary.p8" >> "$GITHUB_ENV"
-      # tauri.release.conf.json adds the update packages and their .sig
-      # files, signed with the update key. The build fails without the key.
-      # With the Apple settings it also signs with the Developer ID (instead of
-      # ad hoc) and has Apple notarize the app.
+      # With the Apple settings the build signs with the Developer ID (instead
+      # of ad hoc) and has Apple notarize the app.
       - name: Build
         env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           APPLE_SIGNING_IDENTITY: ${{ env.APPLE_READY == 'true' && secrets.APPLE_SIGNING_IDENTITY || '' }}
           APPLE_API_KEY: ${{ env.APPLE_READY == 'true' && secrets.APPLE_API_KEY_ID || '' }}
           APPLE_API_ISSUER: ${{ env.APPLE_READY == 'true' && secrets.APPLE_API_ISSUER || '' }}
@@ -210,10 +207,9 @@ jobs:
           for name in APPLE_SIGNING_IDENTITY APPLE_API_KEY APPLE_API_ISSUER; do
             [ -n "${!name}" ] || unset "$name"
           done
-          npx tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} --config src-tauri/tauri.release.conf.json -- --locked
-      # Windows code signing through SignPath Foundation. The installer is
-      # signed after it is built, so its update signature is made again over
-      # the signed bytes, bound to the version as the app requires.
+          npx tauri build --target ${{ matrix.target }} --bundles ${{ matrix.bundles }} -- --locked
+      # Windows code signing through SignPath Foundation. The update signature
+      # is made later, over the signed bytes (job sign-updates).
       - name: Hand the unsigned installer to SignPath
         id: unsigned
         if: startsWith(matrix.name, 'windows-') && env.SIGNPATH_READY == 'true'
@@ -235,15 +231,11 @@ jobs:
           wait-for-completion: true
           wait-for-completion-timeout-in-seconds: 7200
           output-artifact-directory: signed
-      - name: Use the signed installer and sign its update again
+      - name: Use the code-signed installer
         if: startsWith(matrix.name, 'windows-') && env.SIGNPATH_READY == 'true'
         shell: pwsh
-        env:
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $version = node -p "require('./package.json').version"
           $nsis = "src-tauri/target/${{ matrix.target }}/release/bundle/nsis"
           $built = Get-ChildItem "$nsis/*-setup.exe" | Select-Object -First 1
           $signed = Get-ChildItem -Recurse signed -Filter $built.Name | Select-Object -First 1
@@ -252,9 +244,6 @@ jobs:
           if ($sig.Status -ne 'Valid') { throw "The signed installer's signature is $($sig.Status)" }
           Write-Host "Signed by: $($sig.SignerCertificate.Subject)"
           Copy-Item $signed.FullName $built.FullName -Force
-          Remove-Item "$($built.FullName).sig" -Force
-          npx tauri signer sign --app-version $version $built.FullName
-          if (-not (Test-Path "$($built.FullName).sig")) { throw "No update signature was made" }
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         if: startsWith(matrix.name, 'macos-')
         with:
@@ -318,13 +307,12 @@ jobs:
           bundle=src-tauri/target/${{ matrix.target }}/release/bundle
           case "${{ matrix.name }}" in
             windows-*)
-              cp "$bundle"/nsis/*-setup.exe "out/ME7-Lab-Hydrator-$version-${{ matrix.name }}-setup.exe"
-              # The update package is the installer itself; its signature covers these bytes.
-              cp "$bundle"/nsis/*-setup.exe.sig "out/ME7-Lab-Hydrator-$version-${{ matrix.name }}-setup.exe.sig" ;;
+              # The installer is the update package too.
+              cp "$bundle"/nsis/*-setup.exe "out/ME7-Lab-Hydrator-$version-${{ matrix.name }}-setup.exe" ;;
             macos-*)
               cp "$bundle/dmg/Microsoft ME7 Lab Hydrator.dmg" "out/ME7-Lab-Hydrator-$version-${{ matrix.name }}.dmg"
-              cp "$bundle"/macos/*.app.tar.gz "out/ME7-Lab-Hydrator-$version-${{ matrix.name }}.app.tar.gz"
-              cp "$bundle"/macos/*.app.tar.gz.sig "out/ME7-Lab-Hydrator-$version-${{ matrix.name }}.app.tar.gz.sig" ;;
+              # The update package: the app itself, without the Mac's own extra files.
+              COPYFILE_DISABLE=1 tar --format ustar --no-xattrs -czf "out/ME7-Lab-Hydrator-$version-${{ matrix.name }}.app.tar.gz" -C "$bundle/macos" "Microsoft ME7 Lab Hydrator.app" ;;
           esac
           # The same file without the version: releases/latest/download/<name>
           # then always gives the newest one, so the docs never go stale.
@@ -337,6 +325,44 @@ jobs:
         with:
           name: ${{ matrix.name }}
           path: out/*
+
+  # The update signatures installed apps ask for. Only this job holds the
+  # update key, and it runs nothing but the pinned signer: no compiler, no
+  # package's install script. Each signature is bound to the version
+  # (requireSignedVersion) and checked against the key in tauri.conf.json.
+  sign-updates:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: lts/*
+      - run: npm ci --ignore-scripts
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: updates
+          pattern: "[wm]*"
+          merge-multiple: true
+      - name: Sign the update packages
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          version=$(node -p "require('./package.json').version")
+          for package in windows-x64-setup.exe windows-arm64-setup.exe macos-apple-silicon.app.tar.gz; do
+            npx tauri signer sign --app-version "$version" "updates/ME7-Lab-Hydrator-$version-$package"
+          done
+      - name: Check them as the app does
+        run: node scripts/latest-json.mjs updates "$(node -p "require('./package.json').version")"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: update-signatures
+          path: updates/*.sig
+          if-no-files-found: error
 
   # One Windows installer for both chips: a small outer installer that carries
   # the x64 and ARM64 setups and runs the one that matches the PC
@@ -478,7 +504,7 @@ jobs:
           if-no-files-found: ignore
 
   release:
-    needs: [check, build, windows-universal, install-test]
+    needs: [check, build, sign-updates, windows-universal, install-test]
     # A hand-started run with build_only leaves the installers as artifacts
     # (windows-universal, windows-x64, windows-arm64, macos-apple-silicon) and
     # makes no release. Only a version tag makes a draft: a run of a branch
@@ -486,7 +512,8 @@ jobs:
     # The install test must pass, unless it was left out on purpose.
     if: >-
       ${{ !cancelled() && !inputs.build_only && startsWith(github.ref, 'refs/tags/v')
-      && needs.build.result == 'success' && needs.windows-universal.result == 'success'
+      && needs.build.result == 'success' && needs.sign-updates.result == 'success'
+      && needs.windows-universal.result == 'success'
       && (needs.install-test.result == 'success'
       || (needs.install-test.result == 'skipped' && needs.check.outputs.install_test == 'no')) }}
     runs-on: ubuntu-latest
@@ -507,6 +534,10 @@ jobs:
           path: out
           pattern: "[wm]*"
           merge-multiple: true
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: update-signatures
+          path: out
       - name: Create the draft release
         id: draft
         env:

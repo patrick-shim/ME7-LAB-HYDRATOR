@@ -75,8 +75,13 @@ export function ReadinessPanel({ tenantId, subscriptionId, onError }: { tenantId
   const filters: [StatusFilter, string][] = [["all", t("All findings")], ["missing", t("Missing")], ["unverified", t("Need verification")], ["ready", t("Detected")]];
 
   return <>
-    <div className="page-actions inline"><button className="button primary" onClick={scan} disabled={busy}><Icon name="refresh" size={16} spin={busy} />{busy ? t("Scanning tenant…") : report ? t("Run scan again") : t("Run readiness scan")}</button></div>
-    <h2 className="section-title">{t("Three paths, one shared foundation")}</h2>
+    <section className="panel form-panel">
+      <div className="panel-title"><span className="brand-chip"><Icon name="layers" size={20} /></span><h2>{t("This tenant")}</h2></div>
+      <p className="panel-copy">{t("Reads which licenses, roles, connectors and pay-as-you-go settings the tenant already has. Nothing is changed.")}</p>
+      <div className="form-actions"><button className="button" onClick={scan} disabled={busy}><Icon name="refresh" size={16} spin={busy} />{busy ? t("Scanning tenant…") : report ? t("Run scan again") : t("Run readiness scan")}</button></div>
+    </section>
+    {report && <>
+    <div className="scan-topline"><h2 id="findings-heading">{t("Readiness findings")}</h2><div className="timestamp"><Icon name="clock" size={13} />{t("Last scanned {when}", { when: readableDate(report.scannedAt) })}</div></div>
     <div className="scenario-grid" aria-label={t("Filter by learning path")}>{scenarios.map(item => {
       const checks = (report?.checks ?? []).filter(check => check.scenarios.includes(item.id));
       const missing = checks.filter(check => check.status === "missing").length;
@@ -84,8 +89,6 @@ export function ReadinessPanel({ tenantId, subscriptionId, onError }: { tenantId
       return <button key={item.id} className={`scenario-card ${scenario === item.id ? "active" : ""}`} onClick={() => setScenario(previous => previous === item.id ? "all" : item.id)} aria-pressed={scenario === item.id}><div className="scenario-card-top"><span className="scenario-icon"><Icon name={item.icon} size={20} /></span><span className="count-tag">{!report ? t("In scope") : checks.length === 1 ? t("1 check") : t("{count} checks", { count: checks.length })}</span></div><h3>{t(item.name)}</h3><p className="scenario-products">{t(item.products)}</p><div className="scenario-foot">{report ? <><span><T text="{count} missing" count={<strong>{missing}</strong>} /></span><span><T text="{count} need verification" count={<strong>{unverified}</strong>} /></span></> : <span className="not-scanned">{t("Waiting for the first scan")}</span>}</div></button>;
     })}</div>
     <section aria-labelledby="findings-heading" aria-busy={busy}>
-      <div className="scan-topline"><h2 id="findings-heading">{t("Readiness findings")}</h2><div className="timestamp"><Icon name="clock" size={13} />{report ? t("Last scanned {when}", { when: readableDate(report.scannedAt) }) : t("Not scanned yet")}</div></div>
-      {report && <>
         {report.warnings.map((warning, index) => <div className="notice" key={index}><Icon name="info" size={17} /><div>{tx(warning)}</div></div>)}
         <div className="summary-strip"><div className="summary-stat"><span className="status-icon ready"><Icon name="check" size={15} /></span><T text="{count} detected" count={<strong>{counts.ready}</strong>} /></div><div className="summary-stat"><span className="status-icon missing"><Icon name="cross" size={15} /></span><T text="{count} missing" count={<strong>{counts.missing}</strong>} /></div><div className="summary-stat"><Icon name="help" size={15} /><T text="{count} need verification" count={<strong>{counts.unverified}</strong>} /></div><div className="summary-stat"><T text="{count} checks in view" count={<strong>{counts.all}</strong>} /></div></div>
         <div className="filter-row"><div className="filter-tabs" aria-label={t("Filter findings")}>{filters.map(([id, label]) => <button key={id} className={`filter-tab ${filter === id ? "active" : ""}`} aria-pressed={filter === id} onClick={() => setFilter(id)}>{label}<span className="filter-count">{counts[id]}</span></button>)}</div></div>
@@ -94,8 +97,7 @@ export function ReadinessPanel({ tenantId, subscriptionId, onError }: { tenantId
           return checks.length ? <section className="check-group" key={category.id} aria-label={t(category.name)}><div className="check-group-title"><Icon name={category.icon} size={15} /><h3>{t(category.name)}</h3><span>{checks.length === 1 ? t("1 check") : t("{count} checks", { count: checks.length })}</span></div>{checks.map(check => <CheckRow key={check.id} check={check} openLink={open} />)}</section> : null;
         })}
         <p className="scan-note">{t("“Detected” confirms a prerequisite visible to this scan. Missing items that the lab can fix appear in the hydration plan; licenses and pay-as-you-go billing are yours to provide.")}</p>
-      </>}
-      {!report && <div className="empty-state"><div className="empty-icon"><Icon name="grid" size={29} /></div><h3>{t("Optional, read-only check")}</h3><p>{t("See which licenses, roles, connectors and pay-as-you-go settings are already present before you hydrate. Nothing is changed.")}</p></div>}
     </section>
+    </>}
   </>;
 }

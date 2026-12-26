@@ -10,7 +10,7 @@ import { DEFENDER_URL, ENTRA_URL, FOUNDRY_URL, INTUNE_URL, groupUrl } from "./la
 import { monthlyEstimate } from "./lab-options";
 import { blockedReason } from "./lab-view";
 import { PRACTICES, type Practice } from "./menu";
-import { powerWord } from "./practice/DesktopPage";
+import { powerFigure } from "./practice/DesktopPage";
 import { practiceState, type PracticeState } from "./practice/states";
 import { recall, remember } from "./remembered";
 import { Icon, openLink, type IconName } from "./ui";
@@ -70,19 +70,20 @@ export function Glance({ lab, status, vmPower, stepCount, running, onGo }: { lab
   const done = status.steps.filter(step => step.state === "done").length;
   const yours = openSteps(status);
   const vmText = lab.options?.includeVm === false && (!vmPower || vmPower === "missing") ? t("Off in Lab options")
-    : !vmPower ? "–" : vmPower === "missing" ? t("Not built yet") : powerWord(vmPower);
-  const next = running ? null : done === 0
+    : !vmPower ? "–" : vmPower === "missing" ? t("Not built yet") : powerFigure(vmPower);
+  const unbuilt = !running && done === 0;
+  const next = running ? null : unbuilt
     ? t("The lab is not built yet. Hydrate shows what it will make and what it costs before it starts.")
-    : yours > 0 ? t("{count} step(s) of the last run wait for you or did not finish. Hydrate says what each one needs.", { count: yours }) : null;
+    : yours > 0 ? t("Steps of the last run that wait for you or did not finish: {count}. Hydrate says what each one needs.", { count: yours }) : null;
   return <>
     {next && <div className="notice turn" role="status"><Icon name="hand" size={17} /><div>{next} <button className="button small" onClick={() => onGo("hydrate")}>{t("Open Hydrate")}</button></div></div>}
     <div className="summary-strip">
       <div className="summary-stat"><Icon name="rocket" size={18} /><span><strong>{stepCount > 0 ? t("{done} of {total}", { done, total: Math.max(done, stepCount) }) : done}</strong>{t("Steps done")}</span></div>
-      <div className="summary-stat"><Icon name={yours > 0 ? "hand" : "check"} size={18} /><span><strong>{yours > 0 ? t("{count} step(s)", { count: yours }) : t("Nothing")}</strong>{t("Waits for you")}</span></div>
+      <div className="summary-stat"><Icon name={yours > 0 || unbuilt ? "hand" : "check"} size={18} /><span><strong>{unbuilt ? t("Build the lab") : yours === 1 ? t("1 step") : yours > 0 ? t("{count} steps", { count: yours }) : t("Nothing")}</strong>{t("Waits for you")}</span></div>
       <div className="summary-stat"><BrandIcon name="cost-management" size={18} /><span><strong>{lab.options ? t("About US${amount} a month", { amount: monthlyEstimate(lab.options) }) : "–"}</strong>{t("Azure cost with the lab options you chose")}</span></div>
       <div className="summary-stat"><BrandIcon name="virtual-machine" size={18} /><span><strong>{vmText}</strong>{t("Lab VM {name}", { name: status.vmName })}</span></div>
       <div className="summary-stat"><BrandIcon name="resource-groups" size={18} /><span><strong>{status.resourceGroup}</strong>{t("Resource group")}</span></div>
-      <div className="summary-stat" title={t("Everything the lab creates is tagged and recorded, so Dehydrate can take it all back.")}><Icon name="history" size={18} /><span><strong>{status.openChanges}</strong>{t("Recorded changes")}</span></div>
+      <div className="summary-stat" title={t("Everything the lab creates is tagged and recorded, so Dehydrate can take it all back.")}><Icon name="history" size={18} /><span><strong>{status.openChanges}</strong>{t("Changes Dehydrate can undo")}</span></div>
     </div>
   </>;
 }

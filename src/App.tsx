@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { scrollBehavior } from "./scroll";
 import { invoke } from "@tauri-apps/api/core";
 import pkg from "../package.json";
 import { useEvent } from "./events";
@@ -300,7 +301,7 @@ export default function App() {
 
   // What every practice page is given.
   const practice = { signedIn, operation, locked: !!operation || !signedIn,
-    why: operation ? t("Wait for the running operation to end.") : !signedIn ? t("Sign in on Connect first.") : undefined, onConnect: () => go("connect"), onOptions: () => go("options"), onError: fail };
+    why: operation ? t("Wait for the running operation to end.") : !signedIn ? t("Sign in on Connect first.") : undefined, onConnect: () => go("connect"), onOptions: () => go("options"), onHydrate: () => go("hydrate"), onError: fail };
 
   return <div className="app">
     <Sidebar labs={labs} lab={lab} page={page} reachable={reachable} building={operation?.kind === "hydrate"} version={VERSION}
@@ -356,9 +357,9 @@ export default function App() {
           }} onError={fail} />}
           {page === "connect" && lab && <ConnectPage key={lab.labId} lab={lab} session={signedIn ? session : null} log={log} notice={labNotice} gaps={gaps} updating={operation?.kind === "update"} running={operation && operation.kind !== "update" && (operation.labId === lab.labId || operation.where !== "elsewhere") ? { label: operation.label, here: operation.where !== "elsewhere" } : null} resuming={resuming && !session} appMissing={appGone && appGone.labId === lab.labId && appGone.clientId === lab.clientId.toLowerCase() ? appGone.message : null} onAppMissing={message => noteAppGone(lab.labId, message)} connecting={connecting} cancelling={cancelling} setupFrom={setupFrom?.labId === lab.labId ? setupFrom.at : null} connect={connect} onLab={acceptLab} onNext={() => go(lab.options ? "hydrate" : "options")} onReadiness={() => go("readiness")} onError={fail} />}
           {page === "readiness" && <>
-            <Heading kicker={t("Settings")} title={t("See what is already in place.")} text={t("Two optional checks: what the app needs on this computer, and a read-only look at the tenant's licenses, roles, connectors and pay-as-you-go settings.")} />
+            <Heading kicker={t("Readiness")} title={t("See what is already in place.")} text={t("Two optional checks: what the app needs on this computer, and a read-only look at the tenant's licenses, roles, connectors and pay-as-you-go settings.")} />
             <ComputerPanel items={computer.items} running={!!computer.running} onOpen={() => computer.setOpen(true)} />
-            {!lab ? <div className="notice"><Icon name="info" size={17} /><div>{t("Pick a lab first to check its tenant.")} <button className="button small" onClick={() => go("labs")}>{t("Open Labs")}</button></div></div>
+            {!lab ? <div className="notice"><Icon name="info" size={17} /><div>{labs.length ? t("Pick a lab first to check its tenant.") : t("Add your lab tenant first, then the app can check it.")} <button className="button small" onClick={() => go("labs")}>{t("Open Labs")}</button></div></div>
               : !signedIn ? <NeedSignIn onGo={() => go("connect")} /> : <>
               <ReadinessPanel tenantId={session!.info.tenantId} subscriptionId={lab.subscriptionId} onError={fail} />
               <div className="form-actions end">{lab.subscriptionId
@@ -374,7 +375,7 @@ export default function App() {
           {page === "overview" && lab && <OverviewPage key={lab.labId} lab={lab} signedIn={signedIn} stepCount={Object.keys(titles).length} operation={operation} onGo={go} onError={fail} />}
           {page === "desktop" && lab && <DesktopPage {...practice} key={lab.labId} lab={lab} operator={signedIn ? session!.info.userPrincipalName : null} />}
           {page === "agent" && lab && <AgentPage {...practice} key={lab.labId} lab={lab} chat={agentChat(lab.labId)} />}
-          {page === "signals" && lab && <SignalsPage {...practice} key={lab.labId} lab={lab} runOperation={runOperation} />}
+          {page === "signals" && lab && <SignalsPage {...practice} key={lab.labId} lab={lab} runOperation={runOperation} onIdentity={() => go("identity")} />}
           {page === "webapp" && lab && <WebAppPage {...practice} key={lab.labId} lab={lab} runOperation={runOperation} onLab={acceptLab} />}
           {page === "identity" && lab && <IdentityPage {...practice} key={lab.labId} lab={lab} runOperation={runOperation} />}
           {page === "playbooks" && lab && <PlaybooksPage {...practice} key={lab.labId} lab={lab} runs={{ ...playbookRuns, started: run => { void askToNotify(); playbookRuns.started(run); } }} focus={playbookFocus} onFocused={clearPlaybookFocus} />}
@@ -391,8 +392,7 @@ export default function App() {
 /** Scrolls a notice at the top of the page into view and moves focus to it. */
 function showNotice(element: HTMLElement | null) {
   if (!element) return;
-  const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-  element.scrollIntoView?.({ block: "nearest", behavior: reduce ? "auto" : "smooth" });
+  element.scrollIntoView?.({ block: "nearest", behavior: scrollBehavior() });
   // Someone typing in a field keeps their cursor; the notice is still brought into view.
   const active = document.activeElement;
   if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement || active instanceof HTMLSelectElement) return;

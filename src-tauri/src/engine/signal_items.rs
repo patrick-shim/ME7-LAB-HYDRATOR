@@ -174,6 +174,7 @@ mod tests {
         let items = of_the_domain("e7ws-1225", "e7dc-1225", "me7lab-honeytoken", Some(&said));
         let went: Vec<&str> = items.iter().filter(|i| i.last.is_some()).map(|i| i.id).collect();
         assert_eq!(went, ["samr", "honeytoken-sign-in"]);
+        assert_eq!(items.len(), 7, "the window's card on Threat signals says seven activities");
         for i in &items {
             assert!(identity::activity_sentence(i.id).is_some(), "{} is no activity", i.id);
             assert!(identity::scripts::SIGNALS.contains(&format!("DONE={}", i.id)), "the script does not do {}", i.id);

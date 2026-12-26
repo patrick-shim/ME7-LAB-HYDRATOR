@@ -128,9 +128,10 @@ Needs the Perception scenarios option ([details](perception.md#perception-scenar
   | Endpoint detection test | Defender for Endpoint (MDE) | Microsoft's own detection test on the lab VM |
   | Sample alerts | Defender for Cloud (MDC) | A request for the sample alerts of Storage and every other plan that is on |
   | Test phish | Defender for Office 365 (MDO) | One harmless mail to your own mailbox, which raises its alert once you report it |
+  | Identity attack activities | Defender for Identity (MDI) | Seven activities on the lab's member server, sent from **Active Directory** |
 
-  Signals for Defender for Identity (MDI) are on **Active Directory**, one row for each activity.
-- **Send the signals again** sends all of them. Send a new set before each demo.
+  The card of Defender for Identity has a link to **Active Directory**, which lists each activity and sends them.
+- **Send the signals again** sends all but the last one. Send a new set before each demo.
 - **Check the alerts** says which alerts of the last set Defender shows so far. Hunting queries to paste into advanced hunting show them arriving.
 - **Reset the scenario** sets the scenario's resources wrong again after you or Perception fixed them.
 

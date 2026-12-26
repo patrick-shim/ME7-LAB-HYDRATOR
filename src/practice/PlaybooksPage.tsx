@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { scrollBehavior } from "../scroll";
 import { t, tx } from "../i18n";
 import { Icon, openLink, useCopy } from "../ui";
 import { useScenario } from "../lab-reads";
@@ -74,8 +75,7 @@ function PlaybookRow({ item, shown, starting, onError }: { item: Playbook; shown
   const row = useRef<HTMLLIElement | null>(null);
   useEffect(() => {
     if (!shown || !row.current) return;
-    const still = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
-    row.current.scrollIntoView?.({ behavior: still ? "auto" : "smooth", block: "center" });
+    row.current.scrollIntoView?.({ behavior: scrollBehavior(), block: "center" });
     row.current.focus({ preventScroll: true });
   }, [shown]);
   const state = STATES[item.state];

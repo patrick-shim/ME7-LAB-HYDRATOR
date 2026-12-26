@@ -1,6 +1,6 @@
 # How the app signs in
 
-**Set up tenant** (Connect page) creates the app's own registration in your lab tenant once, and grants it the delegated permissions listed in [setup.md](setup.md). That list is kept in step with the scopes in `src-tauri/src/auth.rs` by a test. The registration is a public client: no secret or certificate. Tenant setup needs no PowerShell: the app makes the Microsoft Graph calls itself after a Global Administrator signs in in the browser. (`templates/bootstrap.ps1` is only a manual alternative for someone who sets a tenant up by hand.)
+**Set up tenant** (Connect page) creates the app's own registration in your lab tenant once, and grants it the delegated permissions listed in [setup.md](setup.md). That list is kept in step with the scopes in `src-tauri/src/auth.rs` by a test. The registration is a public client: no secret or certificate. Device code sign-in is turned off on it: the app signs in through the browser only. Tenant setup needs no PowerShell: the app makes the Microsoft Graph calls itself after a Global Administrator signs in in the browser. (`templates/bootstrap.ps1` is only a manual alternative for someone who sets a tenant up by hand.)
 
 Setup signs in through Microsoft's own **Microsoft Graph Command Line Tools** app, with the permissions `User.Read`, `Application.ReadWrite.All` and `DelegatedPermissionGrant.ReadWrite.All`. Entra keeps that consent for the admin on that Microsoft app. It is the same consent `Connect-MgGraph` leaves.
 

@@ -10,7 +10,7 @@ export function StatusPill({ operation, step, titles, waits, needYou, onOpen }: 
   const now = step && titles[step.id] ? tx(titles[step.id]) : null;
   const label = tx(operation.label);
   const doing = now ? (waits ? t("Waiting on Microsoft: {step}", { step: now }) : t("Now: {step}", { step: now })) : null;
-  const yours = needYou > 0 ? t("{count} step(s) need you", { count: needYou }) : null;
+  const yours = needYou === 1 ? t("1 step needs you") : needYou > 0 ? t("{count} steps need you", { count: needYou }) : null;
   return <button className="status-pill working" onClick={onOpen} title={t("Open the running operation")} aria-label={sentences([label, doing, yours].filter(Boolean).join(". ") + ".", t("Open it"))}>
     <i />{label}{doing && <span>{doing}</span>}{yours && <b className="pill-turn">{yours}</b>}
   </button>;
@@ -39,6 +39,6 @@ export function OperationBanner({ operation, step, titles, waits, needYou, onOpe
     <span aria-hidden="true"><T text="{operation}, {time} so far." operation={<strong>{label}</strong>} time={clock(seconds)} />{stepTitle && <> {waits
       ? <T text="Waiting on Microsoft: {step} ({time})." step={<strong>{stepTitle}</strong>} time={clock(stepSeconds)} />
       : <T text="Now: {step} ({time})." step={<strong>{stepTitle}</strong>} time={clock(stepSeconds)} />}</>}</span> {hint}
-    {needYou.length > 0 && <div className="banner-turn" role="status"><Icon name="hand" size={14} /><span>{t("{count} step(s) wait for you while the run goes on: {names}.", { count: needYou.length, names: needYou.map(id => titles[id] ? tx(titles[id]) : id).join(", ") })}</span> <button className="button small ghost" onClick={onOpen}>{t("Open Hydrate")}</button></div>}
+    {needYou.length > 0 && <div className="banner-turn" role="status"><Icon name="hand" size={14} /><span>{t("Waits for you while the run goes on: {names}.", { names: needYou.map(id => titles[id] ? tx(titles[id]) : id).join(", ") })}</span> <button className="button small ghost" onClick={onOpen}>{t("Open Hydrate")}</button></div>}
   </div></div>;
 }

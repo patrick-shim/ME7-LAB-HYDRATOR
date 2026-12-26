@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type MutableRefObject, type ReactNode } from "react";
+import { scrollBehavior } from "./scroll";
 import { invoke } from "@tauri-apps/api/core";
 import { useEvent } from "./events";
 import { clock, isLeftBehind, leftBehind, minutesText, monthlyUsdText, remainingCost, runHeadline, runLooksBack, runStatus, settleInterrupted, shownMessage, stepStatus, tenantQuestion, typicalMinutes, keepNewer, type CommandResult, type RunStatus, type StepStatus } from "./lab-view";
@@ -282,17 +283,18 @@ export function HydratePage({ lab, operation, log, stepStarted, cached, onPlan, 
     if (focusId) lastFocus.current = focusId;
     if (first || !moved || !focusId || run.kind === "ready") return;
     // Your turn: what to do is under the deck.
-    if (run.kind === "turn") { deck.current?.scrollIntoView({ behavior: "smooth", block: "start" }); return; }
+    if (run.kind === "turn") { deck.current?.scrollIntoView({ behavior: scrollBehavior(), block: "start" }); return; }
     // While a step waits for you at the top, the page stays where you work.
-    if (!turn) rows.current[focusId]?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    if (!turn) rows.current[focusId]?.scrollIntoView({ behavior: scrollBehavior(), block: "nearest" });
   }, [focusId, run.kind]);
 
   const turnBox = useRef<HTMLDivElement | null>(null);
-  const showTurn = () => turnBox.current?.scrollIntoView({ behavior: "smooth", block: "start" });
-  const actions: TurnActions = { busy, checking: checkingStep, locked, hydrating: looksBack, held, onPortal: runInPortal, onVerify: verify, onHydrate: startHydrate, onError };
+  const showTurn = () => turnBox.current?.scrollIntoView({ behavior: scrollBehavior(), block: "start" });
+  const actions: TurnActions = { busy, checking: checkingStep, locked, hydrating: looksBack, held, onPortal: runInPortal, onVerify: verify, onHydrate: startHydrate, onError,
+    after: run.canContinue ? "continue" : run.total - run.done === 1 ? "finished" : null };
 
-  const jump = (id: string) => id === turn?.info.id ? showTurn() : rows.current[id]?.scrollIntoView({ behavior: "smooth", block: "center" });
-  const jumpArea = (id: string) => areas.current[id]?.scrollIntoView({ behavior: "smooth", block: "start" });
+  const jump = (id: string) => id === turn?.info.id ? showTurn() : rows.current[id]?.scrollIntoView({ behavior: scrollBehavior(), block: "center" });
+  const jumpArea = (id: string) => areas.current[id]?.scrollIntoView({ behavior: scrollBehavior(), block: "start" });
 
   async function saveDiagnostics() {
     setBusy("diagnostics");
@@ -567,7 +569,7 @@ export function ActivityLog({ lines, live = false, title }: { lines: LogLine[]; 
     </div>
     {refused && <p className="terminal-note" role="status">{t("This computer did not allow copying. Select the text and copy it with Ctrl+C (Cmd+C on a Mac).")}</p>}
     {open && <div className="terminal-body" ref={box} role="log" aria-label={heading} onScroll={event => { const el = event.currentTarget; pinned.current = el.scrollHeight - el.scrollTop - el.clientHeight < 24; }}>
-      {lines.length === 0 ? <div className="terminal-empty">{t("Every action and every check the app makes shows up here as it happens.")}<span className="caret" aria-hidden="true" /></div>
+      {lines.length === 0 ? <div className="terminal-empty">{live ? t("Every action and every check the app makes shows up here as it happens.") : t("Nothing has run since the app opened. Every action of the next run shows here.")}{live && <span className="caret" aria-hidden="true" />}</div>
         : lines.map((line, index) => <div key={index} className={`log-line ${line.level}`}><time>{timeOfDay(line.at)}</time><b aria-hidden="true">{LOG_MARK[line.level]}</b><span>{line.step ? `${tx(line.step)}: ` : ""}{tx(line.text)}{live && index === lines.length - 1 && <span className="caret" aria-hidden="true" />}</span></div>)}
     </div>}
   </section>;

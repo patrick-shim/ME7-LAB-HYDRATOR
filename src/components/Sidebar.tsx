@@ -8,8 +8,8 @@ import { Logo } from "./Logo";
 import type { LabProfile } from "../types";
 
 /** What a lab needs before its closed pages open, one thing at a time; nothing once all are open. */
-export function nextNeed(reachable: Set<Page>): string | null {
-  if (!reachable.has("connect")) return mark("Pick a lab first.");
+export function nextNeed(reachable: Set<Page>, labs = 1): string | null {
+  if (!reachable.has("connect")) return labs ? mark("Pick a lab first.") : mark("Add your lab tenant first.");
   if (!reachable.has("options")) return mark("Sign in and choose a subscription first.");
   return reachable.has("overview") ? null : mark("Save lab options first.");
 }
@@ -23,7 +23,7 @@ export function Sidebar({ labs, lab, page, reachable, building, attention, versi
   attention: Partial<Record<Page, boolean>>;
   version: string; onLab: (labId: string) => void; onGo: (page: Page) => void;
 }) {
-  const need = nextNeed(reachable);
+  const need = nextNeed(reachable, labs.length);
   return <aside className="sidebar">
     <div className="brand"><Logo size={38} /><div className="brand-name">{PRODUCT_NAME}<span>{t(PRODUCT_TAGLINE)}</span></div></div>
     <nav className="nav" aria-label={t("Pages")}>

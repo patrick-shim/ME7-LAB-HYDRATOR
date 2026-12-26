@@ -587,7 +587,10 @@ where
     let body = json!({
         "displayName": "Microsoft ME7 Lab Hydrator",
         "signInAudience": "AzureADMyOrg",
-        "isFallbackPublicClient": true,
+        // Off: the browser sign-in below is all the app uses. On, anybody
+        // could start a device code sign-in in the app's name and talk an
+        // administrator into finishing it.
+        "isFallbackPublicClient": false,
         "tags": [TAG],
         "publicClient": { "redirectUris": ["http://localhost"] },
         "requiredResourceAccess": services.iter().map(Service::required_access).collect::<Vec<_>>(),

@@ -14,10 +14,10 @@ export const UNCHECKED = "Could not check: ";
  * "Nothing failed" only when nothing did: under a list of removals that
  * failed, it is said of these items alone.
  */
-export function stillDeletingNote(deleting: number, failed: number): string {
+export function stillDeletingNote(failed: number): string {
   return failed > 0
-    ? t("Azure is still deleting {count} item(s). These did not fail: choose Look again in 15 minutes to confirm they are gone.", { count: deleting })
-    : t("Azure is still deleting {count} item(s). Nothing failed: choose Look again in 15 minutes to confirm they are gone.", { count: deleting });
+    ? t("Azure is still deleting what is listed here. These did not fail: choose Look again in 15 minutes to confirm they are gone.")
+    : t("Azure is still deleting what is listed here. Nothing failed: choose Look again in 15 minutes to confirm they are gone.");
 }
 
 /**
@@ -55,7 +55,7 @@ export function cleanupVerdict(report: DehydrateReport, kind: CleanupKind | null
   const on = leftOn ? " " + t("A setting you turned on yourself for the lab is still on and costs money while it is (listed below): turn it off in its portal if nothing else needs it.") : "";
   const fine = leftOn ? "unknown" as const : "ok" as const;
   const kept = count("kept") + keptBilling;
-  const detail = t("{count} item(s) removed.", { count: report.removed.length }) + (kept ? " " + t("{kept} kept: you chose to leave them, or another lab still uses them.", { kept }) : "");
+  const detail = t("Items removed: {count}.", { count: report.removed.length }) + (kept ? " " + t("{kept} kept: you chose to leave them, or another lab still uses them.", { kept }) : "");
   // What could not be checked: the bill, the grants made on another computer, or both.
   const what = and([
     report.residuals.some(r => r.label.startsWith("Billing check: could not check") || r.reason.startsWith("Could not find where Perception pay-as-you-go bills")) ? t("whether anything still costs money") : "",
@@ -65,10 +65,10 @@ export function cleanupVerdict(report: DehydrateReport, kind: CleanupKind | null
   if (count("bad")) return { tone: "bad", headline: t("Not clean, and still billing: something the lab made still costs money."), detail };
   if (failed) {
     const unchecked = what ? " " + t("{what} could not be checked either.", { what: `${what[0].toUpperCase()}${what.slice(1)}` }) : "";
-    return { tone: "unknown", headline: t("Not clean: {failed} item(s) could not be removed yet.", { failed }) + unchecked + " " + t("Each line says why; fix it and run this again."), detail };
+    return { tone: "unknown", headline: t("Not clean: some things could not be removed yet.") + unchecked + " " + t("Each line says why; fix it and run this again."), detail };
   }
   if (count("pending")) {
-    return { tone: "unknown", headline: t("Almost clean: Azure is still deleting {count} item(s). Run this again in 15 minutes to confirm they are gone.", { count: count("pending") }), detail };
+    return { tone: "unknown", headline: t("Almost clean: Azure is still deleting some things. Run this again in 15 minutes to confirm they are gone."), detail };
   }
   if (unknown) {
     return { tone: "unknown", headline: t("Not confirmed clean: {what} could not be checked. Check the items below and run this again.", { what }), detail };
@@ -88,7 +88,7 @@ export function cleanupVerdict(report: DehydrateReport, kind: CleanupKind | null
     if (leftOn) return { tone: fine, headline: t("Billable resources removed. The tenant setup stays for the next Hydrate.") + on, detail };
     return { tone: "ok", headline: t("Nothing billable left. The tenant setup stays for the next Hydrate."), detail };
   }
-  const apart = [portal ? t("{portal} change(s) only you can undo in a Microsoft portal", { portal }) : "", kept ? t("{kept} change(s) kept on purpose", { kept }) : ""].filter(Boolean);
+  const apart = [portal ? t("what only you can undo in a Microsoft portal") : "", kept ? t("what was kept on purpose") : ""].filter(Boolean);
   // Kept on purpose, but still billing: never "nothing billable is left".
   if (keptBilling) return { tone: "unknown", headline: t("Clean, apart from {apart} (listed below), but what you chose to keep still costs money. You can undo it later from Dehydrate.", { apart: and(apart) }) + on, detail };
   if (apart.length) return { tone: fine, headline: (leftOn ? t("Clean, apart from {apart} (listed below).", { apart: and(apart) }) : t("Clean, apart from {apart} (listed below). Nothing billable is left.", { apart: and(apart) })) + on, detail };

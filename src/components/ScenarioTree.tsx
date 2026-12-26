@@ -35,8 +35,8 @@ export function ScenarioTree({ view, heading = "h3", onPlaybook }: { view: Scena
         <Title className="tree-title">{t("What this lab gives Perception")}</Title>
         <span className="tree-sum">{sentences(
           view.findings.length > 0 && (blocked > 0
-            ? t("{present} findings to find; {blocked} are not set up here.", { present, blocked })
-            : t("{present} findings to find.", { present })),
+            ? t("Findings to find: {present}. Not set up here: {blocked}.", { present, blocked })
+            : t("Findings to find: {present}.", { present })),
           t("{ready} of {total} playbooks are ready.", { ready, total: view.playbooks.length }))}</span>
       </div>
       <div className="tree-switch" role="group" aria-label={t("Show the tree")}>

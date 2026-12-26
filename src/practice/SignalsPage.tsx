@@ -8,18 +8,20 @@ import { useScenario } from "../lab-reads";
 import { ALERTS_URL, groupUrl } from "../lab-links";
 import { MissingPermissions } from "../components/MissingPermissions";
 import { NeedSignIn, ReadProblem } from "../components/PageParts";
-import { Confirm, OptionOff, Part, PracticeHeading, Row, StateChip, type PracticeProps } from "../components/Practice";
-import { ProductChip, SignalItems } from "../components/SignalItems";
+import { Confirm, NotBuilt, OptionOff, Part, PracticeHeading, Row, StateChip, type PracticeProps } from "../components/Practice";
+import { IdentityCard, ProductChip, SignalItems } from "../components/SignalItems";
 import { ALERT_KINDS } from "../components/scenario-states";
 import { practiceState } from "./states";
 import type { SignalAlerts, SignalItem } from "../types";
 
 /** Try the lab > Threat signals: send test alerts, find them in Defender, and set the scenario up again. */
-export function SignalsPage({ lab, signedIn, operation, locked, why, runOperation, onConnect, onOptions, onError }: PracticeProps & { runOperation: RunOperation }) {
+export function SignalsPage({ lab, signedIn, operation, locked, why, runOperation, onConnect, onOptions, onHydrate, onIdentity, onError }: PracticeProps & { runOperation: RunOperation; onIdentity: () => void }) {
   const { view, problem, read } = useScenario(lab, operation);
   const [asking, setAsking] = useState<"signals" | "reset" | null>(null);
   // Reset puts back what is there: what is not built (or Save cost removed) is Hydrate's to build, with its cost shown first.
   const built = !!view?.resources.length;
+
+  const send = view?.signalsAt ? t("Send the signals again") : t("Send the signals");
 
   const run = useCallback(async (action: "signals" | "reset") => {
     setAsking(null);
@@ -49,30 +51,30 @@ export function SignalsPage({ lab, signedIn, operation, locked, why, runOperatio
       </Part>
 
       <Part name="try">
-        <p className="panel-copy">{t("Each set sends the signals below, each for a different Defender product. All their alerts come together in the Defender portal. Send a new set before each demo.")}</p>
-        <SignalItems items={view.signalItems} sentAt={view.signalsAt} />
-        <p className="panel-copy">{view.identity
-          ? t("Defender for Identity (MDI) has signals of its own: send them on Active Directory.")
-          : t("Signals for Defender for Identity (MDI) need the lab's Active Directory, which is off in Lab options.")}</p>
-        <Confirm open={asking === "signals"} label={t("Send the signals again")} disabled={locked} onStart={() => void run("signals")} onCancel={() => setAsking(null)}>
-          {t("This runs the detection test on the lab VM again (starting it if it is stopped), asks Defender for Cloud for new sample alerts and mails you a new test phish. It takes 2 to 5 minutes.")}
-        </Confirm>
+        {!built && <NotBuilt text={t("The scenario is not built yet, so there is nothing to send from. Hydrate builds it, and shows the cost first.")} onHydrate={onHydrate} />}
+        <p className="panel-copy">{t("Each signal below is for a different Defender product, and all their alerts come together in the Defender portal. Send a new set before each demo.")}</p>
+        <SignalItems items={view.signalItems} sentAt={view.signalsAt}>
+          <IdentityCard identity={view.identity ?? null} onIdentity={onIdentity} onOptions={onOptions} />
+        </SignalItems>
         <div className="form-actions">
-          <button className="button primary" onClick={() => setAsking("signals")} disabled={locked || !!asking} title={why}><Icon name="play" size={15} />{t("Send the signals again")}</button>
+          <button className="button primary" onClick={() => setAsking("signals")} disabled={locked || !!asking || !built} title={why}><Icon name="play" size={15} />{send}</button>
         </div>
+        <Confirm open={asking === "signals"} label={send} disabled={locked} onStart={() => void run("signals")} onCancel={() => setAsking(null)}>
+          {t("This runs the detection test on the lab VM (starting it if it is stopped), asks Defender for Cloud for new sample alerts and mails you a new test phish. It takes 2 to 5 minutes.")}
+        </Confirm>
       </Part>
 
       <Part name="results">
         {view.signalsAt ? <AlertsCheck key={view.signalsAt} items={view.signalItems} labId={lab.labId} disabled={locked} why={why} /> : <p className="panel-copy">{t("Once a set was sent, check here which of its alerts Defender shows.")}</p>}
         {view.queries.length > 0 && <HuntingQueries queries={view.queries} open={false} onError={onError} />}
-        <Confirm open={asking === "reset"} label={t("Reset the scenario")} icon="undo" disabled={locked} onStart={() => void run("reset")} onCancel={() => setAsking(null)}>
-          {t("Reset sets the scenario's findings up again, undoing any fix you or Perception made. What this subscription's Azure Policy does not allow stays not set up. It takes 5 to 15 minutes and costs nothing extra: the scenario's resources stay the ones you already pay for.")}
-        </Confirm>
         <div className="form-actions">
           <button className="button ghost" onClick={() => openLink(ALERTS_URL).catch(onError)}>{t("Open Defender alerts")}<Icon name="external" size={13} /></button>
           <button className="button ghost" onClick={() => openLink(groupUrl(lab, view.resourceGroup)).catch(onError)}>{t("Open the scenario's resources")}<Icon name="external" size={13} /></button>
           <button className="button" onClick={() => setAsking("reset")} disabled={locked || !!asking || !built} title={why ?? (built ? t("Sets the scenario's resources wrong again after someone fixed them") : t("The scenario is not built: choose Continue hydrating on Hydrate, which shows its monthly cost first."))}><Icon name="undo" size={15} />{t("Reset the scenario")}</button>
         </div>
+        <Confirm open={asking === "reset"} label={t("Reset the scenario")} icon="undo" disabled={locked} onStart={() => void run("reset")} onCancel={() => setAsking(null)}>
+          {t("Reset sets the scenario's findings up again, undoing any fix you or Perception made. What this subscription's Azure Policy does not allow stays not set up. It takes 5 to 15 minutes and costs nothing extra: the scenario's resources stay the ones you already pay for.")}
+        </Confirm>
       </Part>
     </>}
   </>;

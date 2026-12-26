@@ -50,6 +50,7 @@ export function IdentityPractice({ lab, view, identity, locked, why, runOperatio
     await runOperation(lab.labId, "hydrate", () => invoke("scenario_run", { labId: lab.labId, action }));
     onDone();
   }
+  const send = identity.signalsAt ? t("Send the signals again") : t("Send the signals");
   const names = { domain: identity.domain, netbios: identity.netbios, dc: identity.domainController, member: identity.memberServer };
   // A set-up of the weak spots that did not finish leaves the domain's step not done; the domain is there.
   const domainThere = identity.domainThere ?? (identity.domainReady || !!identity.resetUnfinished);
@@ -88,25 +89,26 @@ export function IdentityPractice({ lab, view, identity, locked, why, runOperatio
         ? t("Last sent {time}.", { time: identity.signalsAt })
         : t("Not sent yet. Hydrate sends them once the sensor runs.")}</p>
       {identity.signalProblems && <div className="notice turn" role="status"><Icon name="warning" size={17} /><div>{sentences(t("Not everything in the last set went out."), tx(identity.signalProblems))}</div></div>}
-      <Confirm open={asking === "identity-signals"} label={t("Send the signals again")} disabled={locked} onStart={() => void run("identity-signals")} onCancel={() => setAsking(null)}>
-        {t("This runs the Active Directory signals from the member server again (starting the servers if they are stopped). It takes about 5 minutes.")}
-      </Confirm>
       <div className="form-actions">
-        <button className="button primary" onClick={() => setAsking("identity-signals")} disabled={locked || !!asking || !identity.watched} title={why ?? (identity.watched ? undefined : t("Waits for Defender for Identity's sensor."))}><Icon name="play" size={15} />{t("Send the signals again")}</button>
+        <button className="button primary" onClick={() => setAsking("identity-signals")} disabled={locked || !!asking || !identity.watched} title={why}><Icon name="play" size={15} />{send}</button>
+        {!identity.watched && <span className="field-hint">{t("Available once Defender for Identity's sensor runs.")}</span>}
       </div>
+      <Confirm open={asking === "identity-signals"} label={send} disabled={locked} onStart={() => void run("identity-signals")} onCancel={() => setAsking(null)}>
+        {t("This runs the Active Directory signals from the member server (starting the servers if they are stopped). It takes about 5 minutes.")}
+      </Confirm>
     </Part>
 
     <Part name="results">
       <p className="panel-copy">{t("Defender for Identity finds the weak spots, and Perception's Close identity attack paths used in your environment playbook works on them. Set up the weak spots again puts back any that you or Perception fixed.")}</p>
       {identity.queries.length > 0 && <HuntingQueries queries={identity.queries} open={false} onError={onError} />}
-      <Confirm open={asking === "identity-reset"} label={t("Set up the weak spots again")} icon="undo" disabled={locked} onStart={() => void run("identity-reset")} onCancel={() => setAsking(null)}>
-        {t("This sets the domain's weak spots up again, undoing any fix you or Perception made, and checks the domain's users and auditing. It takes 2 to 5 minutes and costs nothing extra.")}
-      </Confirm>
       <div className="form-actions">
         <button className="button ghost" onClick={() => openLink(ALERTS_URL).catch(onError)}>{t("Open Defender alerts")}<Icon name="external" size={13} /></button>
         <button className="button ghost" onClick={() => openLink(groupUrl(lab, identity.resourceGroup)).catch(onError)}>{t("Open the domain's servers")}<Icon name="external" size={13} /></button>
         <button className="button" onClick={() => setAsking("identity-reset")} disabled={locked || !!asking || !domainThere} title={why ?? (domainThere ? t("Sets the domain's weak spots up again after someone fixed them") : t("Waits for the domain: Hydrate makes it."))}><Icon name="undo" size={15} />{t("Set up the weak spots again")}</button>
       </div>
+      <Confirm open={asking === "identity-reset"} label={t("Set up the weak spots again")} icon="undo" disabled={locked} onStart={() => void run("identity-reset")} onCancel={() => setAsking(null)}>
+        {t("This sets the domain's weak spots up again, undoing any fix you or Perception made, and checks the domain's users and auditing. It takes 2 to 5 minutes and costs nothing extra.")}
+      </Confirm>
       <span className="field-hint">{t("Costs about US${amount} a month while the servers exist. Remove Active Directory on the Dehydrate page removes just them; Save cost and Dehydrate remove them with the rest of the lab.", { amount: identity.monthlyUsd })}</span>
     </Part>
   </>;
