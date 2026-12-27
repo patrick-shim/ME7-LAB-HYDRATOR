@@ -558,7 +558,7 @@ fn name_servers(zone: &Value) -> Vec<String> {
 
 /// The NS records you add, with what public DNS shows now; none before the
 /// zone is there.
-async fn delegation(ctx: &StepCtx<'_>) -> Result<Vec<DnsRecord>, String> {
+pub(super) async fn delegation(ctx: &StepCtx<'_>) -> Result<Vec<DnsRecord>, String> {
     let options = &ctx.lab.options;
     let Some(zone) = zone_name(options).filter(|_| chosen(options)) else { return Ok(Vec::new()) };
     let (_, Some(there)) = zone_there(ctx, &zone).await? else { return Ok(Vec::new()) };
@@ -567,7 +567,20 @@ async fn delegation(ctx: &StepCtx<'_>) -> Result<Vec<DnsRecord>, String> {
         .map(|server| DnsRecord { kind: "NS", name: label(options), fqdn: zone.clone(), value: server, required: true, status: RecordStatus::Waiting, seen: Vec::new(), note: String::new() })
         .collect();
     dns::look_up(&mut rows).await;
+    settle_partial(&mut rows);
     Ok(rows)
+}
+
+/// With some of the NS records added, public DNS names only servers of the
+/// lab's own zone: the others are still to add, and nobody else's zone is
+/// in the way.
+fn settle_partial(rows: &mut [DnsRecord]) {
+    let ours: Vec<String> = rows.iter().map(|r| r.value.clone()).collect();
+    for row in rows.iter_mut().filter(|r| r.status == RecordStatus::Wrong && r.seen.iter().all(|s| ours.contains(s))) {
+        row.status = RecordStatus::Missing;
+        row.seen.clear();
+        row.note = dns::note(row);
+    }
 }
 
 pub struct TargetsDns;
@@ -576,7 +589,7 @@ pub struct TargetsDns;
 impl Step for TargetsDns {
     fn info(&self) -> StepInfo {
         StepInfo {
-            id: DNS_STEP, stage: "Security operations", title: "Point one name of your domain at the vulnerable web apps",
+            id: DNS_STEP, stage: "Security operations", title: "Add the DNS records of DVWA and WebGoat at your DNS provider",
             why: "DVWA and WebGoat get their host names under one name of your domain, such as lab.contoso.com, and that name is all Defender EASM is told: it finds the apps under it by itself. The app makes a DNS zone for the name in Azure (about US$0.50 a month), and you add its four NS records at your DNS provider once. From then on the app adds and removes every record there itself, and nothing else of your domain changes. Dehydrate keeps the zone with the Juice Shop home, so the next Hydrate asks for nothing.",
             mode: StepMode::Guided, reversibility: Reversibility::Partial,
             learn_url: DELEGATE_DOC, portal_url: None,
@@ -626,6 +639,7 @@ impl Step for TargetsDns {
             }
         };
         note_zone(ctx, &zone, &url)?;
+        super::web_addresses::asked(ctx)?;
         // Azure's free certificates come from DigiCert. The zone says so
         // itself, whatever the CAA records of your domain say.
         let caa = json!({ "properties": { "TTL": 300, "caaRecords": [{ "flags": 0, "tag": "issue", "value": "digicert.com" }] } });
@@ -635,10 +649,9 @@ impl Step for TargetsDns {
             return Err(format!("Azure made the DNS zone {zone} but has not named its servers yet. Choose Continue hydrating in a minute."));
         }
         let (name, values) = (label(&ctx.lab.options), servers.join(", "));
-        // Three texts: what to add, where, and what follows.
+        // Two texts: what to add, and what follows.
         Ok([
             format!("At your DNS provider, add {} NS records, all with the name {name}, one for each value: {values}.", servers.len()),
-            "In Cloudflare: your domain > DNS > Records > Add record, Type NS.".to_owned(),
             "You do this once: the app reads public DNS by itself, marks this step done and goes on, or does so with Continue hydrating when the run has ended.".to_owned(),
         ]
         .join(" "))
@@ -947,15 +960,17 @@ async fn write_record(ctx: &StepCtx<'_>, url: String, properties: Value, label: 
 }
 
 /// Writes Perception's record of one app alone, once you pasted its token:
-/// no Hydrate has to run for it.
-pub async fn write_owner_record(ctx: &StepCtx<'_>, target: &Target) -> Result<(), String> {
+/// no Hydrate has to run for it. Ok(false) while the zone is not there: the
+/// next run makes it and writes the record.
+pub async fn write_owner_record(ctx: &StepCtx<'_>, target: &Target) -> Result<bool, String> {
     let zone = zone_name(&ctx.lab.options).unwrap_or_default();
     let (base, there) = zone_there(ctx, &zone).await?;
     if there.is_none() {
-        return Err(format!("The token is saved. The DNS zone {zone} is not there yet: choose Continue hydrating, and the app makes it and writes the record."));
+        return Ok(false);
     }
     let (kind, name, value) = owner_record(target, target.token(&ctx.lab.options));
-    write_record(ctx, format!("{base}/{kind}/{name}?{DNS_API}"), record_properties(kind, &value), format!("DNS record {kind} {name}.{zone}")).await
+    write_record(ctx, format!("{base}/{kind}/{name}?{DNS_API}"), record_properties(kind, &value), format!("DNS record {kind} {name}.{zone}")).await?;
+    Ok(true)
 }
 
 impl RunTarget {
@@ -1195,6 +1210,20 @@ mod tests {
         assert!([&DVWA, &WEBGOAT].iter().all(|t| t.page.starts_with('/')));
     }
 
+    /// With two of the four NS records added, the other two are still to
+    /// add. A server that is not the lab's belongs to someone else's zone.
+    #[test]
+    fn some_of_the_name_servers_added_is_no_other_zone() {
+        let row = |value: &str, seen: &[&str]| DnsRecord { kind: "NS", name: "lab".into(), fqdn: "lab.contoso.com".into(), value: value.into(), required: true, status: RecordStatus::Wrong, seen: seen.iter().map(|s| s.to_string()).collect(), note: String::new() };
+        let mut rows = [row("ns1", &["ns2"]), row("ns2", &["ns2"])];
+        rows[1].status = RecordStatus::Found;
+        settle_partial(&mut rows);
+        assert_eq!((rows[0].status, rows[0].seen.len()), (RecordStatus::Missing, 0));
+        assert!(rows[0].note.starts_with("Not found yet"), "{}", rows[0].note);
+        let mut other = [row("ns1", &["ns2", "ns.example.net"]), row("ns2", &["ns2", "ns.example.net"])];
+        settle_partial(&mut other);
+        assert!(other.iter().all(|r| r.status == RecordStatus::Wrong));
+    }
 
     fn options() -> LabOptions {
         LabOptions { juice_shop: true, juice_domain: "contoso.com".into(), juice_host: "juice".into(), dvwa: true, webgoat: true, ..crate::initial_options() }

@@ -64,7 +64,8 @@ The app listens for these on this PC only (127.0.0.1), with a random key in a fi
 | Stop the run on this lab after the change under way (in the window or another terminal) | `stop` |
 | One step only | `retry --step <step>` |
 | Check now (only checks; exits non-zero while not visible) | `check --step <step>` |
-| Juice Shop's DNS records (the list with Copy buttons on the Hydrate page) | `juice-dns [--waf\|--targets] [--wait]`: prints one line per record: `FOUND`, `MISSING`, `WRONG`, `ADDRESSES`, `UNCHECKED` or `WAITING`, then the type, the name as most DNS providers want it, the value and what to do. Exits 0 when the required records are there, 3 when it is your turn; `--wait` checks every 20 seconds until they are there. `--waf` prints the records of Juice Shop behind Azure WAF (CNAME to Front Door, TXT `_dnsauth`, TXT `_msft-verify`), `--targets` the NS records of DVWA and WebGoat |
+| **Connect your web apps to your domain** on the Hydrate page | `web-addresses`: prints what is next, Perception's codes, the DNS provider and every record with its state. Exits 0 when all is done, 3 when it is your turn; `--wait` checks every 20 seconds until the records are there. `--host <host> --token <code>` keeps Perception's code for one address, `--answer skip` goes on without codes, `--answer verified` says you chose **Verify** in Perception, and `--file` saves the records still to add as one zone file |
+| The DNS records of one of the web apps | `juice-dns [--waf\|--targets] [--wait]`: prints one line per record: `FOUND`, `MISSING`, `WRONG`, `ADDRESSES`, `UNCHECKED` or `WAITING`, then the type, the name as most DNS providers want it, the value and what to do. Exits 0 when the required records are there, 3 when it is your turn; `--wait` checks every 20 seconds until they are there. `--waf` prints the records of Juice Shop behind Azure WAF (CNAME to Front Door, TXT `_dnsauth`, TXT `_msft-verify`), `--targets` the NS records of DVWA and WebGoat |
 | Copy a query for Defender advanced hunting (shown on the steps you can watch there) | `queries [--step <step>]`: prints `QUERY <step>: <title>`, what it is for and the query, ready to paste into advanced hunting; needs no sign-in |
 | I've done it (your word, on steps Microsoft offers no way to check) | `confirm --step <step>` |
 | Do it for me | `portal --step <step>` |
@@ -98,7 +99,7 @@ The app listens for these on this PC only (127.0.0.1), with a random key in a fi
 | Forget the remembered sign-ins of every lab on this computer (the Windows uninstaller runs it when you delete the app's data) | `forget-sign-ins` (no `--lab`) |
 | Hydrate > Save diagnostics | `diagnostics` |
 | Find leftovers of the lab (objects with its name or tag that its record does not know) | `sweep` (lists only); `sweep --remove --yes` deletes those marked as the lab's and lists the rest for you to check |
-| Open a Microsoft page | `open --url <https://…>` |
+| Open a Microsoft page, or Cloudflare's DNS page | `open --url <https://…>` |
 | Activity log | `log [--since 30m] [--follow]` |
 | App settings: Check for updates (installs at once when a newer version is out and no run is going on) | `update` (with the app open it installs there and the window restarts; without it, Windows downloads, checks the signature and starts the installer; on a Mac open the app) |
 | App settings: is a newer version out? (installs nothing) | `update --check-only`: prints `UPDATE AVAILABLE <version>` or `UP TO DATE <version>` |

@@ -91,6 +91,34 @@ fn test_state() -> (AppState, std::path::PathBuf) {
     (state, dir)
 }
 
+/// The card asks for its answers while the lab is being built, so they go in
+/// beside that run, and beside nothing else.
+#[test]
+fn answers_about_the_web_apps_go_in_beside_this_labs_hydrate_only() {
+    use super::web_addresses::{answer_web_addresses_for, beside_hydrate};
+    use crate::lablock::Work;
+    let (state, dir) = test_state();
+    let running = |kind: Work, lab: &str| {
+        *state.busy.lock().unwrap() = Some(crate::state::Operation { lab_id: lab.into(), kind, label: format!("Working on lab {lab}"), started_at: chrono::Utc::now(), place: "here" });
+        beside_hydrate(&state, "abc123")
+    };
+    assert_eq!(running(Work::Hydrate, "abc123"), Ok(()));
+    assert_eq!(running(Work::Hydrate, "xyz789").unwrap_err(), "Working on lab xyz789 is still running. Wait for it to finish, then try again.");
+    assert!(running(Work::Dehydrate, "abc123").is_err(), "it may be removing the addresses");
+    *state.busy.lock().unwrap() = None;
+    assert_eq!(beside_hydrate(&state, "abc123"), Ok(()));
+
+    let lab = LabProfile { lab_id: "abc123".into(), options: Some(LabOptions { juice_shop: true, juice_domain: "contoso.com".into(), juice_host: "juice".into(), juice_token: "code-1".into(), juice_waf: true, ..initial_options() }), ..LabProfile::default() };
+    state.profiles.upsert(lab).unwrap();
+    assert!(answer_web_addresses_for(&state, "abc123", "perhaps").is_err());
+    answer_web_addresses_for(&state, "abc123", "skip").unwrap();
+    answer_web_addresses_for(&state, "abc123", "verified").unwrap();
+    // The one without a code is skipped, and only the one with a code counts as verified.
+    assert_eq!(state.journal.output("abc123", "webAddressesSkipped").unwrap().as_deref(), Some("juice-waf.contoso.com"));
+    assert_eq!(state.journal.output("abc123", "webAddressesVerified").unwrap().as_deref(), Some("juice.contoso.com"));
+    std::fs::remove_dir_all(dir).ok();
+}
+
 #[tokio::test]
 async fn dehydrate_also_removes_the_labs_objects_made_on_another_computer_but_not_what_it_reported() {
     use crate::api::FakeApi;
@@ -711,7 +739,10 @@ fn help_links_cannot_launch_arbitrary_urls_or_commands() {
     assert!(validate_external_url(updater::LATEST_PAGE).is_ok(), "the newest version can be downloaded by hand");
     assert!(validate_external_url("https://github.com/patrick-shim/ME7-LAB-HYDRATOR/blob/main/docs/guide.md").is_ok(), "the release notes link to the documents");
     assert!(validate_external_url("https://github.com/patrick-shim/ME7-LAB-HYDRATOR/blob/main/docs/../../../../someone/else").is_err());
-    for invalid in ["javascript:alert(1)", "file:///C:/Windows/System32/cmd.exe", "https://learn.microsoft.com.attacker.invalid", "https://attacker@learn.microsoft.com", "https://learn.microsoft.com:444/", "http://learn.microsoft.com/",
+    let card = include_str!("../../../src/components/WebAddresses.tsx");
+    let cloudflare = card.split("CLOUDFLARE_DNS_URL = \"").nth(1).and_then(|rest| rest.split('"').next()).unwrap();
+    assert!(validate_external_url(cloudflare).is_ok(), "the DNS card opens Cloudflare's own page");
+    for invalid in ["https://dash.cloudflare.com/", "https://dash.cloudflare.com/profile/api-tokens", "javascript:alert(1)", "file:///C:/Windows/System32/cmd.exe", "https://learn.microsoft.com.attacker.invalid", "https://attacker@learn.microsoft.com", "https://learn.microsoft.com:444/", "http://learn.microsoft.com/",
         "https://github.com/someone/else", "https://github.com/patrick-shim/ME7-LAB-HYDRATOR/blob/main/x", "http://github.com/patrick-shim/ME7-LAB-HYDRATOR/releases/latest", "https://github.com.attacker.invalid/patrick-shim/ME7-LAB-HYDRATOR/releases"] {
         assert!(validate_external_url(invalid).is_err(), "accepted {invalid}");
     }

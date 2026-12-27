@@ -796,6 +796,7 @@ impl Step for JuiceDns {
     }
 
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
+        super::web_addresses::asked(ctx)?;
         if let Some(host) = host_name(&ctx.lab.options) {
             let label = ctx.lab.options.juice_host.trim().to_ascii_lowercase();
             ctx.record(Change::Manual {
@@ -989,9 +990,9 @@ async fn remove_unused_certificates(ctx: &StepCtx<'_>, home: &Home, host: &str) 
 /// says which), and it names Continue hydrating only for after a run: one
 /// that is still going builds the next step itself.
 pub const DNS_WAITING: &str = concat!(
-    "Add the records below where your domain's DNS is kept (in Cloudflare: your domain > DNS > Records > Add record).",
+    "Add the records shown here where your domain's DNS is kept.",
     " ",
-    "Make the CNAME DNS only (grey cloud).",
+    "Leave a proxy or CDN off for the CNAME (in Cloudflare: DNS only).",
     " ",
     "The app reads public DNS by itself and marks this step done once the records are there.",
     " ",
@@ -1133,11 +1134,11 @@ mod tests {
         let issuing = issuing_note("juice.contoso.com");
         assert!(issuing.contains("5 to 15 minutes") && issuing.contains("connection error such as ERR_CONNECTION_RESET is expected"), "{issuing}");
         assert!(still_issuing_note("juice.contoso.com", 3).contains("3 min so far"));
-        for needed in ["Add record", "DNS only", "Continue hydrating", "5 to 15 minutes", "connection error"] {
+        for needed in ["DNS only", "Continue hydrating", "5 to 15 minutes", "connection error"] {
             assert!(DNS_WAITING.contains(needed), "{needed}");
         }
         // The sentences stand one after another, a space between them.
-        assert!(DNS_WAITING.starts_with("Add the records below where your domain's DNS is kept (in Cloudflare: your domain > DNS > Records > Add record). Make the CNAME DNS only (grey cloud). The app reads public DNS by itself"), "{DNS_WAITING}");
+        assert!(DNS_WAITING.starts_with("Add the records shown here where your domain's DNS is kept. Leave a proxy or CDN off for the CNAME (in Cloudflare: DNS only). The app reads public DNS by itself"), "{DNS_WAITING}");
         let mut row = expected_records(&options("contoso.com", "juice", ""), "app.azurecontainerapps.io", "ABC").remove(0);
         row.status = RecordStatus::Wrong;
         row.seen = vec!["old.azurecontainerapps.io".into()];

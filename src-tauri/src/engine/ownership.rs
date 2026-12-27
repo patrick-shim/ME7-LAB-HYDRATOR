@@ -140,7 +140,10 @@ pub async fn prove(ctx: &StepCtx<'_>, host: &str) -> Result<Proven, String> {
     let options = &ctx.lab.options;
     let verify = format!("Now choose Verify for {host} in Perception > Approved targets, then start the pen test.");
     if let Some(target) = targets::Target::all().into_iter().find(|target| target.host(options).as_deref() == Some(host)) {
-        targets::write_owner_record(ctx, target).await?;
+        if !targets::write_owner_record(ctx, target).await? {
+            let zone = targets::zone_name(options).unwrap_or_default();
+            return Err(format!("The token is saved. The DNS zone {zone} is not there yet: choose Continue hydrating, and the app makes it and writes the record."));
+        }
         return Ok(if shows(options, host).await {
             Proven { ready: true, message: format!("The TXT record of {host} is written. {verify}") }
         } else {

@@ -103,6 +103,7 @@ pub(super) async fn hydrate(state: &AppState, args: &Args, mut id: String, scena
         println!("STEP {} {:?}: {}", u.step_id, u.state, u.message);
     })
     .await;
+    crate::after_run(state, &ctx).await;
     mark.end().await;
     save_rotated(state, &id).await?;
     print(&steps_json(state, &id)?);

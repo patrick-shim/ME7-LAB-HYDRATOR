@@ -100,6 +100,7 @@ pub(super) async fn run(mut args: Args) -> Result<(), String> {
         "vm-access" => runs::vm_access(&state, lab_id()?).await?,
         "tenant-wide" => cleanup::tenant_wide(&state, lab_id()?).await?,
         "steps" => print(&serde_json::to_value(crate::step_catalog()).unwrap_or_default()),
+        "web-addresses" => pages::web_addresses(&state, &args, lab_id()?).await?,
         "juice-dns" => pages::juice_dns(&state, &args, lab_id()?).await?,
         "queries" => pages::queries(&state, &args, lab_id()?)?,
         "personas" => print(&serde_json::to_value(crate::persona_catalog()).unwrap_or_default()),
@@ -191,7 +192,7 @@ pub(super) fn as_engine_command(args: &mut Args) -> Result<Option<&'static str>,
 /// Every command name `run` answers, aliases included.
 pub(crate) const COMMANDS: &[&str] = &[
     "access-pass", "add-lab", "agent-chat", "billable", "browser-profile", "check", "check-edr-api", "confirm", "cost", "dehydrate", "dehydrate-preview",
-    "diagnostics", "forget-lab", "forget-sign-in", "forget-sign-ins", "get", "grants-checked", "hydrate", "juice-dns", "labs", "language", "licenses", "log",
+    "diagnostics", "forget-lab", "forget-sign-in", "forget-sign-ins", "get", "grants-checked", "hydrate", "juice-dns", "web-addresses", "labs", "language", "licenses", "log",
     "open", "operation", "options", "other-labs", "perception-cost", "permissions", "personas", "plan", "playbook", "portal", "prereqs", "queries", "readiness",
     "exposure", "scenario-alerts", "scenario-reset", "scenario-signals", "scenarios", "waf-reset", "identity", "identity-signals", "identity-reset", "identity-remove",
     "remove-billable", "remove-setup", "restore-record", "retry", "save-cost", "session", "setup", "sign-in", "status", "steps", "stop", "subscription",

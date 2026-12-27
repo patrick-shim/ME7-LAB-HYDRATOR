@@ -60,7 +60,7 @@ pub fn note(record: &DnsRecord) -> String {
         RecordStatus::Found => "Found.".into(),
         RecordStatus::Missing => "Not found yet. Add it at your DNS provider; a new record usually shows here within a minute or two.".into(),
         RecordStatus::Wrong if record.kind == "CNAME" => format!(
-            "Points at {} now, not at Juice Shop. At your DNS provider, edit this CNAME and replace its value with the one shown (keep it DNS only).",
+            "Points at {} now, not at Juice Shop. At your DNS provider, edit this CNAME and replace its value with the one shown (leave a proxy or CDN off).",
             record.seen.join(", ")
         ),
         RecordStatus::Wrong if record.kind == "NS" => format!(
@@ -68,12 +68,12 @@ pub fn note(record: &DnsRecord) -> String {
             record.seen.join(", ")
         ),
         RecordStatus::Wrong => format!("Has {} now. At your DNS provider, change its value to the one shown.", record.seen.join(", ")),
-        RecordStatus::Addresses => "The name answers with addresses instead of a CNAME. In Cloudflare, edit this record and set Proxy status to DNS only (grey cloud); elsewhere, delete the A record and add this CNAME.".into(),
+        RecordStatus::Addresses => "The name answers with addresses instead of a CNAME. If your provider has a proxy or CDN on for it, turn that off (in Cloudflare: Proxy status DNS only); otherwise delete the A record and add this CNAME.".into(),
         RecordStatus::Unchecked if record.kind == "NS" => "Couldn't ask public DNS from this network. This step is done once a network that lets the app reach cloudflare-dns.com or dns.google shows the record.".into(),
         RecordStatus::Unchecked => "Couldn't ask public DNS from this network. Azure's own check still decides when the host name can be connected.".into(),
         RecordStatus::Waiting if record.name.starts_with("_dnsauth.") => "Shown once Front Door is ready.".into(),
         RecordStatus::Waiting if record.kind == "CNAME" || record.name.starts_with("asuid.") => "Shown once Juice Shop runs.".into(),
-        RecordStatus::Waiting => "Optional here: in Perception > Approved targets, add the host name and copy its token, then paste it in the box below.".into(),
+        RecordStatus::Waiting => "Optional here: in Perception > Approved targets, add the host name and copy its token, then give it to the app.".into(),
     }
 }
 

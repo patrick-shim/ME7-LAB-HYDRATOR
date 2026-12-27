@@ -24,7 +24,7 @@ function timeline(locked: boolean, operation: Operation | null) {
   return renderToStaticMarkup(<Timeline plan={plan} states={{}} live={{}} lab={lab} run={run} rows={{ current: {} }} areas={{ current: {} }} stepStarted={{}} now={0} checks={{}}
     busy={null} locked={locked} checkLocked={locked} actions={actions({ locked })} reading={false} journey={areaProgress(plan, {}, run)}
     onHydrate={() => undefined} onRecheck={() => undefined} onError={() => undefined} onDiagnostics={() => undefined}
-    onDehydrate={() => undefined} onSaveToken={async () => undefined} onSaveLenders={async () => undefined} />);
+    onDehydrate={() => undefined} onSaveLenders={async () => undefined} />);
 }
 
 describe("a step that is off in Lab options but still in the lab", () => {
@@ -65,7 +65,7 @@ describe("a step that waits for you", () => {
     const html = renderToStaticMarkup(<Timeline plan={plan} states={{}} live={{}} lab={lab} run={run} rows={{ current: {} }} areas={{ current: {} }} stepStarted={{}} now={0} checks={{}}
       busy={null} locked={hydrating} checkLocked={false} actions={actions({ locked: hydrating, hydrating })} reading={false} journey={areaProgress(plan, {}, run)}
       onHydrate={() => undefined} onRecheck={() => undefined} onError={() => undefined} onDiagnostics={() => undefined}
-      onDehydrate={() => undefined} onSaveToken={async () => undefined} onSaveLenders={async () => undefined} />);
+      onDehydrate={() => undefined} onSaveLenders={async () => undefined} />);
     return html.match(/<p class="guide-note">(.*?)<\/p>/)?.[1] ?? "";
   }
 
@@ -163,41 +163,36 @@ describe("a step that waits for you", () => {
 
 describe("a DNS step's records", () => {
   const records: DnsRecord[] = [{ kind: "CNAME", name: "juice", fqdn: "juice.contoso.com", value: "", required: true, status: "waiting", seen: [], note: "Shown once Juice Shop runs." }];
-  /** One of the two DNS steps, with its records and its clicks. */
+  /** One of the DNS steps, with its records and its clicks. */
   const dns = (id: string, over: Partial<PlannedStep>): PlannedStep => ({
     info: { id, stage: "Security operations", title: "Add the DNS records at your DNS provider", why: "", mode: "guided", reversibility: "partial", learnUrl: "", portalUrl: null, dependsOn: [], estMonthlyUsd: 0 },
     inspection: { status: "needed", changes: ["Add a CNAME and two TXT records"] },
     state: "pending", selfAttested: false, guide: [{ action: "Open the DNS records of your domain", control: null, value: null, expect: null, url: null }], message: "", records, ...over,
   });
-  function shown(step: PlannedStep) {
+  function shown(step: PlannedStep, atTop: string[] = []) {
     const plan = [step];
     const run = runStatus(plan, {}, null);
     return renderToStaticMarkup(<Timeline plan={plan} states={{}} live={{}} lab={lab} run={run} rows={{ current: {} }} areas={{ current: {} }} stepStarted={{}} now={0} checks={{}}
-      busy={null} locked={false} checkLocked={false} actions={actions()} reading={false} journey={areaProgress(plan, {}, run)}
+      busy={null} locked={false} checkLocked={false} actions={actions()} atTop={atTop} reading={false} journey={areaProgress(plan, {}, run)}
       onHydrate={() => undefined} onRecheck={() => undefined} onError={() => undefined} onDiagnostics={() => undefined}
-      onDehydrate={() => undefined} onSaveToken={async () => undefined} onSaveLenders={async () => undefined} />);
+      onDehydrate={() => undefined} onSaveLenders={async () => undefined} />);
   }
-  const CHECKED = "the app then marks this step done by itself. To see each row&#x27;s status sooner, choose Check now while no run is going.";
+  const known = [{ ...records[0], value: "app.azurecontainerapps.io", status: "missing" as const, note: "Not found yet." }];
 
-  it("name Check now and the app's own check while the step is Your turn", () => {
-    for (const id of ["juice-dns", "juice-waf-dns"]) {
-      const html = shown(dns(id, { state: "waiting_for_user" }));
-      expect(html, id).toContain(CHECKED);
-      expect(html, id).toMatch(/<button class="button small primary"[^>]*>(?:<[^>]*>)*Check now<\/button>/);
+  it("lead to the card at the top while the step is Your turn, and are not shown twice", () => {
+    for (const id of ["juice-dns", "juice-waf-dns", "targets-dns"]) {
+      const html = shown(dns(id, { state: "waiting_for_user", records: known }), [id]);
+      expect(html, id).toMatch(/<button class="tl-row" aria-expanded="false">/);
+      expect(html, id).not.toContain("app.azurecontainerapps.io");
     }
   });
 
-  // A blocked step opens by itself with its records, and has Re-check, not
-  // Check now: the panel does not send you to a button that is not there.
-  it("name neither on a step that is blocked", () => {
-    for (const id of ["juice-dns", "juice-waf-dns"]) {
-      const html = shown(dns(id, { inspection: { status: "blocked", reason: "Waits for 'Deploy Juice Shop'." } }));
-      expect(html, id).toContain("Records for ");
-      expect(html, id).toContain("<li>Save. Public DNS usually has the records within a minute or two.</li>");
-      expect(html, id).not.toContain("Check now");
-      expect(html, id).not.toContain("marks this step done by itself");
-      expect(html, id).toContain("Re-check");
-    }
+  it("are listed on a blocked step once they are known, and not before", () => {
+    const blocked = { inspection: { status: "blocked", reason: "Waits for 'Deploy Juice Shop'." } } as const;
+    expect(shown(dns("juice-dns", { ...blocked, records: known }))).toContain("app.azurecontainerapps.io");
+    const waits = shown(dns("juice-dns", blocked));
+    expect(waits).not.toContain("juice.contoso.com");
+    expect(waits).toContain("Re-check");
   });
 });
 
@@ -209,7 +204,7 @@ describe("a step that uses a Microsoft preview feature", () => {
     return renderToStaticMarkup(<Timeline plan={plan} states={{}} live={{}} lab={lab} run={run} rows={{ current: {} }} areas={{ current: {} }} stepStarted={{}} now={0} checks={{}}
       busy={null} locked={false} checkLocked={false} actions={actions()} reading={false} journey={areaProgress(plan, {}, run)}
       onHydrate={() => undefined} onRecheck={() => undefined} onError={() => undefined} onDiagnostics={() => undefined}
-      onDehydrate={() => undefined} onSaveToken={async () => undefined} onSaveLenders={async () => undefined} />);
+      onDehydrate={() => undefined} onSaveLenders={async () => undefined} />);
   };
 
   it("names it, and offers the portal only where there is one", () => {

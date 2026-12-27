@@ -530,6 +530,33 @@ pub(super) fn juice_lines(records: &[engine::dns::DnsRecord]) -> Vec<String> {
         .collect()
 }
 
+/// The lab's web apps at your domain: the provider, each host's code, every
+/// record, and what is next.
+pub(super) fn web_address_lines(found: &engine::web_addresses::WebAddresses) -> Vec<String> {
+    use engine::web_addresses::Phase;
+    if found.hosts.is_empty() {
+        return vec![r"No web app of the lab has a host name at your domain. Set one: options --juice on --juice-domain <your domain> --juice-host <name>.".into()];
+    }
+    let mut lines = vec![format!(r"DOMAIN {} DNS at {}", found.domain, found.provider.as_ref().map_or(r"(not known)", |p| p.name.as_str()))];
+    lines.extend(found.hosts.iter().map(|h| {
+        let code = if h.code.is_empty() { if h.skipped { r"left out" } else { r"no code yet" } } else { h.code.as_str() };
+        format!(r"HOST {} code: {code}{}", h.host, if h.verified { r" (verified)" } else { "" })
+    }));
+    for group in &found.groups {
+        if group.records.is_empty() {
+            lines.push(format!(r"WAITING   records for {}: Azure has not given their values yet", group.host));
+        }
+        lines.extend(juice_lines(&group.records));
+    }
+    lines.push(match found.phase {
+        Phase::Codes => r"NEXT In Perception > Agents > Web App Pen Test Agent > Approved targets, add each HOST with no code yet, then web-addresses --host <host> --token <its verification token>. Without the pen test: web-addresses --answer skip.",
+        Phase::Dns => r"NEXT Add the records that are not FOUND at your DNS provider. A CNAME must not go through a proxy. web-addresses --file saves them as one file to import.",
+        Phase::Verify => r"NEXT In Perception > Approved targets, use Verify on each HOST with a code, then web-addresses --answer verified.",
+        Phase::Done => r"READY Nothing here waits for you.",
+    }.into());
+    lines
+}
+
 /// Prints each step's advanced hunting queries: a QUERY line with the step
 /// and title, what it is for, then the query and a blank line.
 /// `identity`: the lab's id when its Active Directory option is on.

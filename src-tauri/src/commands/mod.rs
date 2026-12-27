@@ -14,6 +14,7 @@ pub(crate) mod save_cost;
 pub(crate) mod scenarios;
 pub(crate) mod session;
 pub(crate) mod status;
+pub(crate) mod web_addresses;
 
 use app::{check_for_updates, current_operation, save_diagnostics, update_status};
 use dehydrate::{dehydrate_lab, dehydrate_preview, remove_tenant_setup, tenant_wide_preview};

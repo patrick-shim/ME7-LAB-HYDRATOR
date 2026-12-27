@@ -1,9 +1,7 @@
 import { useCopy, openLink, Icon } from "../ui";
 import { dateLocale, sentences, t, tx } from "../i18n";
-import { juiceHostName, juiceWafHostName } from "../lab-options";
 import { checkNote, fillGuide, fillValue } from "../lab-view";
 import type { LabProfile, PlannedStep } from "../types";
-import { DelegationRecords, DnsRecords } from "./DnsRecords";
 import { HuntingQueries } from "./HuntingQueries";
 import { StepIcon } from "./StepIcon";
 
@@ -66,23 +64,9 @@ export function TurnBox({ step, lab, message, checkedAt, checkLocked, actions }:
   </div>;
 }
 
-/** The DNS records a step asks you to add, each with its state now. */
-export function StepRecords({ step, lab, waiting, locked, onSaveToken, onError }: {
-  step: PlannedStep; lab: LabProfile; waiting: boolean; locked: boolean;
-  onSaveToken: (token: string, field: "juiceToken" | "juiceWafToken") => Promise<void>; onError: (value: unknown) => void;
-}) {
-  const records = step.records ?? [];
-  if (records.length === 0) return null;
-  const domain = (lab.options?.juiceDomain ?? "").replace(/\.$/, "");
-  if (step.info.id === "targets-dns") return <DelegationRecords waiting={waiting} records={records} domain={domain} />;
-  if (step.info.id === "juice-waf-dns") return <DnsRecords frontDoor waiting={waiting} records={records} host={juiceWafHostName(lab.options)} domain={domain} token={lab.options?.juiceWafToken ?? ""} locked={locked} onSaveToken={token => onSaveToken(token, "juiceWafToken")} onError={onError} />;
-  return <DnsRecords waiting={waiting} records={records} host={juiceHostName(lab.options)} domain={domain} token={lab.options?.juiceToken ?? ""} locked={locked} onSaveToken={token => onSaveToken(token, "juiceToken")} onError={onError} />;
-}
-
 /** The step that waits for you, in full at the top of the page: one at a time, the next one follows when it is done. */
-export function YourTurn({ step, count, lab, message, checkedAt, checkLocked, actions, onSaveToken }: {
+export function YourTurn({ step, count, lab, message, checkedAt, checkLocked, actions }: {
   step: PlannedStep; count: number; lab: LabProfile; message: string; checkedAt: number; checkLocked: boolean; actions: TurnActions;
-  onSaveToken: (token: string, field: "juiceToken" | "juiceWafToken") => Promise<void>;
 }) {
   return <section className="your-turn" aria-labelledby="your-turn-title">
     <header>
@@ -92,7 +76,6 @@ export function YourTurn({ step, count, lab, message, checkedAt, checkLocked, ac
     </header>
     <TurnBox key={step.info.id} step={step} lab={lab} message={message} checkedAt={checkedAt} checkLocked={checkLocked} actions={actions} />
     <p className="turn-reason">{tx(step.info.why)}</p>
-    <StepRecords step={step} lab={lab} waiting locked={actions.locked} onSaveToken={onSaveToken} onError={actions.onError} />
     {(step.queries ?? []).length > 0 && <HuntingQueries queries={step.queries!} open onError={actions.onError} />}
   </section>;
 }

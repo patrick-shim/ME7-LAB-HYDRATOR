@@ -660,12 +660,12 @@ pub fn is_home_group(group: &Value) -> bool {
 }
 
 /// Dehydrate's line when you keep Front Door.
-pub const HOME_KEPT: &str = "Kept: Front Door, its WAF policy and the agent's access stay, so the WAF host name keeps working and its certificate stays. Front Door bills its base fee while it stays (about US$35 a month for Standard, US$330 for Premium). To remove it, choose Dehydrate lab again and Remove.";
+pub const HOME_KEPT: &str = "Kept: Front Door, its WAF policy and the agent's access stay, so the address of Juice Shop behind the WAF keeps working and its certificate stays. Front Door bills its base fee while it stays (about US$35 a month for Standard, US$330 for Premium). To remove it, choose Dehydrate lab again and Remove.";
 
 /// The same line once the billing check found Front Door still there: it
 /// says first that what was kept costs money. A whole text of its own, so
 /// the window shows it in the user's language.
-pub const HOME_KEPT_BILLING: &str = "Kept: you chose to leave it, and it still costs money. Front Door, its WAF policy and the agent's access stay, so the WAF host name keeps working and its certificate stays. Front Door bills its base fee while it stays (about US$35 a month for Standard, US$330 for Premium). To remove it, choose Dehydrate lab again and Remove.";
+pub const HOME_KEPT_BILLING: &str = "Kept: you chose to leave it, and it still costs money. Front Door, its WAF policy and the agent's access stay, so the address of Juice Shop behind the WAF keeps working and its certificate stays. Front Door bills its base fee while it stays (about US$35 a month for Standard, US$330 for Premium). To remove it, choose Dehydrate lab again and Remove.";
 
 /// Dehydrate's line for the DNS records while Front Door stays.
 pub const DNS_KEPT: &str = "Left as is: keep these records at your DNS provider. Front Door stays, so the next Hydrate brings Juice Shop behind WAF back at the same host name.";
@@ -1009,9 +1009,9 @@ fn in_use_by(app: &str, owner: &str) -> String {
 /// names Continue hydrating only for after a run: one that is still going
 /// builds the next step itself.
 pub const DNS_WAITING: &str = concat!(
-    "Add the records below where your domain's DNS is kept (in Cloudflare: your domain > DNS > Records > Add record), or replace the values of records you added earlier.",
+    "Add the records shown here where your domain's DNS is kept, or change the ones you added earlier.",
     " ",
-    "Make the CNAME DNS only (grey cloud).",
+    "Leave a proxy or CDN off for the CNAME (in Cloudflare: DNS only).",
     " ",
     "The app reads public DNS by itself and marks this step done once the records are there.",
     " ",
@@ -1030,7 +1030,7 @@ pub struct JuiceWafDns;
 impl Step for JuiceWafDns {
     fn info(&self) -> StepInfo {
         StepInfo {
-            id: DNS_STEP, stage: "Security operations", title: "Add the WAF host name's DNS records at your DNS provider",
+            id: DNS_STEP, stage: "Security operations", title: "Add the DNS records of Juice Shop behind the WAF at your DNS provider",
             why: "Front Door gives your host name a certificate once a TXT record proves the domain is yours, and the CNAME sends visitors (and Perception's tests) through Front Door's WAF. Perception tests only host names whose owner added its own TXT record. The records go in your domain's DNS; the app never asks for a DNS login. It reads public DNS by itself and marks this step done when the records are there.",
             mode: StepMode::Guided, reversibility: Reversibility::Partial,
             learn_url: FRONT_DOOR_DOC,
@@ -1058,6 +1058,7 @@ impl Step for JuiceWafDns {
     }
 
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
+        super::web_addresses::asked(ctx)?;
         if let Some(host) = host_name(&ctx.lab.options) {
             let label = label(&ctx.lab.options);
             ctx.record(Change::Manual {
@@ -1092,8 +1093,8 @@ pub struct JuiceWafDomain;
 impl Step for JuiceWafDomain {
     fn info(&self) -> StepInfo {
         StepInfo {
-            id: DOMAIN_STEP, stage: "Security operations", title: "Wait for Front Door's certificate for the WAF host name",
-            why: "Front Door checks the _dnsauth record, then gets a free certificate for your host name from DigiCert, which takes from a few minutes up to an hour. Then https://your-WAF-host-name serves Juice Shop through the WAF, and Perception can test it and change the WAF's rules. Until then the host name does not open in a browser.",
+            id: DOMAIN_STEP, stage: "Security operations", title: "Wait for the certificate of Juice Shop behind the WAF",
+            why: "Front Door checks the _dnsauth record, then gets a free certificate for your host name from DigiCert, which takes from a few minutes up to an hour. Then your host name serves Juice Shop through the WAF, and Perception can test it and change the WAF's rules. Until then the host name does not open in a browser.",
             mode: StepMode::Auto, reversibility: Reversibility::Reversible,
             learn_url: FRONT_DOOR_DOC,
             portal_url: None,

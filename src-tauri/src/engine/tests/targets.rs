@@ -155,6 +155,36 @@ async fn the_zone_is_made_once_and_you_add_its_name_servers() {
     done(&TargetsDns, &ctx).await;
 }
 
+/// The card goes on by what is there: nothing before a run asked, then the
+/// codes, then the records. A code pasted before the zone is there waits.
+#[tokio::test(start_paused = true)]
+async fn the_web_apps_ask_for_codes_then_records_once_a_run_asked() {
+    use crate::engine::web_addresses::{self, Answer, Phase};
+    let (mut lab, api, journal) = (targets_lab(), Azure::default(), Journal::in_memory().unwrap());
+    let before = lab.options.clone();
+    let found = web_addresses::read(&StepCtx { lab: &lab, api: &api, journal: &journal, step_id: targets::DNS_STEP }).await.unwrap();
+    assert_eq!((found.phase, found.domain.as_str()), (Phase::Done, "contoso.com"), "no run asked yet");
+    assert_eq!(found.hosts.iter().map(|h| (h.host.as_str(), h.kind)).collect::<Vec<_>>(), [("juice.contoso.com", "juice"), ("dvwa.lab.contoso.com", "dvwa"), ("webgoat.lab.contoso.com", "webgoat")]);
+    assert_eq!(found.groups.iter().map(|g| (g.step, g.ready)).collect::<Vec<_>>(), [("juice-dns", false), (targets::DNS_STEP, false)]);
+
+    lab.options = ownership::with_token(&lab.options, "dvwa.lab.contoso.com", "code-1").unwrap();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: targets::DNS_STEP };
+    web_addresses::write_new_codes(&ctx, &before).await.unwrap();
+    assert!(api.writes().is_empty(), "there is no zone to write into yet");
+    TargetsDns.apply(&ctx).await.unwrap();
+    let found = web_addresses::read(&ctx).await.unwrap();
+    assert_eq!(found.phase, Phase::Codes);
+    assert!(found.groups[1].ready && !found.groups[1].done && found.groups[1].records.len() == 4);
+    api.writes();
+    web_addresses::write_new_codes(&ctx, &before).await.unwrap();
+    assert_eq!(api.writes(), ["PUT TXT/_msft-verify.dvwa"], "only the new one");
+    web_addresses::write_new_codes(&ctx, &lab.options).await.unwrap();
+    assert!(api.writes().is_empty(), "the run started with it");
+
+    web_addresses::answer(&journal, &lab.lab_id, &lab.options, Answer::Skip).unwrap();
+    assert_eq!(web_addresses::read(&ctx).await.unwrap().phase, Phase::Dns);
+}
+
 #[tokio::test(start_paused = true)]
 async fn the_apps_are_built_behind_their_rules_and_connected() {
     let (mut lab, api, journal) = (targets_lab(), Azure::default(), Journal::in_memory().unwrap());

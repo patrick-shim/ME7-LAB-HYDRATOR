@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
-import { DnsRecords, RECORD_STATUS } from "./DnsRecords";
+import { RECORD_STATUS, RecordRows, tokenProblem } from "./DnsRecords";
 import { juiceHostName, juiceProblems, juiceWafHostName, juiceWafProblems, optionProblems } from "../lab-options";
 import type { DnsRecord, LabOptions } from "../types";
 
@@ -19,57 +19,22 @@ describe("Juice Shop", () => {
     expect(juiceHostName(options)).toBe("");
   });
 
-  it("lists each record with its status, Copy buttons and the token box", () => {
-    const html = renderToStaticMarkup(<DnsRecords waiting host="juice.contoso.com" domain="contoso.com" token="" locked={false} onSaveToken={async () => {}} onError={() => {}} records={[
+  it("lists each record with its status and a Copy button for its name and value", () => {
+    const html = renderToStaticMarkup(<RecordRows unknown="Known once Juice Shop runs" records={[
       record({ status: "found", note: "Found." }),
-      record({ kind: "TXT", name: "asuid.juice", fqdn: "asuid.juice.contoso.com", value: "ABC", status: "wrong", seen: ["OLD"], note: "Wrong value: DNS has OLD now." }),
-      record({ kind: "TXT", name: "_msft-verify.juice", fqdn: "_msft-verify.juice.contoso.com", value: "", required: false, status: "waiting", note: "Optional here." }),
+      record({ kind: "TXT", name: "asuid.juice", fqdn: "asuid.juice.contoso.com", value: "ABC", status: "wrong", seen: ["OLD"], note: "Has OLD now." }),
+      record({ name: "other", fqdn: "other.contoso.com", value: "", status: "waiting", note: "" }),
     ]} />);
-    expect(html).toContain("Records for juice.contoso.com");
     expect(html).toContain(RECORD_STATUS.found);
     expect(html).toContain(RECORD_STATUS.wrong);
-    expect(html).toContain("optional");
-    expect(html).toContain("Perception&#x27;s token");
-    expect(html.match(/Copy/g)?.length).toBeGreaterThanOrEqual(5);
-    expect(html).toContain("Save token");
-    expect(html).not.toContain("The required records are there");
-    // How to add them, and what to expect after: the host name opens only once the next step is done.
-    expect(html).toContain("DNS &gt; Records &gt; Add record");
-    expect(html).toContain("DNS only (grey cloud)");
-    expect(html).toContain("after it has ended, choose Continue hydrating");
-    expect(html).toContain("ERR_CONNECTION_RESET is expected");
-    expect(html).not.toContain("for the CAA row");
-    // The rows are those of the last plan read: they do not turn Found by themselves, so the panel does not say they do.
-    expect(html).toContain("Save. Public DNS usually has the records within a minute or two, and the app then marks this step done by itself. To see each row&#x27;s status sooner, choose Check now while no run is going.");
-    expect(html).not.toContain("Each row turns Found");
+    expect(html).toContain("Has OLD now.");
+    expect(html).toContain("Known once Juice Shop runs");
+    expect(html.match(/>Copy</g)?.length).toBe(5);
   });
 
-  // The panel is shown on a step that is to do, blocked or failed too. Check now
-  // is not on such a step and nothing marks it done until a run comes to it:
-  // the panel names neither there.
-  it("names neither Check now nor a check by the app on a step that is not Your turn", () => {
-    for (const frontDoor of [false, true]) {
-      const html = renderToStaticMarkup(<DnsRecords frontDoor={frontDoor} host="juice.contoso.com" domain="contoso.com" token="" locked={false} onSaveToken={async () => {}} onError={() => {}} records={[
-        record({ value: "", status: "waiting", note: "Shown once Juice Shop runs." }),
-      ]} />);
-      expect(html).toContain("<li>Save. Public DNS usually has the records within a minute or two.</li>");
-      expect(html).not.toContain("Check now");
-      expect(html).not.toContain("marks this step done by itself");
-      // What a run does next is still said under the list.
-      expect(html).toContain("A run that is still going goes on by itself once the records are found; after it has ended, choose Continue hydrating.");
-    }
-  });
-
-  it("shows a CAA row to add when the domain leaves out DigiCert", () => {
-    const html = renderToStaticMarkup(<DnsRecords host="juice.contoso.com" domain="contoso.com" token="" locked={false} onSaveToken={async () => {}} onError={() => {}} records={[
-      record({ status: "found", note: "Found." }),
-      record({ kind: "CAA", name: "@", fqdn: "contoso.com", value: "0 issue \"digicert.com\"", seen: ["letsencrypt.org"], note: "Your domain's CAA records let only letsencrypt.org issue certificates." }),
-    ]} />);
-    expect(html).toContain("CAA");
-    expect(html).toContain("0 issue &quot;digicert.com&quot;");
-    expect(html).toContain("for the CAA row, see its note");
-    expect(html).toContain("let only letsencrypt.org");
-    expect(html).not.toContain("The required records are there");
+  it("refuses a code with spaces or quotes", () => {
+    expect(tokenProblem("abc-123_XYZ")).toBe("");
+    for (const bad of ["has space", "\"q\"", "x".repeat(256)]) expect(tokenProblem(bad), bad).not.toBe("");
   });
 });
 
@@ -86,20 +51,5 @@ describe("Juice Shop behind Azure WAF", () => {
     expect(juiceWafProblems({ ...juice, juiceWaf: true, juiceWafTier: "classic" }).length).toBeGreaterThan(0);
     expect(juiceWafHostName({ ...juice, juiceWaf: true })).toBe("juice-waf.contoso.com");
     expect(juiceWafHostName({ ...juice, juiceWaf: true, juiceWafHost: "Shop-WAF" })).toBe("shop-waf.contoso.com");
-  });
-
-  it("says what Front Door needs: its values once ready, DNS only, and up to an hour for the certificate", () => {
-    const html = renderToStaticMarkup(<DnsRecords frontDoor waiting host="juice-waf.contoso.com" domain="contoso.com" token="" locked={false} onSaveToken={async () => {}} onError={() => {}} records={[
-      record({ name: "juice-waf", fqdn: "juice-waf.contoso.com", value: "", status: "waiting", note: "Shown once Front Door is ready." }),
-      record({ kind: "TXT", name: "_dnsauth.juice-waf", fqdn: "_dnsauth.juice-waf.contoso.com", value: "tok-123", status: "wrong", seen: ["x"], note: "Wrong value: DNS has x now." }),
-    ]} />);
-    expect(html).toContain("Records for juice-waf.contoso.com");
-    expect(html).toContain("Known once Front Door is ready");
-    expect(html).toContain("Perception&#x27;s tests must reach Front Door&#x27;s WAF");
-    expect(html).toContain("up to an hour");
-    expect(html).not.toContain("ERR_CONNECTION_RESET");
-    expect(html).toContain(RECORD_STATUS.wrong);
-    expect(html).toContain("choose Check now while no run is going");
-    expect(html).not.toContain("Each row turns Found");
   });
 });

@@ -82,6 +82,7 @@ pub mod steps;
 pub mod stop;
 pub mod sweep;
 pub mod vm_agents;
+pub mod web_addresses;
 
 // The engine's own parts, one file each. What the app, the command line and
 // the steps use from them is named here.

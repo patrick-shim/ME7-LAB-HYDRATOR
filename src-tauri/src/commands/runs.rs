@@ -169,6 +169,7 @@ pub(super) async fn run_steps(lab_id: &str, selected: &[String], app: &tauri::Ap
     })
     .await;
     forget_left(&lab_id);
+    super::web_addresses::after_run(state, &lab).await;
     mark.end().await;
     if let Err(e) = &result {
         activitylog::write(&lab_id, "error", "", e);

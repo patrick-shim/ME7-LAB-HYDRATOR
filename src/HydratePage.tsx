@@ -12,11 +12,14 @@ import { HuntingQueries } from "./components/HuntingQueries";
 import { JourneyRail } from "./components/JourneyRail";
 import { ScenarioTreeLoader } from "./components/ScenarioTree";
 import { StepIcon } from "./components/StepIcon";
-import { StepRecords, TurnBox, YourTurn, type TurnActions } from "./components/YourTurn";
+import { RecordRows } from "./components/DnsRecords";
+import { WEB_ADDRESS_STEPS, WebAddressCard } from "./components/WebAddresses";
+import { TurnBox, YourTurn, type TurnActions } from "./components/YourTurn";
 import { Icon, engineError, openLink, useCopy, type IconName } from "./ui";
 import { and, mark, sentences, t, tx } from "./i18n";
 import { useConfirmFocus } from "./confirm-focus";
-import type { LabOptions, LabProfile, LogLine, Operation, PlanProgress, PlannedStep, StepState, StepUpdate } from "./types";
+import { juiceHostName } from "./lab-options";
+import type { LabOptions, LabProfile, LogLine, Operation, PlanProgress, PlannedStep, StepState, StepUpdate, WebAddresses } from "./types";
 
 /** A plan read this recently is shown again without asking the tenant. */
 const PLAN_FRESH_MS = 5 * 60_000;
@@ -51,6 +54,49 @@ interface Props {
   onLabSaved: (lab: LabProfile) => void;
   /** Opens a playbook on the Perception playbooks page (the scenario tree's chips). */
   onPlaybook?: (name: string) => void;
+}
+
+/** How often the card asks public DNS while it waits for your records. */
+const WEB_ADDRESSES_MS = 20_000;
+
+/**
+ * The web apps' addresses at your domain, read when the page opens, when one
+ * of their steps moves on, and every 20 seconds while records are missing.
+ * Reads only, so it goes on beside a run.
+ */
+function useWebAddresses(lab: LabProfile, plan: PlannedStep[] | null, states: Record<string, StepState>) {
+  const [found, setFound] = useState<WebAddresses | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  const [reading, setReading] = useState(false);
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  // The answer to the latest question counts: one asked before a code was saved does not know it.
+  const latest = useRef(0);
+  const read = useCallback(async (quiet = false) => {
+    const mine = ++latest.current;
+    // Its own look every 20 seconds does not make the button turn.
+    if (!quiet) setReading(true);
+    try {
+      const answer = await invoke<WebAddresses>("web_addresses", { labId: lab.labId });
+      if (mounted.current && mine === latest.current) { setFound(answer); setProblem(null); }
+      return answer;
+    } catch (value) {
+      if (mounted.current && mine === latest.current) setProblem(engineError(value));
+      return null;
+    } finally {
+      if (mounted.current && mine === latest.current) setReading(false);
+    }
+  }, [lab.labId]);
+  const on = !!lab.options?.juiceShop && !!juiceHostName(lab.options);
+  const stand = (plan ?? []).filter(step => WEB_ADDRESS_STEPS.includes(step.info.id)).map(step => `${step.info.id}:${stepStatus(step, states)}`).join();
+  useEffect(() => { if (on && stand) void read(true); }, [on, stand, read]);
+  const waits = on && !!stand && (stand.includes(":waiting") || (!!found && found.phase !== "done"));
+  useEffect(() => {
+    if (!waits) return;
+    const timer = window.setInterval(() => void read(true), WEB_ADDRESSES_MS);
+    return () => window.clearInterval(timer);
+  }, [waits, read]);
+  return { found, problem, reading, read };
 }
 
 /** Hydrate: the journey, one mission deck that always says what is happening, a live log, and the steps by area. */
@@ -170,12 +216,6 @@ export function HydratePage({ lab, operation, log, stepStarted, cached, onPlan, 
     await loadPlan();
   }
 
-  /** Saves Perception's token for Juice Shop's host name, or for the one behind WAF. */
-  async function saveToken(token: string, field: "juiceToken" | "juiceWafToken") {
-    await saveOption({ [field]: token });
-    await loadPlan();
-  }
-
   async function verify(stepId: string) {
     setCheckingStep(stepId);
     // What a step that only checks still misses, and the state of each DNS record, come with the plan.
@@ -272,6 +312,34 @@ export function HydratePage({ lab, operation, log, stepStarted, cached, onPlan, 
   const yours = plan ? journeyOrder(plan).filter(step => stepStatus(step, states) === "waiting" && (!looksBack || !!stepStarted[step.info.id])) : [];
   const turn = (run.kind === "turn" && yours.find(step => step.info.id === run.step?.info.id)) || yours[0] || null;
 
+  // The three steps that ask for DNS records are one task, in one card. It
+  // stays after they are done until you have chosen Verify in Perception.
+  const web = useWebAddresses(lab, plan, states);
+  const dnsWaits = yours.some(step => WEB_ADDRESS_STEPS.includes(step.info.id));
+  const webOpen = dnsWaits || (!!web.found && web.found.phase !== "done" && !yours.length);
+  // Opened from its row in the list, while another step is at the top.
+  const [webFirst, setWebFirst] = useState(false);
+  const showWeb = webOpen && (!turn || webFirst || WEB_ADDRESS_STEPS.includes(turn.info.id));
+  const tasks = yours.filter(step => !WEB_ADDRESS_STEPS.includes(step.info.id)).length + (webOpen ? 1 : 0);
+
+  /** Check now on the DNS records: public DNS is asked, and a step whose records are all there is done at once. */
+  async function checkWebAddresses() {
+    const read = await web.read();
+    const complete = (read?.groups ?? []).filter(group => group.done || (group.ready && group.records.every(record => !record.required || record.status === "found" || record.status === "unchecked")));
+    for (const { step } of complete) {
+      if (!checkLocked && yours.some(item => item.info.id === step)) await verify(step);
+    }
+  }
+  /** Runs one of the card's actions, then reads the task again. */
+  async function webAction<R>(run: () => Promise<R>): Promise<R | null> {
+    try { return await run(); } catch (value) { onError(value); return null; } finally { await web.read(); }
+  }
+  const saveCode = async (host: string, code: string) => {
+    const saved = await webAction(() => invoke<LabProfile>("save_web_address_code", { labId: lab.labId, host, code }));
+    if (saved) onLabSaved(saved);
+    return !!saved;
+  };
+
   // Keep the step that matters in view as the run moves on.
   // The page opens at the top (journey and deck); after that, follow the run as it moves on.
   const focusId = run.step?.info.id ?? null;
@@ -289,11 +357,14 @@ export function HydratePage({ lab, operation, log, stepStarted, cached, onPlan, 
   }, [focusId, run.kind]);
 
   const turnBox = useRef<HTMLDivElement | null>(null);
-  const showTurn = () => turnBox.current?.scrollIntoView({ behavior: scrollBehavior(), block: "start" });
+  const showTurn = (stepId?: string) => {
+    setWebFirst(!!stepId && WEB_ADDRESS_STEPS.includes(stepId));
+    turnBox.current?.scrollIntoView({ behavior: scrollBehavior(), block: "start" });
+  };
   const actions: TurnActions = { busy, checking: checkingStep, locked, hydrating: looksBack, held, onPortal: runInPortal, onVerify: verify, onHydrate: startHydrate, onError,
     after: run.canContinue ? "continue" : run.total - run.done === 1 ? "finished" : null };
 
-  const jump = (id: string) => id === turn?.info.id ? showTurn() : rows.current[id]?.scrollIntoView({ behavior: scrollBehavior(), block: "center" });
+  const jump = (id: string) => id === turn?.info.id || (webOpen && WEB_ADDRESS_STEPS.includes(id)) ? showTurn(id) : rows.current[id]?.scrollIntoView({ behavior: scrollBehavior(), block: "center" });
   const jumpArea = (id: string) => areas.current[id]?.scrollIntoView({ behavior: scrollBehavior(), block: "start" });
 
   async function saveDiagnostics() {
@@ -305,16 +376,20 @@ export function HydratePage({ lab, operation, log, stepStarted, cached, onPlan, 
     <JourneyRail areas={journey} onSelect={item => item.area.id === "isoc" ? jumpArea("isoc") : item.focus ? jump(item.focus) : jumpArea(item.area.id)} />
     <RunDeck deckRef={deck} cost={cost} run={run} plan={plan} states={states} live={live} operation={running} otherLab={otherLab} progress={progress} reading={reading} log={log} planError={planError} onRecheck={loadPlan}
       stepStarted={stepStarted} now={now} busy={busy} locked={locked} nextCheck={watched && !locked ? nextCheck : 0} checkError={watched && !locked ? checkError : null} readAt={readAt}
-      onHydrate={startHydrate} yours={yours.length} onJump={jump} onDone={onDone} onDiagnostics={saveDiagnostics} />
-    {turn && run.kind !== "cleanup" && <div ref={turnBox}><YourTurn key={turn.info.id} step={turn} count={yours.length} lab={lab} message={tx(shownMessage(live[turn.info.id]?.message || turn.message))}
-      checkedAt={checks[turn.info.id] ?? 0} checkLocked={checkLocked} actions={actions} onSaveToken={saveToken} /></div>}
+      onHydrate={startHydrate} yours={tasks} yourSteps={yours.length} onJump={jump} onDone={onDone} onDiagnostics={saveDiagnostics} />
+    {showWeb && run.kind !== "cleanup" && <div ref={turnBox}><WebAddressCard found={web.found} problem={web.problem} count={tasks} reading={web.reading || WEB_ADDRESS_STEPS.includes(checkingStep ?? "")}
+      hydrating={looksBack} canContinue={!!run.canContinue || run.kind === "ready"} opens={id => (plan ?? []).some(step => step.info.id === id && stepStatus(step, states) === "done")}
+      actions={{ onCode: saveCode, onAnswer: async answer => { await webAction(() => invoke("answer_web_addresses", { labId: lab.labId, answer })); }, onSaveFile: () => webAction(() => invoke<string>("save_dns_file", { labId: lab.labId })),
+        onCheck: checkWebAddresses, onError }} /></div>}
+    {turn && !showWeb && run.kind !== "cleanup" && <div ref={turnBox}><YourTurn key={turn.info.id} step={turn} count={tasks} lab={lab} message={tx(shownMessage(live[turn.info.id]?.message || turn.message))}
+      checkedAt={checks[turn.info.id] ?? 0} checkLocked={checkLocked} actions={actions} /></div>}
     {plan && !running && !busy && <ChangeSummary plan={plan} states={states} lab={lab} cost={cost} minutes={run.remaining} readAt={readAt} now={now} onJump={jump} />}
     {askTenant && question && <TenantDialog question={question} plan={plan ?? []} states={states} locked={locked} onCancel={() => setAskTenant(false)} onConfirm={goOnInTenant} onError={value => { setAskTenant(false); onError(value); }} />}
     {confirmCost && <CostDialog cost={cost} locked={locked} onCancel={() => setConfirmCost(false)} onConfirm={confirmHydrate} />}
     {note && <div className="notice success" role="status"><Icon name="check" size={17} /><div>{note.file ? t("Diagnostics saved: {file}", { file: note.file }) : tx(note.text)}</div></div>}
     <ActivityLog lines={log} live={!!running} />
     {plan && <Timeline plan={plan} states={states} live={live} lab={lab} run={run} rows={rows} areas={areas} stepStarted={stepStarted} now={now} checks={checks}
-      busy={busy} locked={locked} checkLocked={checkLocked} actions={actions} atTop={run.kind !== "cleanup" ? turn?.info.id : null} onShowTurn={showTurn} reading={reading} journey={journey} onHydrate={startHydrate} onRecheck={loadPlan} onError={onError} onDiagnostics={saveDiagnostics} onDehydrate={onDehydrate} onSaveToken={saveToken} onSaveLenders={saveLenders} onPlaybook={onPlaybook} />}
+      busy={busy} locked={locked} checkLocked={checkLocked} actions={actions} atTop={run.kind === "cleanup" ? [] : [...(webOpen ? WEB_ADDRESS_STEPS : []), ...(turn && !showWeb ? [turn.info.id] : [])]} onShowTurn={showTurn} reading={reading} journey={journey} onHydrate={startHydrate} onRecheck={loadPlan} onError={onError} onDiagnostics={saveDiagnostics} onDehydrate={onDehydrate} onSaveLenders={saveLenders} onPlaybook={onPlaybook} />}
   </>;
 }
 
@@ -362,8 +437,10 @@ export function RunDeck(props: {
   /** Why the last automatic check of a portal step could not look, if it could not. */
   checkError?: string | null;
   deckRef: MutableRefObject<HTMLElement | null>; cost: { steps: { title: string; usd: number }[]; total: number };
-  /** How many steps wait for you: the first one is shown in full under the deck. */
+  /** How many tasks wait for you: the first one is shown in full under the deck. */
   yours: number;
+  /** How many steps they are: the DNS records of the web apps are one task for up to three steps. */
+  yourSteps?: number;
   /** Starts a hydrate through the cost gate. */
   onHydrate: () => void; onJump: (stepId: string) => void; onDone: () => void;
   /** Writes the diagnostics zip and says where. */
@@ -427,7 +504,7 @@ export function RunDeck(props: {
     case "turn": {
       headline = props.yours > 1 ? t("{count} steps are yours to do", { count: props.yours }) : t("One step is yours to do");
       detail = props.yours > 1 ? t("The first one is right below; the next one follows when it is done.") : t("What to do is right below.");
-      if (run.total - run.done === props.yours) detail = sentences(detail, t("Everything else is in place."));
+      if (run.total - run.done === (props.yourSteps ?? props.yours)) detail = sentences(detail, t("Everything else is in place."));
       // Other steps can be built while this one waits for you.
       else if (run.canContinue) {
         detail = sentences(detail, t("Continue hydrating builds the steps that do not wait for you."));
@@ -587,15 +664,13 @@ export function Timeline(props: {
   busy: string | null; locked: boolean; checkLocked: boolean; reading: boolean; journey: ReturnType<typeof areaProgress>;
   /** What the boxes of the steps that wait for you do. */
   actions: TurnActions;
-  /** The step whose instructions are shown at the top of the page, and the way there. */
-  atTop?: string | null; onShowTurn?: () => void;
+  /** The steps whose instructions are shown at the top of the page, and the way there. */
+  atTop?: string[]; onShowTurn?: (stepId: string) => void;
   /** Starts a hydrate through the same cost gate as the deck. */
   onHydrate: () => void; onRecheck: () => void; onError: (value: unknown) => void;
   onDiagnostics: () => void;
   /** Opens the Dehydrate page. */
   onDehydrate: () => void;
-  /** Saves Perception's token for Juice Shop's host name in Lab options. */
-  onSaveToken: (token: string, field: "juiceToken" | "juiceWafToken") => Promise<void>;
   /** Saves the sample users you confirmed may lend a license (Licenses step). */
   onSaveLenders: (ids: string[]) => Promise<void>;
   /** Opens a playbook on the Perception playbooks page. */
@@ -636,7 +711,8 @@ export function Timeline(props: {
           // Off in Lab options, but still in the lab: a run does nothing here, the user may want to.
           const left = shown === "done" && isLeftBehind(step);
           // What to do for this step is at the top of the page: the row only leads there.
-          const atTop = shown === "waiting" && step.info.id === props.atTop;
+          const web = WEB_ADDRESS_STEPS.includes(step.info.id);
+          const atTop = shown === "waiting" && !!props.atTop?.includes(step.info.id);
           // The built scenario opens on its tree: what Perception gets from the lab.
           const expanded = openSteps[step.info.id] ?? (shown === "running" || (shown === "waiting" && !atTop) || shown === "failed" || shown === "blocked" || tree || left || (shown === "todo" && !!tenantQuestion([step])));
           const inspection = step.inspection;
@@ -668,9 +744,9 @@ export function Timeline(props: {
                 <button className="button small" onClick={props.onDehydrate}><Icon name="arrow" size={13} />{t("Open Dehydrate")}</button></div></div>}
               {tenantQuestion([step]) && <div className="callout turn"><Icon name="info" size={16} /><div><strong>{t("The app asks first")}</strong><p>{message}</p></div></div>}
               {shown === "blocked" && step.info.id === "licenses" && lab.options && <BorrowLicenses labId={lab.labId} options={lab.options} mode="step" locked={locked} onLenders={props.onSaveLenders} onError={props.onError} />}
-              {atTop && <button className="button small" onClick={props.onShowTurn}><Icon name="hand" size={13} />{t("Show me what to do")}</button>}
+              {atTop && <button className="button small" onClick={() => props.onShowTurn?.(step.info.id)}><Icon name="hand" size={13} />{t("Show me what to do")}</button>}
               {shown === "waiting" && !atTop && <TurnBox step={step} lab={lab} message={message} checkedAt={props.checks[step.info.id] ?? 0} checkLocked={checkLocked} actions={props.actions} />}
-              {shown !== "done" && !atTop && <StepRecords step={step} lab={lab} waiting={shown === "waiting"} locked={locked} onSaveToken={props.onSaveToken} onError={props.onError} />}
+              {web && shown !== "done" && !atTop && (step.records ?? []).some(record => record.value) && <RecordRows records={step.records!} unknown={t("Known once Azure has it")} />}
               {(step.queries ?? []).length > 0 && !atTop && <HuntingQueries queries={step.queries!} open={shown === "waiting"} onError={props.onError} />}
               <p className="tl-why">{tx(step.info.why)}</p>
               {(step.previews ?? []).length > 0 && <p className="tl-preview"><Icon name="info" size={14} />{t("Uses a Microsoft preview feature: {features}. Microsoft can change it without notice.", { features: and(step.previews!.map(tx)) })}</p>}

@@ -95,26 +95,31 @@ If the check says that an account signs in to Azure but has no Azure role on the
 
 The check reads the agents' sign-in records of the last 7 days in the lab's workspace; while it cannot read them yet it says so and still passes.
 
-## Juice Shop: your DNS records and Perception's pen test
+## Your web apps at your domain: one card, three stops
 
-In the app: the **Add Juice Shop's DNS records at your DNS provider** step, only when the lab has the Juice Shop option on with a domain and host name in Lab options. The app reads the records through public DNS (during a run between its steps, so a long step can delay that; every 20 seconds on the Hydrate page after it) and marks the step done once the required ones are there. A run that is still going then connects the host name; after the run has ended, choose **Continue hydrating**.
+In the app: the card **Connect your web apps to your domain** on the Hydrate page. It comes up when Juice Shop has a domain and host name in Lab options, and covers Juice Shop, Juice Shop behind the WAF, DVWA and WebGoat, whichever the lab has. In the list of steps it stands for up to three: Juice Shop's DNS records, those of Juice Shop behind the WAF, and those of DVWA and WebGoat.
 
-1. Defender portal (security.microsoft.com), as a Security Administrator: **Perception** > **Agents** > **Web App Pen Test Agent** > **Approved targets**. Add the host name the step shows, such as `juice.contoso.com`, without `https://` and without a path. Perception shows a token for it.
-2. Paste the token in the step's **Perception token** box and choose **Save token** (or `cli options --lab <lab> --juice-token <token>`).
-3. Where your domain's DNS is kept (in Cloudflare: your domain > **DNS** > **Records** > **Add record**), add the records the step lists, with the type, name and value exactly as shown (each has a **Copy** button). Most providers add the domain to the name themselves, so the names are relative to it, such as `juice`, `asuid.juice` and `_msft-verify.juice`. Cloudflare calls the value **Target** for a CNAME and **Content** for a TXT. Leave TTL at **Auto**.
-4. In Cloudflare, set the CNAME to **DNS only** (grey cloud). Proxied, Azure can't issue the certificate and Perception's test goes through Cloudflare's firewall.
-5. If the step lists a **CAA** row, your domain allows only some certificate authorities and DigiCert, which issues Azure's free certificate, is not one of them. Add one more CAA record as the row says (name as shown, flags `0`, tag `issue`, which Cloudflare calls **Only allow specific hostnames**, value `digicert.com`) and keep the ones you have.
+The card goes in the order the work can be done, so you visit Perception twice and your DNS once.
 
-**Done when:** each required record shows **Found**. A run that is still going then goes on by itself; after the run has ended, choose **Continue hydrating**. The next step connects the host name with Azure's free certificate, usually 5 to 15 minutes, at most about 20. Until that step is done, the host name does not open in a browser; a connection error such as ERR_CONNECTION_RESET is expected. Then, under **Approved targets**, use **Verify** on the host name and start the pen test there. The records stay right after Dehydrate and the next Hydrate while Juice Shop's home is kept (Dehydrate's default): Juice Shop comes back at the same address. If the home was removed, the step shows the new CNAME value.
+1. **Azure addresses.** The app gets them. While a value is missing the card says so: wait for it, and you add everything in one visit.
+2. **Perception codes** (only for Perception's pen test). Choose **Open the Defender portal** and open **Perception** > **Agents** > **Web App Pen Test Agent** > **Approved targets**. For each address choose **Add**, enter it (**Copy** beside it), choose **No subdomains** and **Save**. Copy its code under **Verification token** and paste it in the card, which keeps it at once. Without the pen test, choose **Skip, I don't use the pen test**.
+3. **DNS records.** The card looks up who keeps your domain's DNS and shows what fits. If it is wrong or could not tell, the button beside it changes that.
+   - **At Cloudflare:** choose **Save file**, then **Open Cloudflare DNS**, choose your domain and **Import and Export**, and select the file under **Import DNS records**. The file keeps the CNAME records at **DNS only**. To add records by hand instead, open an address below.
+   - **At any other provider:** add each record with its type, name and value. Most providers want the short name, such as `juice`; some want the full one shown under it. Leave a proxy or CDN off for the CNAME records.
+   - **When someone else looks after your DNS:** **Copy as a message** gives you the list as text, and **Save file** a zone file that many providers can import.
+4. **Verify.** Open **Approved targets** again, select each address and choose **Verify**. If it says **Failed verification**, wait five minutes and choose it again. Then choose **I've done it**: Perception does not tell the app.
 
-## DVWA and WebGoat: four NS records
+Good to know:
 
-In the app: the **Point one name of your domain at the vulnerable web apps** step, only with the DVWA or WebGoat option. The app makes a DNS zone for one name of your domain, such as `lab.contoso.com`, and shows the four NS records that hand the name to it. You add them once; the app writes every record inside the zone itself.
+- A record that is there with another value opens by itself in the card, with what to change.
+- A **CAA** row appears when your domain allows only some certificate authorities and DigiCert, which issues the free certificates, is not one of them. Add one more CAA record as the row says (flags `0`, tag `issue`, which Cloudflare calls **Only allow specific hostnames**, value `digicert.com`) and keep the ones you have.
+- The four **NS** records hand one name of your domain, such as `lab.contoso.com`, to the lab's DNS zone in Azure, where the app writes every record of DVWA and WebGoat. If your domain already has records under that name, choose another **Name for their host names** in Lab options first: once the NS records are there, the old ones are no longer found.
 
-1. If your domain already has records under that name, choose another **Name for their host names** in Lab options first: once the NS records are there, the old ones are no longer found.
-2. Where your domain's DNS is kept (in Cloudflare: your domain > **DNS** > **Records** > **Add record**), add one record for each row of the step: type **NS**, the name shown (the same in every row, such as `lab`) and the row's value. Cloudflare calls the value **Nameserver**. Leave TTL at **Auto**.
+**Done when:** every record is found. The app looks every 20 seconds. A run that is still going goes on by itself; after the run has ended, choose **Continue hydrating**. Juice Shop then gets its certificate in 5 to 15 minutes, Juice Shop behind the WAF in up to an hour. Until then the address does not open in a browser; a connection error such as ERR_CONNECTION_RESET is expected.
 
-**Done when:** all four records show **Found**. A run that is still going then goes on by itself; after the run has ended, choose **Continue hydrating**. Keep the records while you keep the Juice Shop home. When a Dehydrate removes the home, it lists them for you to remove: do it then, because records that point at a DNS zone that is gone could let someone else answer for the name.
+The records stay right after Dehydrate and the next Hydrate while the Juice Shop home is kept (Dehydrate's default). When a Dehydrate removes the home, it lists the records for you to remove. Remove the NS records then: records that point at a DNS zone that is gone could let someone else answer for the name.
+
+From the command line: `web-addresses` (see [the command line guide](cli.md)).
 
 ## Defender for Identity: activate the lab's sensor (only if Microsoft Graph refuses it)
 

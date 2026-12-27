@@ -97,17 +97,17 @@ The app cannot use a PAC script, and **Get this computer ready** says so. Ask IT
 
 A policy that allows only signed scripts (AllSigned), or Constrained Language mode from WDAC or AppLocker, stops the app's PowerShell scripts. The app says so on **Get this computer ready** and in the Purview step, instead of reporting a missing module. Only the optional Purview check uses them: confirm the Purview step in the portal instead (the step lists what to turn on). Tenant setup and the lab do not use PowerShell.
 
-## If Juice Shop's DNS records are not found
+## If the DNS records of your web apps are not found
 
-The **Add Juice Shop's DNS records** step (and `cli juice-dns --lab <lab>`) says, for each record, what public DNS shows:
+The card **Connect your web apps to your domain** on the Hydrate page (and `cli web-addresses --lab <lab>`) says what public DNS shows. A record that needs a change opens by itself, with what to do:
 
-- **Not found yet**: the record is not there, or DNS has not caught up. New records usually show within minutes; a name that was looked up before can take as long as its old record's time to live.
-- **Wrong value**: DNS has another value, shown next to it. Change the record to the value the step shows. Juice Shop keeps its Azure address while its home is kept. The address is new, and the CNAME needs the new value, after the home was removed (by you on Dehydrate, or by Azure after 90 days empty); the step says so.
-- **Not a CNAME**: the name answers with addresses. In Cloudflare, set the record to **DNS only**; elsewhere, delete the A record and add the CNAME.
-- **Couldn't check**: this network blocks public DNS over HTTPS (Cloudflare's and Google's resolvers). Azure's own check of the host name still lets the run go on.
+- **Missing**: the record is not there, or DNS has not caught up. New records usually show within minutes; a name that was looked up before can take as long as its old record's time to live.
+- **Another value**: DNS has a value of its own, named in the note. Change the record to the value shown. Juice Shop keeps its Azure address while its home is kept. The address is new, and the CNAME needs the new value, after the home was removed (by you on Dehydrate, or by Azure after 90 days empty); the step says so.
+- **Addresses instead of a CNAME**: a proxy or CDN is on for the record, or an A record is in its place. Turn the proxy off (in Cloudflare: **DNS only**), or delete the A record and add the CNAME.
+- **Not checked**: this network blocks public DNS over HTTPS (Cloudflare's and Google's resolvers). Azure's own check of the host name still lets the run go on.
 - A **CAA** row: your domain has CAA records that leave out DigiCert, which issues Azure's free certificate. Add the CAA record the row shows next to the ones you have.
 
-The step for DVWA and WebGoat (**Point one name of your domain at the vulnerable web apps**, and `cli juice-dns --lab <lab> --targets`) reads its four NS records the same way. It is done only when all four are there, so on a network that blocks public DNS over HTTPS, choose **Check now** from another network once.
+The four NS records of DVWA and WebGoat are read the same way. All four must be there, so on a network that blocks public DNS over HTTPS, choose **Check now** from another network once.
 
 **The host name gives a connection error in the browser** (such as ERR_CONNECTION_RESET) right after the records show **Found**: that is expected until the step **Connect your host name to Juice Shop with a free certificate** is done. A run that is still going builds that step by itself; after the run has ended, choose **Continue hydrating**. The step usually takes 5 to 15 minutes and says what it is doing. If you just changed the CNAME, Azure's DNS can keep the old answer for a few minutes: the step waits for it, up to 10 minutes.
 

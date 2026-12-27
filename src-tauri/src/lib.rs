@@ -43,6 +43,7 @@ pub(crate) use commands::save_cost::{once_off, turn_identity_off, turn_threat_ar
 pub(crate) use commands::scenarios::{agent_chat_for, exposure_action_for, exposure_view_for, perception_cost_for, playbook_offer_for, playbook_runs_for, playbook_start_for, prove_owner_for, threat_article_for, scenario_alerts_for, scenario_allowed, scenario_prepare, scenario_ready, scenario_step, scenario_view_for};
 pub(crate) use commands::session::{continue_tenant_lab, ensure_access, lab_app_gaps, registration_refusal, signed_in, Ask};
 pub(crate) use commands::status::{issue_access_pass_for, vm_power_for};
+pub(crate) use commands::web_addresses::{after_run, answer_web_addresses_for, save_dns_file_for, save_web_address_code_for, web_addresses_for};
 pub(crate) use state::{engine_api, AppState, ConnectedSession, Operation};
 // The tests start their labs from these options.
 #[cfg(test)]
@@ -321,6 +322,7 @@ pub fn run() {
             commands::runs::step_catalog, commands::runs::plan_lab, commands::runs::hydrate_lab, commands::runs::verify_guided, commands::runs::run_in_portal,
             commands::scenarios::agent_chat, commands::scenarios::perception_cost, commands::scenarios::scenario_alerts, commands::scenarios::exposure_view, commands::scenarios::exposure_action, commands::scenarios::prove_owner, commands::scenarios::threat_article_look, commands::scenarios::playbook_runs, commands::scenarios::playbook_offer, commands::scenarios::playbook_start, commands::scenarios::scenario_view, commands::scenarios::scenario_run,
             commands::status::vm_access, commands::status::lab_status, commands::status::issue_access_pass, commands::status::vm_power,
+            commands::web_addresses::web_addresses, commands::web_addresses::save_web_address_code, commands::web_addresses::answer_web_addresses, commands::web_addresses::save_dns_file,
             commands::dehydrate::tenant_wide_preview, commands::dehydrate::dehydrate_preview, commands::dehydrate::dehydrate_lab, commands::dehydrate::remove_tenant_setup, commands::dehydrate::setup_removal_blocker, commands::dehydrate::grants_checked,
             commands::save_cost::billable_preview, commands::save_cost::remove_billable, commands::save_cost::identity_removal, commands::save_cost::remove_identity,
             commands::leftovers::find_other_labs, commands::leftovers::remove_other_lab, commands::leftovers::sweep_lab,

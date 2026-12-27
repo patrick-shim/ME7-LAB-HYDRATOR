@@ -746,3 +746,37 @@ export interface PlaybookOffer {
 export interface WaitingSignIn { id: number; endsAt: number; profile: string | null; purpose: { kind: "setup" } | { kind: "connect" } | { kind: "access"; name: string }; window: "opening" | "open" | "closed" | "unknown" }
 /** The newest one, or null; `change` counts up, so one that arrives late is ignored. */
 export interface SignInNow { change: number; waiting: WaitingSignIn | null }
+
+/** The lab's web apps at your own domain, as one task (engine/web_addresses.rs). */
+export interface WebAddresses {
+  domain: string;
+  /** Null when public DNS could not say who keeps the domain. */
+  provider: { name: string; cloudflare: boolean } | null;
+  hosts: WebHost[];
+  groups: RecordGroup[];
+  phase: "codes" | "dns" | "verify" | "done";
+}
+
+/** A host name Perception tests. */
+export interface WebHost {
+  host: string;
+  kind: "juice" | "waf" | "dvwa" | "webgoat";
+  /** The step after which it opens in a browser. */
+  opensAfter: string;
+  /** Perception's code for it, as you pasted it. */
+  code: string;
+  /** What public DNS shows of its code. */
+  record: DnsRecord["status"];
+  skipped: boolean;
+  verified: boolean;
+}
+
+/** The DNS records one step asks for. */
+export interface RecordGroup {
+  step: string;
+  host: string;
+  /** Azure has given every value. */
+  ready: boolean;
+  done: boolean;
+  records: DnsRecord[];
+}

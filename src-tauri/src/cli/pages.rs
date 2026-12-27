@@ -1,10 +1,11 @@
 //! What the window's pages show, as lines and JSON.
 
 use super::args::Args;
-use super::output::{juice_lines, print, print_queries, steps_json};
+use super::output::{juice_lines, print, print_queries, steps_json, web_address_lines};
 use super::sign_in::save_rotated;
 use crate::engine;
 use crate::engine::threat_articles::StartOn;
+use crate::engine::web_addresses::Phase;
 use crate::AppState;
 use serde_json::{json, Value};
 
@@ -38,6 +39,39 @@ pub(super) fn status(state: &AppState, id: String) -> Result<(), String> {
         "outputs": outputs,
     }));
     Ok(())
+}
+
+/// `cli web-addresses`: the lab's web apps at your domain as one task, as
+/// the Hydrate page shows it.
+pub(super) async fn web_addresses(state: &AppState, args: &Args, id: String) -> Result<(), String> {
+    if let Some(host) = args.value("host") {
+        let saved = crate::save_web_address_code_for(state, &id, host, args.require("token")?).await;
+        save_rotated(state, &id).await?;
+        saved?;
+        println!("Saved the code for {host}.");
+    }
+    if let Some(answer) = args.value("answer") {
+        crate::answer_web_addresses_for(state, &id, answer)?;
+    }
+    if args.flag("file") {
+        let saved = crate::save_dns_file_for(state, &id).await;
+        save_rotated(state, &id).await?;
+        println!("Saved {}", saved?);
+    }
+    loop {
+        let found = crate::web_addresses_for(state, &id).await;
+        save_rotated(state, &id).await?;
+        let found = found?;
+        for line in web_address_lines(&found) {
+            println!("{line}");
+        }
+        match found.phase {
+            Phase::Done => return Ok(()),
+            // Only the records come by themselves: codes and Verify are yours.
+            Phase::Dns if args.flag("wait") => tokio::time::sleep(std::time::Duration::from_secs(20)).await,
+            _ => return Err(format!("Waiting for you on: {id}")),
+        }
+    }
 }
 
 /// `cli juice-dns`.

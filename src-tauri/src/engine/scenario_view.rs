@@ -421,7 +421,7 @@ impl<'a> Facts<'a> {
     fn protect_web(&self) -> Ready {
         match &self.waf_host {
             Some(_) if self.waf_built => ready(format!("Juice Shop behind Azure Front Door's WAF runs at this address. Perception tests it once you verify it under Approved targets; its Web App Risk Reduction Agent may change WAF policy {}, which starts in Detection mode with no custom rules. Reset WAF puts the policy back as it started.", self.front_door.policy())),
-            Some(waf_host) => waiting(format!("Waits for Juice Shop behind Azure WAF on Hydrate (Wait for Front Door's certificate for {waf_host}).")),
+            Some(_) => waiting("Waits for Juice Shop behind Azure WAF on Hydrate (Wait for the certificate of Juice Shop behind the WAF)."),
             None if self.web.is_some() => ("partly", "The pen test part runs on Juice Shop. The part that changes WAF rules needs Juice Shop behind Azure WAF: turn it on in Lab options (Azure Front Door, about US$35 a month for Standard).".to_owned()),
             None => self.needs_juice(),
         }

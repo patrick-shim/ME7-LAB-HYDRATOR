@@ -78,8 +78,9 @@ pub fn perception_kept(still_billing: bool) -> String {
 /// as it is, Front Door kept). One kept for another lab that still uses the
 /// thing is not: nobody was asked, and it bills for that lab.
 pub fn kept_by_choice(reason: &str) -> bool {
-    // A raw string: how such a line starts is a mark, not a text of its own.
-    reason.starts_with(r"Kept: you chose to leave it") || reason == juice_waf::HOME_KEPT
+    // Raw strings: how such a line starts is a mark, not a text of its own.
+    // Front Door's stands in the record as the version that kept it worded it.
+    reason.starts_with(r"Kept: you chose to leave it") || reason.starts_with(r"Kept: Front Door, its WAF policy and the agent's access stay,")
 }
 
 /// A line kept by choice whose thing the billing check found still costing

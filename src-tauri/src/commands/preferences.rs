@@ -7,6 +7,10 @@ use crate::state::AppState;
 use tauri::State;
 use url::Url;
 
+/// Cloudflare's own link to the DNS records of a domain: it asks which one.
+/// The same address as in src/components/WebAddresses.tsx.
+const CLOUDFLARE_DNS: &str = "https://dash.cloudflare.com/?to=/:account/:zone/dns/records";
+
 pub(super) fn validate_external_url(value: &str) -> Result<Url, String> {
     const HOSTS: &[&str] = &[
         "learn.microsoft.com", "portal.azure.com", "entra.microsoft.com",
@@ -20,9 +24,11 @@ pub(super) fn validate_external_url(value: &str) -> Result<Url, String> {
     // and its documents, which the release notes link to.
     let own_pages = url.host_str() == Some("github.com")
         && ["/patrick-shim/ME7-LAB-HYDRATOR/releases", "/patrick-shim/ME7-LAB-HYDRATOR/blob/main/docs/"].iter().any(|p| url.path().starts_with(p));
+    // Where the DNS card sends you when your domain is at Cloudflare.
+    let cloudflare_dns = url.as_str() == CLOUDFLARE_DNS;
     if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some()
         || url.port_or_known_default() != Some(443)
-        || !(own_pages || url.host_str().is_some_and(|host| HOSTS.contains(&host))) {
+        || !(own_pages || cloudflare_dns || url.host_str().is_some_and(|host| HOSTS.contains(&host))) {
         return Err("Only approved Microsoft HTTPS help and admin portals can be opened.".into());
     }
     Ok(url)
