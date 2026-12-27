@@ -1,14 +1,14 @@
 import { describe, expect, it } from "vitest";
 import { rendered } from "../test-render";
-import { WebAddressCard, recordsMessage } from "./WebAddresses";
-import type { DnsRecord, RecordGroup, WebAddresses, WebHost } from "../types";
+import { WebAddressCard, builtAlready, recordsMessage } from "./WebAddresses";
+import type { DnsRecord, LabOptions, RecordGroup, WebAddresses, WebHost } from "../types";
 
 const record = (kind: DnsRecord["kind"], name: string, value: string, over: Partial<DnsRecord> = {}): DnsRecord => ({ kind, name, fqdn: `${name}.contoso.com`, value, required: true, status: "missing", seen: [], note: "Not found yet.", ...over });
 const host = (name: string, kind: WebHost["kind"], opensAfter: string, over: Partial<WebHost> = {}): WebHost => ({ host: `${name}.contoso.com`, kind, opensAfter, code: "", record: "missing", skipped: false, verified: false, ...over });
 const group = (step: string, name: string, records: DnsRecord[], over: Partial<RecordGroup> = {}): RecordGroup => ({ step, host: `${name}.contoso.com`, ready: true, done: false, records, ...over });
 
 const task = (over: Partial<WebAddresses> = {}): WebAddresses => ({
-  domain: "contoso.com", provider: { name: "ns1.example.net", cloudflare: false }, phase: "dns",
+  domain: "contoso.com", provider: { name: "ns1.example.net", cloudflare: false }, phase: "dns", waiting: 0, steps: 62,
   hosts: [host("juice", "juice", "juice-domain", { code: "code-1" }), host("juice-waf", "waf", "juice-waf-domain", { code: "code-2" })],
   groups: [
     group("juice-dns", "juice", [record("CNAME", "juice", "app.azurecontainerapps.io"), record("TXT", "asuid.juice", "ABC")]),
@@ -17,12 +17,44 @@ const task = (over: Partial<WebAddresses> = {}): WebAddresses => ({
   ...over,
 });
 
+const options = { juiceShop: true, juiceWaf: true, dvwa: true, webgoat: true, easm: true } as LabOptions;
+
 function shown(found: WebAddresses | null, set: Partial<Parameters<typeof WebAddressCard>[0]> = {}) {
-  return rendered(<WebAddressCard found={found} problem={null} count={1} reading={false} hydrating canContinue={false} opens={() => false}
-    actions={{ onCode: async () => true, onAnswer: async () => undefined, onSaveFile: async () => null, onCheck: () => undefined, onError: () => undefined }} {...set} />);
+  return rendered(<WebAddressCard found={found} options={options} problem={null} count={1} reading={false} hydrating canContinue={false} opens={() => false}
+    actions={{ onDomain: async () => true, onCode: async () => true, onAnswer: async () => undefined, onSaveFile: async () => null, onCheck: () => undefined, onError: () => undefined }} {...set} />);
 }
 
 describe("the web apps at your domain", () => {
+  it("names what is built already before you go on without a domain", () => {
+    expect(builtAlready(options, () => false)).toEqual([]);
+    expect(builtAlready(options, step => step === "targets-network")).toEqual(["the isolated network of DVWA and WebGoat"]);
+    expect(builtAlready(options, () => true)).toHaveLength(2);
+    expect(builtAlready({ juiceShop: true } as LabOptions, () => true)).toEqual([]);
+  });
+
+  it("asks for the domain first, says what waits for it and shows every address it gives", () => {
+    const first = task({ domain: "", phase: "domain", hosts: [], groups: [], waiting: 9 });
+    const html = shown(first);
+    expect(html).toContain("Connect your web apps to your domain");
+    expect(html).toContain("The lab does not wait: it goes on being built.");
+    expect(html).toContain("9 of 62 steps wait for the domain");
+    expect(html).toContain("The other 53 steps go on");
+    expect(html).toContain("Go on without a domain");
+    for (const name of ["juice", "juice-waf", "dvwa.lab", "webgoat.lab"]) expect(html).toContain(`<b>${name}.contoso.com</b>`);
+    // Nothing to go on with before a domain is typed.
+    expect(html).toMatch(/<button type="submit" class="button primary" disabled="">/);
+    expect(shown(first, { options: { juiceShop: true } as LabOptions })).not.toContain("juice-waf.contoso.com");
+    expect(shown(first, { hydrating: false })).toContain("Hydrate builds the other 53 steps also without the domain.");
+  });
+
+  it("changes the domain a lab has, without offering to go on without one", () => {
+    const html = shown(task(), { changing: true, options: { ...options, juiceDomain: "contoso.com", juiceHost: "shop" } });
+    expect(html).toContain("<b>shop.contoso.com</b>");
+    expect(html).toContain("Cancel");
+    expect(html).not.toContain("Go on without a domain");
+    expect(html).toMatch(/<button type="submit" class="button primary">/);
+  });
+
   it("asks for Perception's codes first, one box for each address, and lets you go on without them", () => {
     const hosts = task().hosts.map(item => ({ ...item, code: "" }));
     const html = shown(task({ phase: "codes", hosts }));

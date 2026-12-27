@@ -81,8 +81,13 @@ export function withVm(options: LabOptions, includeVm: boolean): LabOptions {
   return { ...options, includeVm, shutdownTime: SHUTDOWN_TIME.test(options.shutdownTime) ? options.shutdownTime : "1900" };
 }
 
-/** Client-side mirror of the backend checks, so the form can explain problems before saving. */
-export function optionProblems(options: LabOptions): string[] {
+/**
+ * Client-side mirror of the backend checks, so the form can explain problems
+ * before saving. Lab options has no field for a host name, so it leaves the
+ * names out (`names` false): the app gives an option you turn on a free name
+ * when it saves (engine/web_addresses.rs free_names).
+ */
+export function optionProblems(options: LabOptions, names = true): string[] {
   const problems: string[] = [];
   if (!/^[a-z0-9]+$/.test(options.region)) problems.push(t("Region must be an Azure region name such as eastus2."));
   if (!/^Standard_[A-Za-z0-9_]+$/.test(options.vmSize)) problems.push(t("VM size must look like Standard_D4s_v5."));
@@ -91,9 +96,9 @@ export function optionProblems(options: LabOptions): string[] {
   if (!(options.budgetUsd >= 10 && options.budgetUsd <= 5000)) problems.push(t("Budget must be between US$10 and US$5,000 a month."));
   if (!options.personas.length) problems.push(t("Pick at least one persona."));
   problems.push(...juiceProblems(options));
-  problems.push(...juiceWafProblems(options));
-  problems.push(...targetsProblems(options));
-  if (options.easm && !(options.juiceShop && (options.juiceDomain ?? "").trim() && (options.juiceHost ?? "").trim())) problems.push(t("Defender EASM starts from the lab's own host names, so it needs Juice Shop with your domain: turn Juice Shop on with your domain and host name, or turn Defender EASM off."));
+  problems.push(...juiceWafProblems(options, names));
+  problems.push(...targetsProblems(options, names));
+  if (options.easm && !options.juiceShop) problems.push(t("Defender EASM starts from the lab's own host names, so it needs Juice Shop: turn Juice Shop on too, or turn Defender EASM off."));
   return problems;
 }
 
@@ -114,18 +119,17 @@ export function juiceProblems(options: LabOptions): string[] {
 }
 
 /** The Juice Shop behind WAF fields, by the same rules as the engine (engine/juice_waf.rs check_options). */
-export function juiceWafProblems(options: LabOptions): string[] {
+export function juiceWafProblems(options: LabOptions, names = true): string[] {
   const host = (options.juiceWafHost ?? "").trim();
   const token = (options.juiceWafToken ?? "").trim();
   const tier = (options.juiceWafTier ?? "").trim().toLowerCase();
   const problems: string[] = [];
-  if (host && !DNS_LABEL.test(host)) problems.push(t("Enter one host name label for Juice Shop behind WAF, such as juice-waf: lowercase letters, digits and hyphens, no dots."));
+  if (names && host && !DNS_LABEL.test(host)) problems.push(t("Enter one host name label for Juice Shop behind WAF, such as juice-waf: lowercase letters, digits and hyphens, no dots."));
   if (!["", "standard", "premium"].includes(tier)) problems.push(t("Front Door's tier must be standard or premium."));
   if (token.length > 255 || !/^[!#-~]*$/.test(token)) problems.push(t("Paste Perception's token as it is shown: at most 255 characters, no spaces or quotes."));
   if (options.juiceWaf) {
     if (!options.juiceShop) problems.push(t("Juice Shop behind Azure WAF needs Juice Shop: turn Juice Shop on too, or turn Juice Shop behind Azure WAF off."));
-    else if (!(options.juiceDomain ?? "").trim()) problems.push(t("Juice Shop behind Azure WAF needs your domain: enter the domain and host name for Juice Shop."));
-    else if (juiceWafLabel(options) === (options.juiceHost ?? "").trim().toLowerCase()) problems.push(t("Choose a host name for Juice Shop behind WAF other than Juice Shop's own, such as juice-waf."));
+    else if (names && juiceWafLabel(options) === (options.juiceHost ?? "").trim().toLowerCase()) problems.push(t("Choose a host name for Juice Shop behind WAF other than Juice Shop's own, such as juice-waf."));
   }
   return problems;
 }
@@ -140,16 +144,26 @@ function publicAddress(value: string): boolean {
   return !own && !examples && value !== "168.63.129.16";
 }
 
+/** What is wrong with the one address DVWA and WebGoat may connect to; nothing when it is empty. */
+export function toolAddressProblem(value: string): string | null {
+  const address = value.trim();
+  return address && !publicAddress(address) ? t("Enter one public IPv4 address for the pen test tool, such as the one your tool's server has on the internet, or leave it empty.") : null;
+}
+
 /** The DVWA and WebGoat fields, by the same rules as the engine (engine/targets.rs check_options). */
-export function targetsProblems(options: LabOptions): string[] {
+export function targetsProblems(options: LabOptions, names = true): string[] {
   const problems: string[] = [];
   if ([options.dvwaToken, options.webgoatToken].some(token => (token ?? "").trim().length > 255 || !/^[!#-~]*$/.test((token ?? "").trim()))) problems.push(t("Paste Perception's token as it is shown: at most 255 characters, no spaces or quotes."));
-  const callback = (options.targetsCallback ?? "").trim();
-  if (callback && !publicAddress(callback)) problems.push(t("Enter one public IPv4 address for the pen test tool, such as the one your tool's server has on the internet, or leave it empty."));
+  const callback = toolAddressProblem(options.targetsCallback ?? "");
+  if (callback) problems.push(callback);
   if (!options.dvwa && !options.webgoat) return problems;
-  if (!options.juiceShop || !juiceHostName(options)) return [...problems, t("DVWA and WebGoat get their host names under Juice Shop's domain: turn Juice Shop on with your domain and host name, or turn both off.")];
+  if (!options.juiceShop) return [...problems, t("DVWA and WebGoat get their host names under Juice Shop's domain: turn Juice Shop on too, or turn both off.")];
+  const domain = (options.juiceDomain ?? "").trim().replace(/\.$/, "");
+  if (`webgoat.a.${domain}`.length > 64) return [...problems, t("This domain is too long for DVWA and WebGoat: their host names would be longer than the 64 characters a certificate allows. Use a shorter domain, or turn both off.")];
+  if (!names) return problems;
   const label = targetsLabel(options);
   if (!DNS_LABEL.test(label)) problems.push(t("Enter one name for the vulnerable web apps, such as lab: lowercase letters, digits and hyphens, no dots."));
+  else if (!domain) return problems;
   else if (label === (options.juiceHost ?? "").trim().toLowerCase() || (options.juiceWaf && label === juiceWafLabel(options))) problems.push(t("The name {label} is already a Juice Shop's host name. Choose another one for the vulnerable web apps, such as lab.", { label }));
   else if (`webgoat.${targetsZone(options)}`.length > 64) problems.push(t("The host names of the vulnerable web apps would be longer than the 64 characters a certificate allows. Choose a shorter name."));
   return problems;
@@ -200,14 +214,32 @@ export function monthlyEstimate(options: LabOptions): number {
     + (options.identity ? costs.identity : 0);
 }
 
-/** An option that starts from your domain is on, but the domain is not filled in yet. */
-export function needsDomain(options: LabOptions): boolean {
-  return !!options.juiceShop && !!(options.juiceWaf || options.easm || options.dvwa || options.webgoat) && !juiceHostName(options);
+/** The names under your domain, as the Hydrate page takes them; one left out keeps the lab's, or the usual one. */
+export interface AddressNames { juice?: string; waf?: string; targets?: string }
+
+/** The options with your domain, as the engine keeps them (engine/web_addresses.rs with_domain): to show the names and their problems before you go on. */
+export function withDomain(options: LabOptions, domain: string, names: AddressNames = {}): LabOptions {
+  const name = (own: string | undefined, had: string | undefined) => (own ?? had ?? "").trim().toLowerCase();
+  return {
+    ...options, noDomain: false, juiceDomain: domain.trim().replace(/\.$/, "").toLowerCase(),
+    juiceHost: name(names.juice, options.juiceHost) || "juice", juiceWafHost: name(names.waf, options.juiceWafHost), targetsLabel: name(names.targets, options.targetsLabel),
+  };
 }
 
-/** The options for someone with no domain: Juice Shop at its Azure address, without what needs one. */
-export function withoutDomainOptions(options: LabOptions): LabOptions {
-  return { ...options, juiceDomain: "", juiceHost: "", juiceWaf: false, dvwa: false, webgoat: false, easm: false };
+/** What is wrong with the domain or a name under it. */
+export function addressProblems(options: LabOptions): string[] {
+  return [...juiceProblems(options), ...juiceWafProblems(options), ...targetsProblems(options)];
+}
+
+/**
+ * The options as Lab options saves them. The page asks for no address: what
+ * the Hydrate page and Web app attack and defense have saved stays, also
+ * when it was saved while this page was open.
+ */
+export function withAddresses(options: LabOptions, saved: LabOptions | null): LabOptions {
+  if (!saved) return options;
+  const { juiceDomain, juiceHost, juiceToken, noDomain, juiceWafHost, juiceWafToken, targetsLabel, targetsCallback, dvwaToken, webgoatToken } = saved;
+  return { ...options, juiceDomain, juiceHost, juiceToken, noDomain, juiceWafHost, juiceWafToken, targetsLabel, targetsCallback, dvwaToken, webgoatToken };
 }
 
 /** The full host name Perception tests, such as juice.contoso.com, when both fields are set. */

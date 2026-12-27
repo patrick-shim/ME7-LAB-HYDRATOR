@@ -230,6 +230,29 @@ async fn the_apps_are_built_behind_their_rules_and_connected() {
     assert!(done(&TargetsNetwork, &ctx).await.ends_with("start them and to 20.1.2.3."));
 }
 
+/// Web app attack and defense takes the address of another pen test tool
+/// without a Hydrate; before the network is there, Hydrate builds it so.
+#[tokio::test(start_paused = true)]
+async fn a_pen_test_tool_is_let_in_at_once_and_shut_out_again() {
+    let (mut lab, api, journal) = (targets_lab(), Azure::default(), Journal::in_memory().unwrap());
+    lab.options.targets_callback = "20.1.2.3".into();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: targets::NETWORK_STEP };
+    assert!(targets::let_tool_in(&ctx).await.unwrap().starts_with("Saved: Hydrate lets"));
+    assert!(api.writes().is_empty());
+    lab.options.targets_callback.clear();
+    build(&lab, &api, &journal).await;
+    api.writes();
+    for (address, said) in [("20.1.2.3", "may now connect to 20.1.2.3"), ("", "may connect to nobody now")] {
+        lab.options.targets_callback = address.into();
+        let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: targets::NETWORK_STEP };
+        assert!(targets::let_tool_in(&ctx).await.unwrap().contains(said));
+        assert_eq!(api.writes(), ["PUT networkSecurityGroups/nsg-me7lab-261226-0930-targets"]);
+        assert!(done(&TargetsNetwork, &ctx).await.contains(if address.is_empty() { "blocks connections out" } else { "20.1.2.3" }));
+        targets::let_tool_in(&ctx).await.unwrap();
+        assert!(api.writes().is_empty(), "nothing is written twice");
+    }
+}
+
 /// Seen 2026-12-25: Amazon's registry refused Azure's copy of MariaDB with
 /// 429 Too Many Requests, and DVWA was not built.
 #[tokio::test(start_paused = true)]

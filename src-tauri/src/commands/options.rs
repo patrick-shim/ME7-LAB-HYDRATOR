@@ -233,14 +233,16 @@ pub(crate) fn initial_options() -> LabOptions {
         include_vm: true,
         // New labs get the desktop that runs every ME7 feature, the GSA client included.
         single_session: true,
-        // New labs start with every option on; WAF and EASM ask for a domain in
-        // Lab options. A saved lab keeps what it was saved with.
+        // New labs start with every option on. The Hydrate page asks for the
+        // domain, and only the steps that need it wait. A saved lab keeps what
+        // it was saved with.
         mcp_gateway: true,
         // New labs give Defender AI agents to discover without a manual install.
         vm_agents: true,
         juice_shop: true,
         juice_domain: String::new(),
         juice_host: String::new(),
+        no_domain: false,
         juice_token: String::new(),
         juice_waf: true,
         juice_waf_host: String::new(),
@@ -305,6 +307,9 @@ pub(crate) fn validate_options(options: &LabOptions) -> Result<(), String> {
 #[tauri::command]
 pub(crate) fn save_options(lab_id: String, options: LabOptions, state: State<'_, AppState>) -> Result<LabProfile, String> {
     ensure_idle(&state)?;
+    let before = state.profiles.get(&lab_id)?.options;
+    // The page asks for no name, so one that is taken is the app's to change.
+    let options = engine::web_addresses::free_names(&options, before.as_ref());
     validate_options(&options)?;
     state.profiles.update(&lab_id, |profile| profile.options = Some(options))
 }

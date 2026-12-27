@@ -534,8 +534,14 @@ pub(super) fn juice_lines(records: &[engine::dns::DnsRecord]) -> Vec<String> {
 /// record, and what is next.
 pub(super) fn web_address_lines(found: &engine::web_addresses::WebAddresses) -> Vec<String> {
     use engine::web_addresses::Phase;
+    if found.phase == Phase::Domain {
+        return vec![
+            format!(r"WAITING   {} of {} steps wait for your domain; the others go on.", found.waiting, found.steps),
+            r"NEXT web-addresses --domain <your domain>. Without a domain: web-addresses --domain none (Juice Shop then answers at its Azure address, and what needs a domain is turned off).".into(),
+        ];
+    }
     if found.hosts.is_empty() {
-        return vec![r"No web app of the lab has a host name at your domain. Set one: options --juice on --juice-domain <your domain> --juice-host <name>.".into()];
+        return vec![r"No web app of the lab has a host name at your domain. Set one: options --juice on, then web-addresses --domain <your domain>.".into()];
     }
     let mut lines = vec![format!(r"DOMAIN {} DNS at {}", found.domain, found.provider.as_ref().map_or(r"(not known)", |p| p.name.as_str()))];
     lines.extend(found.hosts.iter().map(|h| {
@@ -549,6 +555,7 @@ pub(super) fn web_address_lines(found: &engine::web_addresses::WebAddresses) -> 
         lines.extend(juice_lines(&group.records));
     }
     lines.push(match found.phase {
+        Phase::Domain => "",
         Phase::Codes => r"NEXT In Perception > Agents > Web App Pen Test Agent > Approved targets, add each HOST with no code yet, then web-addresses --host <host> --token <its verification token>. Without the pen test: web-addresses --answer skip.",
         Phase::Dns => r"NEXT Add the records that are not FOUND at your DNS provider. A CNAME must not go through a proxy. web-addresses --file saves them as one file to import.",
         Phase::Verify => r"NEXT In Perception > Approved targets, use Verify on each HOST with a code, then web-addresses --answer verified.",

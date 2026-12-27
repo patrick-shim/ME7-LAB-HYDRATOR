@@ -103,7 +103,7 @@ pub use billable::{billable_preview, remove_billable, remove_identity, BillableI
 pub(crate) use errors::{access_lost, mfa_refusal};
 pub use errors::{cleanup_reason, closed, readable_message, summarize_error};
 pub use plan::{change_summary, effect_of, has_built, left_behind, plan, plan_with_progress, remaining_cost, Effect, PlannedStep, AZURE_STEPS};
-pub use runner::{blocked_steps, confirm_guided, hydrate, mark_interrupted, StepUpdate, BLOCKED};
+pub use runner::{blocked_steps, confirm_guided, hydrate, hydrate_asking, mark_interrupted, StepUpdate, BLOCKED};
 use teardown::halt_reason;
 #[cfg(test)]
 pub use teardown::dehydrate;
@@ -228,6 +228,10 @@ pub struct LabOptions {
     /// The host name label under that domain, such as juice.
     #[serde(default)]
     pub juice_host: String,
+    /// You said on the Hydrate page that the lab goes on without a domain
+    /// (1.0.78). Without it an empty domain is one still to be asked for.
+    #[serde(default)]
+    pub no_domain: bool,
     /// The token Perception shows for the host name under Approved targets (public once in DNS).
     #[serde(default)]
     pub juice_token: String,

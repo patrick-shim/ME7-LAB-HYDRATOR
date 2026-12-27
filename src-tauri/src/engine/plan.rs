@@ -5,7 +5,7 @@ use super::errors::{closed, readable_message, summarize_error};
 use super::journal::{Journal, StepState};
 use super::runner::mark_interrupted;
 use super::tenant_wide::TENANT_WIDE_STEPS;
-use super::{dns, guides, hunting, identity, juice, juice_waf, preflight, scenarios, Inspection, LabContext, Step, StepCtx, StepInfo, StepMode};
+use super::{dns, guides, hunting, identity, juice, juice_waf, preflight, scenarios, web_addresses, Inspection, LabContext, Step, StepCtx, StepInfo, StepMode};
 use crate::api::Api;
 use serde::Serialize;
 
@@ -202,6 +202,9 @@ where
             let limit = step.inspect_timeout();
             let read = async {
                 let done_before = journal.step_state(&lab.lab_id, info.id)? == StepState::Done;
+                if web_addresses::waits(&ctx)? {
+                    return Ok((Inspection::Needed { changes: web_addresses::waiting_plan(&lab.options, info.id) }, Vec::new()));
+                }
                 Ok((step.inspect(&ctx).await?.settled(done_before)?, step.records(&ctx).await?))
             };
             let result = tokio::time::timeout(limit, read).await.unwrap_or_else(|_| Err(unfinished_read(limit)));

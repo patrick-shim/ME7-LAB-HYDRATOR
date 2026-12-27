@@ -3,7 +3,7 @@
 
 use super::options::validate_options;
 use super::runs::lab_context;
-use crate::engine::{self, web_addresses::Answer, LabContext, LabOptions, StepCtx};
+use crate::engine::{self, web_addresses::{Answer, Names}, LabContext, LabOptions, StepCtx};
 use crate::lablock::Work;
 use crate::profiles::LabProfile;
 use crate::state::{running_operation, AppState};
@@ -29,6 +29,43 @@ pub(super) fn beside_hydrate(state: &AppState, lab_id: &str) -> Result<(), Strin
         Some(running) if running.kind != Work::Hydrate || running.lab_id != lab_id => Err(format!("{} is still running. Wait for it to finish, then try again.", running.label)),
         _ => Ok(()),
     }
+}
+
+/// Keeps your domain and the names under it, or (`domain` empty) your word
+/// that the lab goes on without one. A Hydrate that is going takes it within
+/// a minute and builds the steps that waited.
+#[tauri::command]
+pub(crate) fn save_web_address_domain(lab_id: String, domain: String, juice: Option<String>, waf: Option<String>, targets: Option<String>, state: State<'_, AppState>) -> Result<LabProfile, String> {
+    save_web_address_domain_for(&state, &lab_id, &domain, &Names { juice, waf, targets })
+}
+
+pub(crate) fn save_web_address_domain_for(state: &AppState, lab_id: &str, domain: &str, names: &Names) -> Result<LabProfile, String> {
+    beside_hydrate(state, lab_id)?;
+    let before = state.profiles.get(lab_id)?.options.ok_or("Choose the lab options first.")?;
+    let options = engine::web_addresses::with_domain(&before, domain, names)?;
+    validate_options(&options)?;
+    if options == before {
+        return state.profiles.get(lab_id);
+    }
+    // The run may be connecting the names it has: those change between runs.
+    if !before.juice_domain.trim().is_empty() && (running_operation(state).is_some() || crate::lablock::holder(lab_id).is_some()) {
+        return Err(format!("The lab is being built with {} now. Change the domain when the run has ended.", before.juice_domain.trim()));
+    }
+    // The step that asked is to do again: a run then asks for the records.
+    if state.journal.step_state(lab_id, engine::juice::DNS_STEP)? == engine::journal::StepState::WaitingForUser {
+        state.journal.set_step(lab_id, engine::juice::DNS_STEP, engine::journal::StepState::Pending, "")?;
+    }
+    let profile = state.profiles.update(lab_id, |profile| {
+        if let Some(Ok(options)) = profile.options.as_ref().map(|options| engine::web_addresses::with_domain(options, domain, names)) {
+            profile.options = Some(options);
+        }
+    })?;
+    // The codes can be fetched at once: Perception needs only the names.
+    if !options.no_domain {
+        engine::web_addresses::ask(&state.journal, lab_id)?;
+    }
+    activitylog::write(lab_id, "decision", "", &if options.no_domain { "Went on without a domain for the web apps.".to_owned() } else { format!("Saved the domain {} for the web apps.", options.juice_domain) });
+    Ok(profile)
 }
 
 /// Keeps the code Perception shows for one of the lab's hosts and, for DVWA

@@ -225,6 +225,11 @@ export function isDependencyBlock(step: PlannedStep): boolean {
   return step.inspection.status === "blocked" && step.inspection.reason.startsWith("Waits for");
 }
 
+/** A step that a run leaves alone until your domain is known (engine/web_addresses.rs WAITS). */
+export function waitsForDomain(step: PlannedStep): boolean {
+  return step.inspection.status === "needed" && !!step.inspection.changes[0]?.startsWith("Waits for your domain.");
+}
+
 export const INTERRUPTED_MESSAGE = mark("Interrupted when the app closed. Choose Continue hydrating: it checks what already exists first.");
 
 /** A run leaves a step blocked by a missing role or license to do, with this before the reason. */
@@ -284,7 +289,7 @@ export function runStatus(plan: PlannedStep[] | null, live: Record<string, StepS
   // A step the run can build now (all it needs is done), while another waits for you.
   const doneIds = new Set(statuses.filter(item => item.status === "done").map(item => item.step.info.id));
   const inPlan = new Set(plan.map(step => step.info.id));
-  const buildable = statuses.some(item => item.status === "todo" && item.step.info.dependsOn.every(dep => doneIds.has(dep) || !inPlan.has(dep)));
+  const buildable = statuses.some(item => item.status === "todo" && !waitsForDomain(item.step) && item.step.info.dependsOn.every(dep => doneIds.has(dep) || !inPlan.has(dep)));
   if (stop) return { ...base, kind: stop.status === "failed" ? "failed" : "turn", step: stop.step, canContinue: buildable };
   if (left.length === 0) return { ...base, kind: "done", step: null };
   // A step blocked for its own reason (a role, a license, a read error) needs the user first;

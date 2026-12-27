@@ -1,7 +1,7 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import costs from "./costs.json";
-import { frontDoorUsd, juiceHostName, juiceWafHostName, monthlyEstimate, needsDomain, optionProblems, optionsForm, targetsZone, withDefaultOptions, withRecommendedLicense, withSavedOptions, withVm, withoutDomainOptions } from "./lab-options";
+import { frontDoorUsd, monthlyEstimate, optionProblems, optionsForm, withAddresses, withDefaultOptions, withRecommendedLicense, withSavedOptions, withVm } from "./lab-options";
 import { Icon } from "./ui";
 import { KeyText } from "./components/KeyText";
 import { BorrowLicenses } from "./components/BorrowLicenses";
@@ -78,7 +78,7 @@ export function OptionsPage({ lab, running = null, onSaved, onError }: { lab: La
       <button className="button" type="button" onClick={() => { setNoStart(false); setAttempt(previous => previous + 1); }}>{t("Try again")}</button></div>
     : <div className="empty-state working-now"><Icon name="refresh" size={30} spin /><span>{t("Getting the lab options ready…")}</span></div>;
   const set = <K extends keyof LabOptions>(key: K, value: LabOptions[K]) => setOptions({ ...options, [key]: value });
-  const problems = optionProblems(options);
+  const problems = optionProblems(options, false);
   // A new lab's license is recommended from this list: saved before it is
   // read, the lab would have none.
   const wait = running?.kind === "update" ? t("{operation} is running, and the app restarts when it ends. Change the options after that.", { operation: tx(running.label) })
@@ -90,7 +90,7 @@ export function OptionsPage({ lab, running = null, onSaved, onError }: { lab: La
   async function save(event: FormEvent) {
     event.preventDefault();
     setBusy(true);
-    try { onSaved(await invoke<LabProfile>("save_options", { labId: lab.labId, options })); } catch (value) { onError(value); } finally { setBusy(false); }
+    try { onSaved(await invoke<LabProfile>("save_options", { labId: lab.labId, options: options && withAddresses(options, lab.options) })); } catch (value) { onError(value); } finally { setBusy(false); }
   }
 
   return <form onSubmit={save}>
@@ -173,14 +173,9 @@ export function OptionsPage({ lab, running = null, onSaved, onError }: { lab: La
       <KeyText className="panel-copy">{t("A web app that is weak on purpose, for Perception to attack and report on. It is kept apart from the rest of the lab.")}</KeyText>
       <KeyText className="panel-copy">{t("Cost: about US${quiet} a month while quiet, up to about US${busy} if it is busy all month. Remove it with Dehydrate or Save cost when you stop; the empty home costs nothing.", { quiet: costs.juice, busy: costs.juiceBusy })}</KeyText>
       {options.juiceShop && <div className="notice turn"><Icon name="warning" size={17} /><KeyText as="div">{t("Juice Shop is open to the internet and vulnerable on purpose. Test only this lab's copy, and only with tools you are allowed to use; proving that you own the domain does not replace that permission.")}</KeyText></div>}
-      <div className="field-row">
-        <label className="field">{t("Your domain")}<input value={options.juiceDomain ?? ""} onChange={event => set("juiceDomain", event.target.value.trim().toLowerCase())} placeholder="contoso.com" spellCheck={false} disabled={!options.juiceShop} />
-          <KeyText as="span" className="field-hint">{t("A domain whose DNS you control (Cloudflare, GoDaddy, Azure DNS or your company's DNS team). Leave both fields empty to use only Juice Shop's Azure address: enough to open it, not for Perception.")}</KeyText></label>
-        <label className="field">{t("Host name")}<input value={options.juiceHost ?? ""} onChange={event => set("juiceHost", event.target.value.trim().toLowerCase())} placeholder="juice" spellCheck={false} disabled={!options.juiceShop} />
-          <KeyText as="span" className="field-hint">{juiceHostName(options) ? t("Perception tests {address}.", { address: `https://${juiceHostName(options)}` }) : t("One word, such as juice. A bare domain can't point at Juice Shop, so a host name is needed.")}</KeyText></label>
-      </div>
-      <label className="field">{t("Perception token (optional)")}<input value={options.juiceToken ?? ""} onChange={event => set("juiceToken", event.target.value.trim())} placeholder={t("Paste it now or later on the Hydrate page")} spellCheck={false} autoComplete="off" disabled={!options.juiceShop} />
-        <KeyText as="span" className="field-hint">{t("Perception shows it when you add the host name under Approved targets. The app then checks that your _msft-verify TXT record holds it.")}</KeyText></label>
+      <Asked>{options.juiceDomain
+        ? t("your domain. The lab uses {domain}; to change it, open the step Add Juice Shop's DNS records on the Hydrate page.", { domain: options.juiceDomain })
+        : t("your domain. You do not need it ready now. Without a domain, Juice Shop opens at its Azure address only.")}</Asked>
       <More><KeyText>{t("Optional. Perception's Web App Pen Test Agent tests only web apps on the internet whose host name you control. Juice Shop runs in its own Azure Container Apps environment, the Juice Shop home (a resource group of its own, outside the lab), always on, with no Azure identity and no secrets, so a break-in reaches nothing else of the lab. Dehydrate removes Juice Shop but keeps the home, free while empty, so the next Hydrate brings it back at the same address and your DNS records keep working. Turn it off if you will not run Perception's pen test.")}</KeyText><KeyText>{t("With a host name, Hydrate shows three DNS records (a CNAME and two TXT) to add at your DNS provider; the app never asks for a DNS login. It reads them back through public DNS (Cloudflare's resolver, or Google's), which sees the host name, then connects it with Azure's free certificate. You add the records once: Dehydrate removes Juice Shop and keeps its home and certificate, so they keep working next time. If you choose Remove for the home in Dehydrate, it lists the records for you to remove.")}</KeyText></More>
 
       <h3 className="subhead">{t("Juice Shop behind Azure WAF")}</h3>
@@ -195,45 +190,30 @@ export function OptionsPage({ lab, running = null, onSaved, onError }: { lab: La
       })}</KeyText>
       <More><KeyText>{t("Optional, to compare. Perception's Web App Risk Reduction Agent changes only Azure Front Door WAF policies. The second Juice Shop answers at its own host name through Front Door, whose WAF policy starts in Detection mode with no custom rules; the agent may change that policy alone, after you approve. Reset WAF on Web app attack and defense puts it back as it started. The first Juice Shop stays without a WAF, so you can compare the two. Front Door and its policy live in a resource group of their own, outside the lab.")}</KeyText></More>
       <div className="field-row">
-        <label className="field">{t("Host name behind the WAF")}<input value={options.juiceWafHost ?? ""} onChange={event => set("juiceWafHost", event.target.value.trim().toLowerCase())} placeholder={(options.juiceHost ?? "").trim() ? `${(options.juiceHost ?? "").trim().toLowerCase()}-waf` : "juice-waf"} spellCheck={false} disabled={!options.juiceWaf} />
-          <KeyText as="span" className="field-hint">{juiceWafHostName(options) ? t("Perception tests {address}.", { address: `https://${juiceWafHostName(options)}` }) : t("Under the same domain as Juice Shop. Leave it empty for Juice Shop's host name with -waf.")}</KeyText></label>
         <label className="field">{t("Front Door tier")}<select value={options.juiceWafTier === "premium" ? "premium" : "standard"} onChange={event => set("juiceWafTier", event.target.value)} disabled={!options.juiceWaf}>
           <option value="standard">{t("Standard: custom WAF rules (about US${amount} a month)", { amount: costs.frontDoorStandard })}</option>
           <option value="premium">{t("Premium: also Microsoft's managed rule sets and bot protection (about US${amount} a month)", { amount: costs.frontDoorPremium })}</option>
         </select><KeyText as="span" className="field-hint">{t("With Standard, the agent can add custom rules and switch the policy to Prevention, but not turn on Microsoft's managed rule sets.")}</KeyText></label>
       </div>
-      <label className="field">{t("Perception token for the host name behind the WAF (optional)")}<input value={options.juiceWafToken ?? ""} onChange={event => set("juiceWafToken", event.target.value.trim())} placeholder={t("Paste it now or later on the Hydrate page")} spellCheck={false} autoComplete="off" disabled={!options.juiceWaf} />
-        <KeyText as="span" className="field-hint">{t("Perception gives each host name its own token: add this one under Approved targets separately.")}</KeyText></label>
+      <Asked>{t("the same domain as above. There is nothing else to enter.")}</Asked>
 
       <h3 className="subhead">{t("More vulnerable web apps (DVWA and WebGoat)")}</h3>
-      <label className="check-line"><input type="checkbox" checked={!!options.dvwa} onChange={event => set("dvwa", event.target.checked)} disabled={!options.dvwa && !(options.juiceShop && juiceHostName(options))} />{t("Run DVWA: a PHP app with the classic holes, open without a sign-in, so a pen test reaches all of it")}</label>
-      <label className="check-line"><input type="checkbox" checked={!!options.webgoat} onChange={event => set("webgoat", event.target.checked)} disabled={!options.webgoat && !(options.juiceShop && juiceHostName(options))} />{t("Run WebGoat: OWASP's Java app of security lessons, behind a sign-in where anyone can register")}</label>
+      <label className="check-line"><input type="checkbox" checked={!!options.dvwa} onChange={event => set("dvwa", event.target.checked)} disabled={!options.dvwa && !options.juiceShop} />{t("Run DVWA: a PHP app with the classic holes, open without a sign-in, so a pen test reaches all of it")}</label>
+      <label className="check-line"><input type="checkbox" checked={!!options.webgoat} onChange={event => set("webgoat", event.target.checked)} disabled={!options.webgoat && !options.juiceShop} />{t("Run WebGoat: OWASP's Java app of security lessons, behind a sign-in where anyone can register")}</label>
       <StaysNote was={lab.options?.dvwa || lab.options?.webgoat} now={(options.dvwa || !lab.options?.dvwa) && (options.webgoat || !lab.options?.webgoat)} text={t("Turning one off removes nothing. If Hydrate already built it, it stays open to the internet and keeps costing money until Save cost or Dehydrate lab removes it. To pause it, stop it on Web app attack and defense.")} />
       <KeyText className="panel-copy">{t("Two more web apps that are weak on purpose, without a firewall. Test them with Perception or a tool of your own. They are kept apart from the rest of the lab.")}</KeyText>
       <KeyText className="panel-copy">{t("Cost: about US${network} a month for the isolated network, and about US${app} a month for each app. Dehydrate and Save cost remove them.", { network: costs.targetsNetwork, app: costs.target })}</KeyText>
-      <More><KeyText>{t("Optional, off until you choose them. Neither has a WAF, and the app does not tell Defender EASM about them: it finds them by itself, and you then pen test them with Perception or a tool of your own. Both run in a resource group and a private network of their own, with no Azure identity and no secrets. The network lets out only what Azure needs to start them (its own name servers and a few Microsoft services), so a break-in does not reach the rest of the lab.")}</KeyText></More>
+      <More><KeyText>{t("Optional, off until you choose them. Neither has a WAF, and the app does not tell Defender EASM about them: it finds them by itself, and you then pen test them with Perception or a tool of your own. Both run in a resource group and a private network of their own, with no Azure identity and no secrets. The network lets out only what Azure needs to start them (its own name servers and a few Microsoft services), so a break-in does not reach the rest of the lab.")}</KeyText><KeyText>{t("Perception's pen test sees only what is in front of WebGoat's sign-in, unless you start it in the Defender portal and give it an account you registered in WebGoat.")}</KeyText></More>
       {(options.dvwa || options.webgoat) && <div className="notice turn"><Icon name="warning" size={17} /><KeyText as="div">{t("Anyone on the internet can open these apps and break into them; that is what they are for. Put nothing of your own in them, and test only with tools you are allowed to use.")}</KeyText></div>}
-      <div className="field-row">
-        <label className="field">{t("Name for their host names")}<input value={options.targetsLabel ?? ""} onChange={event => set("targetsLabel", event.target.value.trim().toLowerCase())} placeholder="lab" spellCheck={false} disabled={!options.dvwa && !options.webgoat} />
-          <KeyText as="span" className="field-hint">{targetsZone(options) ? t("The apps answer at {dvwa} and {webgoat}. Hydrate shows four NS records for {zone} to add once at your DNS provider; the app keeps every other record itself.", { dvwa: `dvwa.${targetsZone(options)}`, webgoat: `webgoat.${targetsZone(options)}`, zone: targetsZone(options) }) : t("Needs Juice Shop with your own domain and host name: the apps get host names under the same domain.")}</KeyText></label>
-        <label className="field">{t("Pen test tool's address (optional)")}<input value={options.targetsCallback ?? ""} onChange={event => set("targetsCallback", event.target.value.trim())} placeholder={t("None: no call back")} spellCheck={false} autoComplete="off" disabled={!options.dvwa && !options.webgoat} />
-          <KeyText as="span" className="field-hint">{t("Only for a tool that needs the app to call back, such as for a reverse shell: the one public IPv4 address the apps may then connect to. Every tool can reach the apps without it.")}</KeyText></label>
-      </div>
-      <div className="field-row">
-        <label className="field">{t("Perception token for {app} (optional)", { app: "DVWA" })}<input value={options.dvwaToken ?? ""} onChange={event => set("dvwaToken", event.target.value.trim())} spellCheck={false} autoComplete="off" disabled={!options.dvwa} />
-          <KeyText as="span" className="field-hint">{t("With Defender EASM on, Web app attack and defense asks for it when you start a pen test and writes the DNS record at once. Pasted here, the next Hydrate writes it. You add nothing to your DNS.")}</KeyText></label>
-        <label className="field">{t("Perception token for {app} (optional)", { app: "WebGoat" })}<input value={options.webgoatToken ?? ""} onChange={event => set("webgoatToken", event.target.value.trim())} spellCheck={false} autoComplete="off" disabled={!options.webgoat} />
-          <KeyText as="span" className="field-hint">{t("Perception's pen test sees only what is in front of WebGoat's sign-in, unless you start it in the Defender portal and give it an account you registered in WebGoat.")}</KeyText></label>
-      </div>
+      <Asked>{t("the same domain as above. Whether another pen test tool may be called back, you choose on Web app attack and defense once the lab is built.")}</Asked>
 
       <h3 className="subhead">{t("External attack surface (Defender EASM)")}</h3>
-      <label className="check-line"><input type="checkbox" checked={!!options.easm} onChange={event => set("easm", event.target.checked)} disabled={!options.easm && !(options.juiceShop && juiceHostName(options))} />{t("Let Microsoft Defender EASM look at the lab from the internet, and hand what it finds to Perception's pen test")}</label>
+      <label className="check-line"><input type="checkbox" checked={!!options.easm} onChange={event => set("easm", event.target.checked)} disabled={!options.easm && !options.juiceShop} />{t("Let Microsoft Defender EASM look at the lab from the internet, and hand what it finds to Perception's pen test")}</label>
       <StaysNote was={lab.options?.easm} now={options.easm} text={t("Turning this off removes nothing. If Hydrate already made the EASM workspace, it stays and EASM keeps billing what it confirms until Save cost or Dehydrate lab removes it.")} />
       <KeyText className="panel-copy">{t("Shows the lab the way an attacker on the internet sees it, and lets you start a pen test from there.")}</KeyText>
       <KeyText className="panel-copy">{t("Cost: free for the first 30 days, then about US$2 a month (US$0.011 a day for each host, domain or address EASM confirms). Dehydrate and Save cost remove the EASM workspace.")}</KeyText>
-      {options.juiceShop && juiceHostName(options)
-        ? <More><KeyText>{t("Optional. Defender External Attack Surface Management (EASM) finds what the lab shows to the internet: its host names, their addresses and certificates. It starts only from the lab's own host names, never from the whole domain. Web app attack and defense then lists what it found. From there you start Perception's pen test on any of them, or Protect web app on the one behind the WAF.")}</KeyText><KeyText>{t("Hydrate makes one EASM workspace in the lab's resource group, in a region EASM offers (East US for East US 2), and runs a weekly discovery. Discovery can take a few hours; it does not hold up the rest of Hydrate. Anything EASM confirms that is not the lab's is set aside, so it is not billed.")}</KeyText></More>
-        : <KeyText as="span" className="field-hint">{t("Needs Juice Shop with your own domain and host name: EASM starts from those host names.")}</KeyText>}
+      <Asked>{t("the same domain as above. Discovery starts once you have named it.")}</Asked>
+      <More><KeyText>{t("Optional. Defender External Attack Surface Management (EASM) finds what the lab shows to the internet: its host names, their addresses and certificates. It starts only from the lab's own host names, never from the whole domain. Web app attack and defense then lists what it found. From there you start Perception's pen test on any of them, or Protect web app on the one behind the WAF.")}</KeyText><KeyText>{t("Hydrate makes one EASM workspace in the lab's resource group, in a region EASM offers (East US for East US 2), and runs a weekly discovery. Discovery can take a few hours; it does not hold up the rest of Hydrate. Anything EASM confirms that is not the lab's is set aside, so it is not billed.")}</KeyText></More>
     </section>
 
     <section className="panel form-panel">
@@ -273,11 +253,7 @@ export function OptionsPage({ lab, running = null, onSaved, onError }: { lab: La
       {monthlyEstimate(options) > options.budgetUsd && <div className="notice" role="status"><Icon name="info" size={17} /><KeyText as="div">{t("The budget is below what the lab costs in a normal month, so even its 100% alert will arrive without anything being wrong. Set it above US${amount}.", { amount: monthlyEstimate(options) })}</KeyText></div>}
     </section>
 
-    {problems.length > 0 && <div className="notice"><Icon name="info" size={17} /><KeyText as="div">{problems.map(problem => <KeyText as="div" key={problem}>{problem}</KeyText>)}
-      {needsDomain(options) && <div className="form-actions">
-        <button className="button small" type="button" onClick={() => setOptions(withoutDomainOptions(options))}>{t("I have no domain: turn these off")}</button>
-        <span className="faint">{t("Juice Shop then runs at its Azure address. What needs a domain is turned off: Juice Shop behind Azure WAF, DVWA, WebGoat and Defender EASM. You can turn them on later.")}</span>
-      </div>}</KeyText></div>}
+    {problems.length > 0 && <div className="notice"><Icon name="info" size={17} /><KeyText as="div">{problems.map(problem => <KeyText as="div" key={problem}>{problem}</KeyText>)}</KeyText></div>}
     {wait && <div className="notice turn" role="status"><Icon name="hourglass" size={17} /><KeyText as="div">{wait}</KeyText></div>}
     <div className="form-actions end"><button className="button primary" type="submit" disabled={busy || !!wait || problems.length > 0}><Icon name={busy ? "refresh" : "arrow"} size={15} spin={busy} />{t("Save and review the plan")}</button></div>
   </form>;
@@ -289,4 +265,9 @@ export function OptionsPage({ lab, running = null, onSaved, onError }: { lab: La
  */
 function StaysNote({ was, now, text }: { was: boolean | undefined; now: boolean | undefined; text: string }) {
   return was && !now ? <div className="notice turn" role="status"><Icon name="warning" size={17} /><KeyText as="div">{text}</KeyText></div> : null;
+}
+
+/** Under an option that needs something of you: when the app asks for it. */
+function Asked({ children }: { children: ReactNode }) {
+  return <div className="asked"><Icon name="info" size={15} /><KeyText as="span"><b>{t("Asked during Hydrate:")}</b>{" "}{children}</KeyText></div>;
 }

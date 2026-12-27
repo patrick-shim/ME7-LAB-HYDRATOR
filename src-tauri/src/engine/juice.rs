@@ -256,6 +256,15 @@ pub(super) async fn first_group(api: &dyn super::Api, groups: impl ExactSizeIter
 /// Keep for next time, and keeps it unless you choose Remove.
 pub const HOME_STEP: &str = "juice-home";
 pub const STEP: &str = "juice-shop";
+pub const DNS_STEP: &str = "juice-dns";
+pub const DOMAIN_STEP: &str = "juice-domain";
+
+/// What the first DNS step asks while your domain is not known.
+pub const DOMAIN_ASK: &str = concat!(
+    "Enter the domain for the lab's web apps, or go on without one.",
+    " ",
+    "Only the steps that need the domain wait for it; the rest of the lab is built meanwhile.",
+);
 
 /// Where 1.0.20 to 1.0.22 ran Juice Shop: its own environment in the lab
 /// resource group. The first Hydrate after the update moves it to the home.
@@ -271,6 +280,21 @@ pub fn old_app_name(lab_id: &str) -> String {
 pub fn host_name(options: &LabOptions) -> Option<String> {
     let (host, domain) = (options.juice_host.trim(), options.juice_domain.trim().trim_end_matches('.'));
     (!host.is_empty() && !domain.is_empty()).then(|| format!("{host}.{domain}").to_ascii_lowercase())
+}
+
+/// Whether the lab still waits for you to name your domain, or to say that
+/// it goes on without one. A lab built before 1.0.78 without a domain said so
+/// in Lab options: its record shows it, and it is not asked.
+pub fn awaits_domain(ctx: &StepCtx<'_>) -> Result<bool, String> {
+    let options = &ctx.lab.options;
+    if !options.juice_shop || !options.juice_domain.trim().is_empty() {
+        return Ok(false);
+    }
+    // What is only there with a domain was turned on since: ask again.
+    if options.juice_waf || options.easm || super::targets::chosen(options) {
+        return Ok(true);
+    }
+    Ok(!options.no_domain && !ctx.journal.steps(&ctx.lab.lab_id)?.iter().any(|r| r.step_id == DNS_STEP && r.state == super::journal::StepState::Done && r.message == NO_HOST))
 }
 
 /// The rules for the three Juice Shop fields; the window applies the same ones.
@@ -765,7 +789,7 @@ pub struct JuiceDns;
 impl Step for JuiceDns {
     fn info(&self) -> StepInfo {
         StepInfo {
-            id: "juice-dns", stage: "Security operations", title: "Add Juice Shop's DNS records at your DNS provider",
+            id: DNS_STEP, stage: "Security operations", title: "Add Juice Shop's DNS records at your DNS provider",
             why: "Your host name must point at Juice Shop before Azure can give it a certificate, and Perception tests only host names whose owner added its TXT record. The records go in your own domain's DNS (Cloudflare, GoDaddy, Azure DNS or your company's DNS team); the app never asks for a DNS login. It reads public DNS by itself and marks this step done when the records are there; a run that is still going then connects your host name, and after the run has ended Continue hydrating does.",
             mode: StepMode::Guided, reversibility: Reversibility::Partial,
             learn_url: CUSTOM_DOMAINS_DOC,
@@ -778,7 +802,9 @@ impl Step for JuiceDns {
         if !chosen(ctx) {
             return Ok(Inspection::Done { evidence: "Not chosen in Lab options.".into() });
         }
-        let Some(host) = host_name(&ctx.lab.options) else { return Ok(Inspection::Done { evidence: NO_HOST.into() }) };
+        let Some(host) = host_name(&ctx.lab.options) else {
+            return Ok(if awaits_domain(ctx)? { Inspection::Needed { changes: vec![DOMAIN_ASK.into()] } } else { Inspection::Done { evidence: NO_HOST.into() } });
+        };
         let records = current_records(ctx).await?;
         if records.first().is_none_or(|r| r.value.is_empty()) {
             return Ok(Inspection::Needed { changes: vec![format!("Add a CNAME and two TXT records for {host} at your DNS provider")] });
@@ -799,23 +825,27 @@ impl Step for JuiceDns {
 
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
         super::web_addresses::asked(ctx)?;
-        if let Some(host) = host_name(&ctx.lab.options) {
-            let label = ctx.lab.options.juice_host.trim().to_ascii_lowercase();
-            ctx.record(Change::Manual {
-                label: format!("DNS records for {host}"),
-                undo_hint: format!("The CNAME {label}, the TXT asuid.{label} and the TXT _msft-verify.{label} at your DNS provider. Keep them while you keep the Juice Shop home; Dehydrate says when to remove them."),
-                portal_url: CUSTOM_DOMAINS_DOC.into(),
-            })?;
-        }
-        Ok("Waiting for your DNS records.".into())
+        let Some(host) = host_name(&ctx.lab.options) else { return Ok(DOMAIN_ASK.into()) };
+        let label = ctx.lab.options.juice_host.trim().to_ascii_lowercase();
+        ctx.record(Change::Manual {
+            label: format!("DNS records for {host}"),
+            undo_hint: format!("The CNAME {label}, the TXT asuid.{label} and the TXT _msft-verify.{label} at your DNS provider. Keep them while you keep the Juice Shop home; Dehydrate says when to remove them."),
+            portal_url: CUSTOM_DOMAINS_DOC.into(),
+        })?;
+        Ok(DNS_WAITING.into())
+    }
+
+    /// The clicks are about the records: none before there is a domain.
+    fn guide(&self, found: &Inspection) -> Vec<super::guides::GuideItem> {
+        if matches!(found, Inspection::Needed { changes } if changes.iter().any(|c| c == DOMAIN_ASK)) { Vec::new() } else { super::guides::for_step(DNS_STEP) }
     }
 
     async fn records(&self, ctx: &StepCtx<'_>) -> Result<Vec<DnsRecord>, String> {
         current_records(ctx).await
     }
 
-    fn waiting_text(&self) -> Option<&'static str> {
-        Some(DNS_WAITING)
+    fn apply_asks(&self) -> bool {
+        true
     }
 
     fn verify_timeout(&self) -> std::time::Duration {
@@ -829,12 +859,12 @@ pub struct JuiceDomain;
 impl Step for JuiceDomain {
     fn info(&self) -> StepInfo {
         StepInfo {
-            id: "juice-domain", stage: "Security operations", title: "Connect your host name to Juice Shop with a free certificate",
+            id: DOMAIN_STEP, stage: "Security operations", title: "Connect your host name to Juice Shop with a free certificate",
             why: "Azure connects your host name to Juice Shop and gives it a free managed certificate, so Perception can test https://your-host-name. The certificate usually takes 5 to 15 minutes, at most about 20. Until this step is done, your host name does not open in a browser: a connection error such as ERR_CONNECTION_RESET is expected. The certificate stays in the Juice Shop home, so the next Hydrate connects your host name again in about a minute (or asks for a new certificate if the kept one ran out).",
             mode: StepMode::Auto, reversibility: Reversibility::Reversible,
             learn_url: CUSTOM_DOMAINS_DOC,
             portal_url: None,
-            depends_on: &["juice-dns"], est_monthly_usd: 0,
+            depends_on: &[DNS_STEP], est_monthly_usd: 0,
         }
     }
 
@@ -862,7 +892,7 @@ impl Step for JuiceDomain {
     }
 
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
-        let host = host_name(&ctx.lab.options).ok_or("No host name in Lab options.")?;
+        let host = host_name(&ctx.lab.options).ok_or("The lab has no domain yet. Enter it on the Hydrate page, under Connect your web apps to your domain.")?;
         let home = Home::of(ctx).await?;
         let app = ctx.api.get_opt(&home.app_url()).await?.ok_or("Juice Shop is not running yet. Choose Continue hydrating.")?;
         let running = Running::of(ctx, &home, &app);

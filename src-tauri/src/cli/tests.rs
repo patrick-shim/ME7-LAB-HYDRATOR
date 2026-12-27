@@ -647,6 +647,8 @@ fn juice_shop_has_its_options_and_a_dns_command() {
     assert!(lines[0].starts_with("WAITING") && lines[0].contains("CNAME") && lines[0].contains("app.azurecontainerapps.io"), "{}", lines[0]);
     assert!(lines[1].contains("(not known yet)") && lines[2].contains("(optional)"));
     let docs = include_str!("../../../docs/cli.md");
+    assert!(parse_args(&v(&["web-addresses", "--lab", "abc123", "--domain", "contoso.com", "--juice-host", "juice"])).is_ok());
+    assert!(parse_args(&v(&["exposure", "--lab", "abc123", "--action", "tool-address", "--address", "none"])).is_ok());
     assert!(docs.contains("`juice-dns") && docs.contains("--juice-domain"));
 }
 

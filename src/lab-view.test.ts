@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { followSavedOptions, monthlyEstimate, needsDomain, optionProblems, optionsForm, type OptionsForm, withDefaultOptions, withRecommendedLicense, withSavedOptions, withoutDomainOptions } from "./lab-options";
+import { followSavedOptions, monthlyEstimate, optionProblems, optionsForm, type OptionsForm, withDefaultOptions, withRecommendedLicense, withSavedOptions, withAddresses, withDomain } from "./lab-options";
 import { checkNote, landingPage, reachablePages, fillGuide, fillValue, runLooksBack, runStatus, minutesText, remainingCost, runHeadline, settleInterrupted, operationOutcome, notificationTitle, monthlyUsdText, keepNewer, blockedReason, shownMessage, isLeftBehind, leftBehind, operationTarget, keepUnchanged, gapsUnread, stepsUnderWay, INTERRUPTED_MESSAGE, type RunningStep } from "./lab-view";
 import type { Inspection, LabOptions, LabProfile, Operation, PlannedStep, StepState } from "./types";
 import { setLang, t, tx } from "./i18n";
@@ -578,13 +578,16 @@ describe("permission notices after a read that failed", () => {
 
 describe("a new lab with every option on", () => {
   const all: LabOptions = { ...options, vmAgents: true, mcpGateway: true, agentOrgShare: true, juiceShop: true, juiceWaf: true, easm: true, perceptionScenarios: true, identity: true };
-  it("asks for a domain, or turns WAF and EASM off in one go", () => {
-    expect(needsDomain(all)).toBe(true);
-    expect(optionProblems(all).length).toBeGreaterThan(0);
-    const without = withoutDomainOptions(all);
-    expect(without).toMatchObject({ juiceShop: true, juiceWaf: false, easm: false, identity: true });
-    expect(optionProblems(without)).toEqual([]);
-    expect(needsDomain({ ...all, juiceDomain: "contoso.com", juiceHost: "juice" })).toBe(false);
+  it("is saved without a domain: Hydrate asks for it", () => {
+    expect(optionProblems(all)).toEqual([]);
+    expect(optionProblems({ ...all, juiceShop: false }).length).toBeGreaterThan(0);
+  });
+  it("shows the names a domain gives, and keeps addresses saved elsewhere while Lab options was open", () => {
+    expect(withDomain(all, " Contoso.com. ")).toMatchObject({ juiceDomain: "contoso.com", juiceHost: "juice", noDomain: false });
+    expect(optionProblems(withDomain(all, "contoso.com", { waf: "juice" })).length).toBe(1);
+    const saved = { ...withDomain(all, "contoso.com"), targetsCallback: "20.1.2.3", region: "westeurope" };
+    expect(withAddresses({ ...all, region: "koreacentral" }, saved)).toMatchObject({ juiceDomain: "contoso.com", targetsCallback: "20.1.2.3", region: "koreacentral" });
+    expect(withAddresses(all, null)).toBe(all);
   });
   it("adds up what the options cost", () => {
     expect(monthlyEstimate(options)).toBe(83);

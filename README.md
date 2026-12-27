@@ -71,7 +71,7 @@ A button is missing, you use Chrome, or nothing happens? See [If your screen loo
 
 **2. Connect.** On **Labs**, add the lab tenant. On **Connect**, choose **Set up tenant** once as a Global Administrator, sign in, and pick the subscription.
 
-**3. Choose lab options.** A new lab starts with every option on except **DVWA**, **WebGoat** and **New threat articles**. Turn off what you do not need; the page adds up the monthly cost. Two options need a domain whose DNS you control: enter it, or choose **I have no domain: turn these off**.
+**3. Choose lab options.** A new lab starts with every option on except **DVWA**, **WebGoat** and **New threat articles**. Turn off what you do not need; the page adds up the monthly cost. You need no domain yet: Hydrate asks for one whose DNS you control, builds everything else meanwhile, and also goes on without one.
 
 **4. Hydrate.** Read what it will add and change and what it costs, then choose **Hydrate lab**. The status bar always says whether the app is working, waiting on Microsoft or waiting on you. A step that needs you shows the exact clicks, or makes the change itself in its own Defender window.
 
@@ -114,7 +114,7 @@ Details are in the [lab reference](docs/lab-reference.md#what-the-lab-costs).
 | [Command line](docs/cli.md) | Every command, its options and output |
 | [Getting help](docs/support.md) | Diagnostics, common problems, what has been tested |
 | [Architecture](docs/architecture.md), [window design](docs/design.md), [authentication](docs/authentication.md), [build](docs/build.md) | How the app is built, and how to build it yourself |
-| [Release notes](docs/releases/1.0.77.md) | What changed in this version |
+| [Release notes](docs/releases/1.0.78.md) | What changed in this version |
 
 This overview is also available as [Word](docs/ME7-Lab-Overview.docx) and [PDF](docs/ME7-Lab-Overview.pdf).
 

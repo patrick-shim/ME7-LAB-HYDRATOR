@@ -4,9 +4,10 @@
 use super::errors::{access_lost, closed, readable_message};
 use super::journal::{Journal, StepState};
 use super::plan::unfinished_read;
-use super::{activity, ledger, preflight, secops, stop, Inspection, LabContext, Step, StepCtx, StepInfo, StepMode, NEEDS_PORTAL, SETTLING};
+use super::{activity, ledger, preflight, secops, stop, web_addresses, Inspection, LabContext, LabOptions, Step, StepCtx, StepInfo, StepMode, NEEDS_PORTAL, SETTLING};
 use crate::api::Api;
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 use std::time::Duration;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -56,7 +57,19 @@ pub fn mark_interrupted(journal: &Journal, lab_id: &str) -> Result<(), String> {
 /// on, and those that do wait for it. Safe to call again: finished steps are
 /// looked at together first and passed over while they are in place, so a
 /// second run goes straight to what is left and creates no duplicates.
-pub async fn hydrate<F>(lab: &LabContext, api: &dyn Api, journal: &Journal, catalog: &[Box<dyn Step>], selected: &[String], mut notify: F) -> Result<(), String>
+pub async fn hydrate<F>(lab: &LabContext, api: &dyn Api, journal: &Journal, catalog: &[Box<dyn Step>], selected: &[String], notify: F) -> Result<(), String>
+where
+    F: FnMut(StepUpdate) + Send,
+{
+    hydrate_asking(lab, &|| None, api, journal, catalog, selected, notify).await
+}
+
+/// The lab's saved options as they are now, for a run that is going.
+pub type Saved<'a> = &'a (dyn Fn() -> Option<LabOptions> + Sync);
+
+/// [`hydrate`], which also takes the answer about your domain given while it
+/// runs: the steps that waited for it are then built by the same run.
+pub async fn hydrate_asking<F>(lab: &LabContext, saved: Saved<'_>, api: &dyn Api, journal: &Journal, catalog: &[Box<dyn Step>], selected: &[String], mut notify: F) -> Result<(), String>
 where
     F: FnMut(StepUpdate) + Send,
 {
@@ -64,7 +77,7 @@ where
     // A stop asked for while the run was getting ready (sign-in, run mark)
     // still counts: the caller clears old requests when it takes the lab.
     mark_interrupted(journal, &lab.lab_id)?;
-    let result = hydrate_steps(lab, api, journal, catalog, selected, &mut notify).await;
+    let result = hydrate_steps(lab, saved, api, journal, catalog, selected, &mut notify).await;
     // The run has stopped: the list below is written in full.
     stop::clear(&lab.lab_id);
     // Grants that carry no mark of their own go on the lab's list in the
@@ -167,7 +180,9 @@ fn look_back_every() -> Duration {
 
 /// One run, from step to step.
 struct Run<'a, F> {
-    lab: &'a LabContext,
+    /// The lab, with the answers taken since the run began.
+    lab: Arc<LabContext>,
+    saved: Saved<'a>,
     api: &'a dyn Api,
     journal: &'a Journal,
     catalog: &'a [Box<dyn Step>],
@@ -187,6 +202,8 @@ struct Run<'a, F> {
     /// The steps built when the run began: one you confirm meanwhile is not
     /// among them, and your word on it stands.
     built_at_start: Vec<&'static str>,
+    /// Steps whose turn has come in this run.
+    met: Vec<&'static str>,
     /// Steps this run went on with, so what needs them is looked at anew.
     worked_on: Vec<&'static str>,
     /// How often those are checked, and when they last were.
@@ -198,12 +215,13 @@ struct Run<'a, F> {
     ended: Option<String>,
 }
 
-async fn hydrate_steps<F>(lab: &LabContext, api: &dyn Api, journal: &Journal, catalog: &[Box<dyn Step>], selected: &[String], notify: &mut F) -> Result<(), String>
+async fn hydrate_steps<F>(lab: &LabContext, saved: Saved<'_>, api: &dyn Api, journal: &Journal, catalog: &[Box<dyn Step>], selected: &[String], notify: &mut F) -> Result<(), String>
 where
     F: FnMut(StepUpdate) + Send,
 {
     let mut run = Run {
-        lab,
+        lab: Arc::new(lab.clone()),
+        saved,
         api,
         journal,
         catalog,
@@ -215,6 +233,7 @@ where
         asked: Vec::new(),
         in_place: Vec::new(),
         built_at_start: Vec::new(),
+        met: Vec::new(),
         worked_on: Vec::new(),
         every: look_back_every(),
         looked: tokio::time::Instant::now(),
@@ -300,7 +319,8 @@ where
     /// passed over in its turn; one that is not, or could not be read, is
     /// left to its turn, where it is read by itself. Reading changes nothing.
     async fn look_at_built(&mut self, say: &str) -> Result<(), String> {
-        let (lab, api, journal) = (self.lab, self.api, self.journal);
+        let (lab, api, journal) = (self.lab.clone(), self.api, self.journal);
+        let lab = lab.as_ref();
         let built = self.built_before()?;
         self.in_place.clear();
         if built.is_empty() {
@@ -409,10 +429,18 @@ where
     /// the step and the run goes on; Err ends the run (a stop, lost access,
     /// a blocked pre-flight).
     async fn step(&mut self, step: &'a dyn Step, look_back: bool) -> Result<(), String> {
-        let (lab, api, journal) = (self.lab, self.api, self.journal);
+        let (lab, api, journal) = (self.lab.clone(), self.api, self.journal);
+        let lab = lab.as_ref();
         let info = step.info();
         stop::check(&lab.lab_id, stop::Before::Step(info.title))?;
+        self.met.push(info.id);
         let ctx = StepCtx { lab, api, journal, step_id: info.id };
+        if web_addresses::waits(&ctx)? {
+            // Only this step, and what needs it, waits for your domain.
+            self.update(info.id, StepState::Pending, web_addresses::WAITS.into())?;
+            self.passed.push(step);
+            return Ok(());
+        }
         if let Some(dep) = self.waits_for(&info)? {
             // Its prerequisite needs the user (or is not built yet): pass it by, go on with the rest.
             // A step already built stays Done: it is not undone because something before it now waits.
@@ -522,7 +550,8 @@ where
     /// made, up to SETTLE_ROUNDS times.
     async fn settle(&mut self, step: &dyn Step) -> Result<(), String> {
         let info = step.info();
-        let ctx = StepCtx { lab: self.lab, api: self.api, journal: self.journal, step_id: info.id };
+        let lab = self.lab.clone();
+        let ctx = StepCtx { lab: lab.as_ref(), api: self.api, journal: self.journal, step_id: info.id };
         let mut round = 0;
         loop {
             round += 1;
@@ -586,12 +615,46 @@ where
         }
     }
 
+    /// Takes what you said about your domain since the run began. The steps
+    /// about it that the run has met get their turn again, in order.
+    fn take_answer(&mut self) -> Result<(), String> {
+        let Some(saved) = (self.saved)() else { return Ok(()) };
+        let mut lab = self.lab.as_ref().clone();
+        if !web_addresses::take_answer(&mut lab.options, &saved) {
+            return Ok(());
+        }
+        self.lab = Arc::new(lab);
+        let said = if saved.no_domain { "The lab goes on without a domain." } else { "Your domain is there: the steps that waited for it are built now." };
+        activity::note(&self.lab.lab_id, "", said);
+        let mut again: Vec<&'a dyn Step> = Vec::new();
+        for step in self.catalog {
+            let id = step.info().id;
+            if !web_addresses::is_about_domain(id) || !self.met.contains(&id) {
+                continue;
+            }
+            let record = self.journal.steps(&self.lab.lab_id)?.into_iter().find(|r| r.step_id == id);
+            let open = record.is_none_or(|r| matches!(r.state, StepState::Pending | StepState::WaitingForUser) || (r.state == StepState::Done && super::plan::skipped_by_options(&r.message)));
+            if open {
+                self.journal.set_step(&self.lab.lab_id, id, StepState::Pending, "")?;
+                again.push(step.as_ref());
+            }
+        }
+        let ids: Vec<&str> = again.iter().map(|step| step.info().id).collect();
+        self.asked.retain(|step| !ids.contains(&step.info().id));
+        self.passed.retain(|step| !ids.contains(&step.info().id));
+        self.in_place.retain(|id| !ids.contains(id));
+        self.passed.extend(again);
+        Ok(())
+    }
+
     /// Looks back at the steps this run went past. A step left to you that
     /// the tenant now shows done is marked done: asked once per interval, or
     /// `now`. Steps that waited only for steps that are done now are built.
     /// Ok(true) when it built any.
     async fn look_back(&mut self, now: bool) -> Result<bool, String> {
-        let (lab, api, journal) = (self.lab, self.api, self.journal);
+        self.take_answer()?;
+        let (lab, api, journal) = (self.lab.clone(), self.api, self.journal);
+        let lab = lab.as_ref();
         if now || self.looked.elapsed() >= self.every {
             for step in std::mem::take(&mut self.asked) {
                 let info = step.info();
@@ -619,7 +682,8 @@ where
             let mut ready = None;
             for (at, step) in self.passed.iter().enumerate() {
                 let info = step.info();
-                if journal.step_state(&lab.lab_id, info.id)? == StepState::Pending && self.waits_for(&info)?.is_none() {
+                let ctx = StepCtx { lab, api, journal, step_id: info.id };
+                if journal.step_state(&lab.lab_id, info.id)? == StepState::Pending && self.waits_for(&info)?.is_none() && !web_addresses::waits(&ctx)? {
                     ready = Some(at);
                     break;
                 }

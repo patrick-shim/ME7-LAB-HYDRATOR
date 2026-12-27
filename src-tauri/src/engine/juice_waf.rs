@@ -129,9 +129,6 @@ pub fn check_options(options: &LabOptions) -> Result<(), String> {
         if !options.juice_shop {
             return Err("Juice Shop behind Azure WAF needs Juice Shop: turn Juice Shop on too, or turn Juice Shop behind Azure WAF off.".into());
         }
-        if options.juice_domain.trim().is_empty() {
-            return Err("Juice Shop behind Azure WAF needs your domain: enter the domain and host name for Juice Shop.".into());
-        }
         if label(options) == options.juice_host.trim().to_ascii_lowercase() {
             return Err("Choose a host name for Juice Shop behind WAF other than Juice Shop's own, such as juice-waf.".into());
         }
@@ -794,9 +791,7 @@ impl Step for JuiceWaf {
         if !chosen(ctx) {
             return not_chosen(ctx, &juice::recorded_or_first(ctx, Home::waf_app_url)?, "Juice Shop behind Azure WAF");
         }
-        let Some(host) = host_name(&ctx.lab.options) else {
-            return Ok(Inspection::Blocked { reason: "Juice Shop behind Azure WAF needs your domain: enter it with Juice Shop's host name in Lab options.".into() });
-        };
+        let Some(host) = host_name(&ctx.lab.options) else { return Ok(Inspection::Blocked { reason: super::web_addresses::WAITS.into() }) };
         let premium = premium(&ctx.lab.options);
         let tier = tier_name(premium);
         let mut changes = Vec::new();
@@ -904,7 +899,7 @@ impl Step for JuiceWaf {
 
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
         let options = &ctx.lab.options;
-        let host = host_name(options).ok_or("Juice Shop behind Azure WAF needs your domain: enter it with Juice Shop's host name in Lab options.")?;
+        let host = host_name(options).ok_or(super::web_addresses::WAITS)?;
         let premium = premium(options);
         let tier = tier_name(premium);
         let id = ctx.lab.lab_id.clone();
@@ -1119,7 +1114,7 @@ impl Step for JuiceWafDomain {
     }
 
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
-        let host = host_name(&ctx.lab.options).ok_or("Juice Shop behind Azure WAF needs your domain in Lab options.")?;
+        let host = host_name(&ctx.lab.options).ok_or(super::web_addresses::WAITS)?;
         let url = FrontDoor::of(ctx.api, ctx.lab).await?.domain_url(&host);
         let origin = format!("https://{host}");
         let mut last = String::new();
@@ -1198,9 +1193,11 @@ mod tests {
         let mut alone = options(true, "", "");
         alone.juice_shop = false;
         assert!(check_options(&alone).unwrap_err().contains("turn Juice Shop on too, or turn Juice Shop behind Azure WAF off"));
-        let mut no_domain = options(true, "", "");
-        no_domain.juice_domain.clear();
-        assert!(check_options(&no_domain).unwrap_err().contains("needs your domain"));
+        // Without a domain yet: Hydrate asks for it.
+        let mut later = options(true, "", "");
+        later.juice_domain.clear();
+        later.juice_host.clear();
+        assert!(check_options(&later).is_ok());
         assert!(check_options(&LabOptions { juice_waf_token: "a b".into(), ..options(false, "", "") }).is_err());
     }
 

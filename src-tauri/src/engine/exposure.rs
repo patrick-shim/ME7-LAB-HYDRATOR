@@ -530,7 +530,7 @@ pub async fn session(api: &dyn Api, id: &str) -> Result<RunRow, String> {
 pub fn lines(view: &ExposureView) -> Vec<String> {
     let mut out = Vec::new();
     if !view.workspace {
-        out.push("EASM NOT SET UP: turn on Defender EASM in Lab options (needs Juice Shop with your domain), then hydrate.".to_owned());
+        out.push("EASM NOT SET UP: turn on Defender EASM in Lab options (needs Juice Shop), then hydrate.".to_owned());
     }
     if let Some(problem) = &view.easm_problem {
         out.push(format!("EASM PROBLEM {problem}"));

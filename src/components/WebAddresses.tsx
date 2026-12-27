@@ -1,7 +1,8 @@
 import { useState, type ReactNode } from "react";
 import { T, mark, t, tx } from "../i18n";
 import { DEFENDER_URL } from "../lab-links";
-import type { DnsRecord, RecordGroup, WebAddresses, WebHost } from "../types";
+import { addressProblems, juiceHostName, juiceWafHostName, juiceWafLabel, targetsLabel, targetsZone, withDomain, type AddressNames } from "../lab-options";
+import type { DnsRecord, LabOptions, RecordGroup, WebAddresses, WebHost } from "../types";
 import { Icon, openLink, useCopy, type IconName } from "../ui";
 import { KeyText } from "./KeyText";
 import { tokenProblem } from "./DnsRecords";
@@ -37,6 +38,8 @@ export function recordsMessage(domain: string, groups: RecordGroup[]): string {
 }
 
 export interface WebAddressActions {
+  /** Keeps your domain and the names under it, or (empty) that the lab goes on without one; false when it was not kept. */
+  onDomain: (domain: string, names: AddressNames) => Promise<boolean>;
   /** Keeps the code of one host; false when it was not kept (the page says why). */
   onCode: (host: string, code: string) => Promise<boolean>;
   onAnswer: (answer: "skip" | "verified") => Promise<void>;
@@ -48,13 +51,16 @@ export interface WebAddressActions {
 
 /**
  * The lab's web apps at your domain, as one task in the order it can be
- * done: Azure's addresses (the app), Perception's codes, your DNS, and
- * Verify in Perception. The codes are DNS records too, so they come before
+ * done: your domain, Azure's addresses (the app), Perception's codes, your
+ * DNS, and Verify in Perception. The codes are DNS records too, so they come before
  * the one visit to your DNS.
  */
-export function WebAddressCard({ found: task, problem, count, reading, hydrating, canContinue, opens, actions }: {
+export function WebAddressCard({ found: task, options, changing = false, onChanged, problem, count, reading, hydrating, canContinue, opens, actions }: {
   /** Null while it is read for the first time. */
-  found: WebAddresses | null; problem: string | null; count: number; reading: boolean;
+  found: WebAddresses | null; options: LabOptions;
+  /** You asked to name another domain, or one after all; `onChanged` when that is done or left. */
+  changing?: boolean; onChanged?: () => void;
+  problem: string | null; count: number; reading: boolean;
   /** A run is going: it goes on by itself once the records are there. */
   hydrating: boolean;
   /** Continue hydrating, at the top of the page, has steps to build. */
@@ -69,6 +75,18 @@ export function WebAddressCard({ found: task, problem, count, reading, hydrating
   if (!task) return <Card title={t("Connect your web apps to your domain")} chip={null} lead={problem ? null : t("Reading the addresses Azure gave your web apps…")}>{trouble}</Card>;
 
   const { domain, hosts, groups, phase } = task;
+  if (phase === "domain" || changing) return <Card title={t("Connect your web apps to your domain")} chip={count > 1 ? t("1 of {count} for you", { count }) : t("Your turn")}
+    lead={changing ? t("Name the domain for the web apps' addresses. The next Hydrate connects them.") : <T text="Name the domain for the web apps' addresses. {goes}" goes={<b>{hydrating ? t("The lab does not wait: it goes on being built.") : t("The lab does not wait for it.")}</b>} />}>
+    <Phases steps={[
+      { id: "domain", name: t("Domain"), hint: t("You enter it"), done: false },
+      { id: "azure", name: t("Azure addresses"), hint: t("After the domain"), done: false },
+      { id: "codes", name: t("Perception codes"), hint: t("You can skip it"), done: false },
+      { id: "dns", name: t("DNS records"), hint: t("One visit for all"), done: false },
+      { id: "verify", name: t("Verify"), hint: t("In Perception"), done: false },
+    ]} view="domain" hydrating={false} open={() => false} onOpen={() => {}} />
+    {trouble}
+    <Domain options={options} task={task} opens={opens} changing={changing} hydrating={hydrating} onDomain={actions.onDomain} onDone={onChanged} />
+  </Card>;
   const next = phase === "done" ? "dns" : phase;
   const view = chosen ?? next;
   const ready = groups.filter(group => group.ready).length;
@@ -76,28 +94,23 @@ export function WebAddressCard({ found: task, problem, count, reading, hydrating
   const there = found(records);
   const codes = hosts.filter(host => host.code).length;
   const allReady = ready === groups.length;
-  const steps: { id: "azure" | "codes" | "dns" | "verify"; name: string; hint: string; done: boolean }[] = [
+  const steps: PhaseStep[] = [
+    { id: "domain", name: t("Domain"), hint: domain, done: true },
     { id: "azure", name: t("Azure addresses"), hint: allReady ? t("Ready") : t("{ready} of {total} ready", { ready, total: groups.length }), done: allReady },
     { id: "codes", name: t("Perception codes"), hint: codes === 0 && phase !== "codes" ? t("Left out") : t("{done} of {total} pasted", { done: codes, total: hosts.length }), done: phase !== "codes" },
     { id: "dns", name: t("DNS records"), hint: phase === "codes" ? t("One visit for all") : t("{done} of {total} found", { done: there, total: records.length }), done: phase === "verify" },
     { id: "verify", name: t("Verify"), hint: t("In Perception"), done: false },
   ];
-  const lead = view === "codes" ? t("The apps run in Azure. Three short stops give them addresses at your domain: Perception, your DNS, and Perception once more.")
+  const lead = view === "codes" ? !allReady ? t("Azure gets the addresses ready meanwhile. Three short stops connect your domain: Perception, your DNS, and Perception once more.") : t("The apps run in Azure. Three short stops give them addresses at your domain: Perception, your DNS, and Perception once more.")
     : view === "dns" ? t("Everything for your DNS is here, in one list. Add it once; the app finds it by itself.")
     : hydrating ? t("All records are there. The lab goes on by itself, and Microsoft makes the certificates in the meantime.")
     : canContinue ? t("All records are there. Choose Continue hydrating at the top of the page to connect the addresses. The last click below does not have to wait for it.")
     : t("All records are there.");
   return <Card title={t("Connect your web apps to {domain}", { domain })} chip={view === "verify" ? t("Last click") : count > 1 ? t("1 of {count} for you", { count }) : t("Your turn")} lead={lead}>
-    <ol className="wa-phases">{steps.map((step, index) => {
-      const current = step.id === view;
+    <Phases steps={steps} view={view} hydrating={hydrating}
       // Back to the codes or the records at any time; on to the records once the codes are settled.
-      const open = !current && ((step.id === "codes") || (step.id === "dns" && phase !== "codes") || (step.id === "verify" && phase === "verify"));
-      const inner = <><span className="dot" aria-hidden="true">{step.done && !current ? <Icon name="check" size={14} /> : step.id === "azure" ? <Icon name="refresh" size={14} spin={hydrating} /> : index + 1}</span>
-        <span><strong>{step.name}</strong><small>{step.hint}</small></span></>;
-      return <li key={step.id} className={current ? "now" : step.done ? "done" : ""} aria-current={current ? "step" : undefined}>
-        {open ? <button type="button" onClick={() => setChosen(step.id === next ? null : step.id as "codes" | "dns")}>{inner}</button> : <div>{inner}</div>}
-      </li>;
-    })}</ol>
+      open={id => id === "codes" || (id === "dns" && phase !== "codes") || (id === "verify" && phase === "verify")}
+      onOpen={id => setChosen(id === next ? null : id as "codes" | "dns")} />
     {trouble}
     {view === "codes" && <Codes hosts={hosts} settled={phase !== "codes"} actions={actions} onEdit={() => setChosen("codes")} onNext={() => setChosen(null)} />}
     {view === "dns" && <Records task={task} there={there} total={records.length} allReady={allReady} reading={reading} hydrating={hydrating} actions={actions} />}
@@ -105,7 +118,82 @@ export function WebAddressCard({ found: task, problem, count, reading, hydrating
   </Card>;
 }
 
-function Card({ title, chip, lead, children }: { title: string; chip: string | null; lead: string | null; children: ReactNode }) {
+interface PhaseStep { id: "domain" | "azure" | "codes" | "dns" | "verify"; name: string; hint: string; done: boolean }
+
+function Phases({ steps, view, hydrating, open, onOpen }: { steps: PhaseStep[]; view: PhaseStep["id"]; hydrating: boolean; open: (id: PhaseStep["id"]) => boolean; onOpen: (id: PhaseStep["id"]) => void }) {
+  return <ol className="wa-phases">{steps.map((step, index) => {
+    const current = step.id === view;
+    const inner = <><span className="dot" aria-hidden="true">{step.done && !current ? <Icon name="check" size={14} /> : step.id === "azure" && hydrating ? <Icon name="refresh" size={14} spin /> : index + 1}</span>
+      <span><strong>{step.name}</strong><small>{step.hint}</small></span></>;
+    return <li key={step.id} className={current ? "now" : step.done ? "done" : ""} aria-current={current ? "step" : undefined}>
+      {!current && open(step.id) ? <button type="button" onClick={() => onOpen(step.id)}>{inner}</button> : <div>{inner}</div>}
+    </li>;
+  })}</ol>;
+}
+
+/** What needs no domain and is built when you go on without one: turning its option off leaves it. */
+export const builtAlready = (options: LabOptions, opens: (step: string) => boolean) => [
+  ...((options.dvwa || options.webgoat) && opens("targets-network") ? [t("the isolated network of DVWA and WebGoat")] : []),
+  ...(options.easm && opens("easm-workspace") ? [t("the Defender EASM workspace")] : []),
+];
+
+/** Your domain, the names the apps get under it, and what waits for it. */
+export function Domain({ options, task, opens, changing, hydrating, onDomain, onDone }: { options: LabOptions; task: Pick<WebAddresses, "waiting" | "steps">; /** Whether a step of the plan is done. */ opens: (step: string) => boolean; changing: boolean; hydrating: boolean; onDomain: WebAddressActions["onDomain"]; onDone?: () => void }) {
+  const [domain, setDomain] = useState(options.juiceDomain ?? "");
+  const [names, setNames] = useState<AddressNames>({});
+  const [naming, setNaming] = useState(false);
+  // Without a domain some apps are turned off: that is asked once more.
+  const [asking, setAsking] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const typed = domain.trim();
+  // The names stay in view before you type: as they would be at contoso.com.
+  const shown = withDomain(options, typed || "contoso.com", names);
+  const problems = typed ? addressProblems(shown) : [];
+  const apps: { host: string; app: string }[] = [
+    { host: juiceHostName(shown), app: t(APP_NAMES.juice) },
+    ...(options.juiceWaf ? [{ host: juiceWafHostName(shown), app: t(APP_NAMES.waf) }] : []),
+    ...(options.dvwa ? [{ host: `dvwa.${targetsZone(shown)}`, app: "DVWA" }] : []),
+    ...(options.webgoat ? [{ host: `webgoat.${targetsZone(shown)}`, app: "WebGoat" }] : []),
+  ];
+  const off = [...(options.juiceWaf ? [t(APP_NAMES.waf)] : []), ...(options.dvwa ? ["DVWA"] : []), ...(options.webgoat ? ["WebGoat"] : []), ...(options.easm ? ["Defender EASM"] : [])];
+  const built = builtAlready(options, opens);
+  async function save(value: string) {
+    setSaving(true);
+    const kept = await onDomain(value, value ? names : {});
+    setSaving(false);
+    setAsking(false);
+    if (kept) onDone?.();
+  }
+  const without = () => off.length > 0 ? setAsking(true) : void save("");
+  const name = (label: string, key: keyof AddressNames, usual: string) => <label className="field">{label}<input value={names[key] ?? usual} onChange={event => setNames({ ...names, [key]: event.target.value.trim().toLowerCase() })} spellCheck={false} autoComplete="off" disabled={saving} /></label>;
+  return <form className="wa-domain" onSubmit={event => { event.preventDefault(); if (typed && !problems.length && !saving) void save(typed); }}>
+    <label className="field">{t("Your domain")}<input value={domain} onChange={event => setDomain(event.target.value.trim().toLowerCase())} placeholder="contoso.com" spellCheck={false} autoComplete="off" disabled={saving} aria-invalid={problems.length > 0} />
+      <KeyText as="span" className="field-hint">{t("A domain whose DNS you can change yourself. It can be anywhere: Cloudflare, GoDaddy, Azure DNS or another provider.")}</KeyText></label>
+    {problems.map(problem => <KeyText key={problem} className="dns-note" role="status">{problem}</KeyText>)}
+    <div className={`wa-box wa-names${typed ? "" : " example"}`} aria-label={typed ? t("The addresses of your web apps") : t("How the addresses will look")}>{apps.map(({ host, app }) => <div key={app}><b>{host}</b><span className="faint">{app}</span></div>)}</div>
+    {naming && <div className="field-row">
+      {name(t("Juice Shop's name"), "juice", shown.juiceHost ?? "")}
+      {options.juiceWaf && name(t("Name behind the firewall (WAF)"), "waf", juiceWafLabel(shown))}
+      {(options.dvwa || options.webgoat) && name(t("Name above DVWA and WebGoat"), "targets", targetsLabel(shown))}
+    </div>}
+    {asking ? <div className="callout turn" role="alertdialog" aria-label={t("Go on without a domain")}><Icon name="info" size={16} /><div><strong>{t("Go on without a domain?")}</strong>
+      <KeyText>{t("Juice Shop then opens at its Azure address only. This is turned off, because it needs a domain: {apps}. You can turn it on again in Lab options later.", { apps: off.join(", ") })}</KeyText>
+      {built.length > 0 && <KeyText>{t("Built already: {built}. This stays and keeps costing money until Save cost or Dehydrate lab removes it.", { built: built.join(", ") })}</KeyText>}
+      <button type="button" className="button small" onClick={() => void save("")} disabled={saving}>{t("Go on without a domain")}</button>
+      <button type="button" className="button small ghost" onClick={() => setAsking(false)} disabled={saving}>{t("Cancel")}</button></div></div>
+      : <div className="wa-foot">
+        <button type="submit" className="button primary" disabled={!typed || problems.length > 0 || saving}>{saving && <Icon name="refresh" size={14} spin />}{t("Use these addresses")}</button>
+        {!naming && <button type="button" className="button" onClick={() => setNaming(true)} disabled={saving}>{t("Change the names")}</button>}
+        {changing ? <button type="button" className="button ghost" onClick={onDone} disabled={saving}>{t("Cancel")}</button>
+          : <button type="button" className="button ghost" onClick={without} disabled={saving}>{t("Go on without a domain")}</button>}
+      </div>}
+    {!changing && task.waiting > 0 && <div className="callout turn"><Icon name="hourglass" size={16} /><div><strong>{t("{waiting} of {steps} steps wait for the domain", { waiting: task.waiting, steps: task.steps })}</strong>
+      <KeyText>{hydrating ? t("Only what needs your web apps' addresses waits. The other {others} steps go on, and once you enter the domain the app builds the ones that waited too.", { others: task.steps - task.waiting })
+        : t("Only what needs your web apps' addresses waits. Hydrate builds the other {others} steps also without the domain.", { others: task.steps - task.waiting })}</KeyText></div></div>}
+  </form>;
+}
+
+function Card({ title, chip, lead, children }: { title: string; chip: string | null; lead: ReactNode; children: ReactNode }) {
   return <section className="your-turn web-addresses" aria-labelledby="web-addresses-title">
     <header><Icon name="globe" size={26} /><div><h2 id="web-addresses-title">{title}</h2></div>{chip && <span className="chip turn">{chip}</span>}</header>
     {lead && <p className="wa-lead">{lead}</p>}

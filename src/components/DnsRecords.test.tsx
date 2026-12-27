@@ -45,7 +45,7 @@ describe("Juice Shop behind Azure WAF", () => {
     expect(juiceWafProblems({ ...juice, juiceWaf: true })).toEqual([]);
     expect(juiceWafProblems({ ...juice, juiceWaf: true, juiceWafHost: "shop-waf", juiceWafTier: "premium", juiceWafToken: "abc-123" })).toEqual([]);
     expect(juiceWafProblems({ ...options, juiceWaf: true }).length, "needs Juice Shop").toBeGreaterThan(0);
-    expect(juiceWafProblems({ ...juice, juiceDomain: "", juiceWaf: true }).length, "needs the domain").toBeGreaterThan(0);
+    expect(juiceWafProblems({ ...juice, juiceDomain: "", juiceHost: "", juiceWaf: true }), "the domain can come later").toEqual([]);
     expect(juiceWafProblems({ ...juice, juiceWaf: true, juiceWafHost: "juice" }).length, "not Juice Shop's own host name").toBeGreaterThan(0);
     expect(juiceWafProblems({ ...juice, juiceWaf: true, juiceWafHost: "a.b" }).length).toBeGreaterThan(0);
     expect(juiceWafProblems({ ...juice, juiceWaf: true, juiceWafTier: "classic" }).length).toBeGreaterThan(0);

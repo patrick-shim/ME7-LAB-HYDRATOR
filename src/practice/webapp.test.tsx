@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
-import { PlainHosts, WebAppPage, free, newHosts, runTone, unproven, waitsForDns, working } from "./WebAppPage";
+import { OtherTool, PlainHosts, WebAppPage, free, newHosts, runTone, unproven, waitsForDns, working } from "./WebAppPage";
 import { OwnerSteps, stepsDone } from "./OwnerSteps";
-import { optionProblems } from "../lab-options";
+import { optionProblems, toolAddressProblem } from "../lab-options";
 import type { ExposureHost, ExposureView, LabProfile, PerceptionRun } from "../types";
 
 const run = (status: string): PerceptionRun => ({ id: "s", name: "Run web pen test", status, statusDetail: "", created: "", modified: "", holds: status === "running" });
@@ -84,13 +84,13 @@ describe("Web app attack and defense", () => {
 
   it("without a domain, says that Perception needs one instead of naming a host that is not there", () => {
     const html = page({ juiceShop: true }, true);
-    expect(html).toContain("Enter your domain for Juice Shop in Lab options");
+    expect(html).toContain("Enter your domain on the Hydrate page.");
     expect(html).not.toContain("a host name from above");
   });
 
   it("says the WAF's host is ready only once Front Door is built", () => {
     const apps = (options: object, rows: object[], outcome = null) => renderToStaticMarkup(<PlainHosts lab={{ labId: "abc", options: { juiceShop: true, juiceDomain: "contoso.com", juiceHost: "juice", ...options } } as unknown as LabProfile} state={{ tone: "ok", text: "Ready" }}
-      exposure={{ view: { hosts: rows } as unknown as ExposureView, busy: null, reading: false, outcome, run: async () => {} }} />);
+      exposure={{ view: { hosts: rows } as unknown as ExposureView, busy: null, reading: false, outcome, run: async () => {}, own: async () => {} }} />);
     // Without EASM, an app can be stopped too, also one turned off in Lab options that still runs.
     expect(apps({ dvwa: true }, [])).toContain("dvwa.lab.contoso.com");
     expect(apps({ dvwa: true }, [])).not.toContain("Stop");
@@ -105,6 +105,19 @@ describe("Web app attack and defense", () => {
     expect(hosts()).not.toContain("Not built yet");
   });
 
+  it("takes Perception's code and another tool's address without Lab options", () => {
+    const app = (code: string) => renderToStaticMarkup(<PlainHosts lab={{ labId: "abc", options: { juiceShop: true, dvwa: true, dvwaToken: code, juiceDomain: "contoso.com", juiceHost: "juice" } } as unknown as LabProfile} state={{ tone: "ok", text: "Ready" }}
+      exposure={{ view: { hosts: [{ host: "dvwa.lab.contoso.com", origin: "dvwa" }] } as unknown as ExposureView, busy: null, reading: false, outcome: null, run: async () => {}, own: async () => {} }} />);
+    expect(app("")).toContain("Enter the code");
+    expect(app("code-1")).not.toContain("No Perception code");
+    const tool = (address: string) => renderToStaticMarkup(<OtherTool address={address} exposure={{ busy: null, reading: false, outcome: null, letToolIn: async () => {} }} />);
+    expect(tool("")).toContain("Not allowed");
+    expect(tool("20.1.2.3")).toContain("20.1.2.3 allowed");
+    expect(tool("20.1.2.3")).toContain("Allow nobody");
+    expect([toolAddressProblem(""), toolAddressProblem("20.1.2.3")]).toEqual([null, null]);
+    expect(toolAddressProblem("10.0.0.4")).toContain("public IPv4");
+  });
+
   it("asks for the token of the lab's own hosts, and shows a record to add only where the app cannot write it", () => {
     const steps = (origin: string) => renderToStaticMarkup(<OwnerSteps row={{ host: "a.contoso.com", origin, owner: "missing", record: { kind: "TXT", name: "_msft-verify.a", fqdn: "_msft-verify.a.contoso.com", value: "", required: true, status: "waiting", seen: [], note: "" } } as unknown as ExposureHost}
       held={false} saving={false} reading={false} verified={false} onSave={() => {}} onRead={() => {}} onVerified={() => {}} onStart={() => {}} onError={() => {}} />);
@@ -116,10 +129,10 @@ describe("Web app attack and defense", () => {
     expect(steps("found")).toContain("_msft-verify.a.contoso.com");
   });
 
-  it("needs Juice Shop with a domain, like the engine", () => {
+  it("needs Juice Shop, like the engine; its domain can come later", () => {
     const base = { personas: ["a"], budgetUsd: 100, shutdownTime: "1900", timeZone: "UTC", includeVm: false } as never;
     const problems = (extra: object) => optionProblems({ ...(base as object), ...extra } as never);
     expect(problems({ easm: true }).some(p => p.includes("Defender EASM"))).toBe(true);
-    expect(problems({ easm: true, juiceShop: true, juiceDomain: "contoso.com", juiceHost: "juice" }).some(p => p.includes("Defender EASM"))).toBe(false);
+    expect(problems({ easm: true, juiceShop: true }).some(p => p.includes("Defender EASM"))).toBe(false);
   });
 });

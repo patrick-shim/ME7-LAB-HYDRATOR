@@ -96,11 +96,13 @@ The check reads the agents' sign-in records of the last 7 days in the lab's work
 
 ## Your web apps at your domain: one card, three stops
 
-In the app: the card **Connect your web apps to your domain** on the Hydrate page. It comes up when Juice Shop has a domain and host name in Lab options, and covers Juice Shop, Juice Shop behind the WAF, DVWA and WebGoat, whichever the lab has. In the list of steps it stands for up to three: Juice Shop's DNS records, those of Juice Shop behind the WAF, and those of DVWA and WebGoat.
+In the app: the card **Connect your web apps to your domain** on the Hydrate page. It comes up when the lab has Juice Shop, and covers Juice Shop, Juice Shop behind the WAF, DVWA and WebGoat, whichever the lab has. In the list of steps it stands for up to three: Juice Shop's DNS records, those of Juice Shop behind the WAF, and those of DVWA and WebGoat.
 
 The card goes in the order the work can be done, so you visit Perception twice and your DNS once.
 
-1. **Azure addresses.** The app gets them. While a value is missing the card says so: wait for it, and you add everything in one visit.
+First it asks for **your domain**. Enter it at any time, also while Hydrate runs: only the steps that need the domain wait (up to 9 of 62), and the run that is going builds them once you have entered it. The card shows the address each app gets, and **Change the names** changes them. **Go on without a domain** turns off what needs one (Juice Shop behind the WAF, DVWA, WebGoat and Defender EASM); Juice Shop then opens at its Azure address.
+
+1. **Azure addresses.** The app gets them. While a value is missing the card says so: wait for it, and you add everything in one visit. You can fetch the codes of the next stop meanwhile.
 2. **Perception codes** (only for Perception's pen test). Choose **Open the Defender portal** and open **Perception** > **Agents** > **Web App Pen Test Agent** > **Approved targets**. For each address choose **Add**, enter it (**Copy** beside it), choose **No subdomains** and **Save**. Copy its code under **Verification token** and paste it in the card, which keeps it at once. Without the pen test, choose **Skip, I don't use the pen test**.
 3. **DNS records.** The card looks up who keeps your domain's DNS and shows what fits. If it is wrong or could not tell, the button beside it changes that.
    - **At Cloudflare:** choose **Save file**, then **Open Cloudflare DNS**, choose your domain and **Import and Export**, and select the file under **Import DNS records**. The file keeps the CNAME records at **DNS only**. To add records by hand instead, open an address below.
@@ -112,11 +114,13 @@ Good to know:
 
 - A record that is there with another value opens by itself in the card, with what to change.
 - A **CAA** row appears when your domain allows only some certificate authorities and DigiCert, which issues the free certificates, is not one of them. Add one more CAA record as the row says (flags `0`, tag `issue`, which Cloudflare calls **Only allow specific hostnames**, value `digicert.com`) and keep the ones you have.
-- The four **NS** records hand one name of your domain, such as `lab.contoso.com`, to the lab's DNS zone in Azure, where the app writes every record of DVWA and WebGoat. If your domain already has records under that name, choose another **Name for their host names** in Lab options first: once the NS records are there, the old ones are no longer found.
+- The four **NS** records hand one name of your domain, such as `lab.contoso.com`, to the lab's DNS zone in Azure, where the app writes every record of DVWA and WebGoat. If your domain already has records under that name, choose another name under **Change the names** first: once the NS records are there, the old ones are no longer found.
 
 **Done when:** every record is found. The app looks every 20 seconds. A run that is still going goes on by itself; after the run has ended, choose **Continue hydrating**. Juice Shop then gets its certificate in 5 to 15 minutes, Juice Shop behind the WAF in up to an hour. Until then the address does not open in a browser; a connection error such as ERR_CONNECTION_RESET is expected.
 
 The records stay right after Dehydrate and the next Hydrate while the Juice Shop home is kept (Dehydrate's default). When a Dehydrate removes the home, it lists the records for you to remove. Remove the NS records then: records that point at a DNS zone that is gone could let someone else answer for the name.
+
+To use another domain later, or one after all, open the step **Add Juice Shop's DNS records at your DNS provider** in the list while nothing runs, and choose **Use another domain** or **Use a domain of mine**.
 
 From the command line: `web-addresses` (see [the command line guide](cli.md)).
 

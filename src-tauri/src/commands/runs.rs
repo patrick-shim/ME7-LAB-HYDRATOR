@@ -162,7 +162,8 @@ pub(super) async fn run_steps(lab_id: &str, selected: &[String], app: &tauri::Ap
     // Stop ends this run's waits too.
     let api = engine_api(state, &lab_id, true).stoppable();
     forget_left(&lab_id);
-    let result = engine::hydrate(&lab, &api, &state.journal, &engine::steps::catalog(), selected, |update: StepUpdate| {
+    let saved = || state.profiles.get(&lab_id).ok().and_then(|profile| profile.options);
+    let result = engine::hydrate_asking(&lab, &saved, &api, &state.journal, &engine::steps::catalog(), selected, |update: StepUpdate| {
         activitylog::write(&lab_id, "step", &update.step_id, &format!("{:?}: {}", update.state, update.message));
         note_left(&lab_id, &update);
         let _ = app.emit("lab-progress", shown(update));

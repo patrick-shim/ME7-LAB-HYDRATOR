@@ -5,7 +5,7 @@ use super::output::{juice_lines, print, print_queries, steps_json, web_address_l
 use super::sign_in::save_rotated;
 use crate::engine;
 use crate::engine::threat_articles::StartOn;
-use crate::engine::web_addresses::Phase;
+use crate::engine::web_addresses::{Names, Phase};
 use crate::AppState;
 use serde_json::{json, Value};
 
@@ -44,6 +44,17 @@ pub(super) fn status(state: &AppState, id: String) -> Result<(), String> {
 /// `cli web-addresses`: the lab's web apps at your domain as one task, as
 /// the Hydrate page shows it.
 pub(super) async fn web_addresses(state: &AppState, args: &Args, id: String) -> Result<(), String> {
+    if let Some(domain) = args.value("domain") {
+        let name = |flag: &str| args.value(flag).map(str::to_owned);
+        let names = Names { juice: name("juice-host"), waf: name("juice-waf-host"), targets: name("targets-name") };
+        let domain = if domain.trim().eq_ignore_ascii_case("none") { "" } else { domain };
+        crate::save_web_address_domain_for(state, &id, domain, &names)?;
+        println!("{}", if domain.is_empty() { "Saved: the lab goes on without a domain." } else { "Saved the domain. A Hydrate that is running builds the steps that waited for it; otherwise run hydrate --yes." });
+        let built = if domain.is_empty() { crate::engine::web_addresses::built_already(&state.journal, &id)? } else { vec![] };
+        if !built.is_empty() {
+            println!("NOTE Built already: {}. This stays and keeps costing money until save-cost or dehydrate removes it.", built.join(", "));
+        }
+    }
     if let Some(host) = args.value("host") {
         let saved = crate::save_web_address_code_for(state, &id, host, args.require("token")?).await;
         save_rotated(state, &id).await?;
@@ -86,19 +97,19 @@ pub(super) async fn juice_dns(state: &AppState, args: &Args, id: String) -> Resu
     let (dns, off, ready): (&dyn engine::Step, _, _) = if args.flag("targets") {
         (
             &engine::targets::TargetsDns,
-            "DVWA and WebGoat are off in Lab options, or their DNS zone is not made yet. Turn them on: options --juice on --juice-domain <your domain> --juice-host <name> --dvwa on --webgoat on; then hydrate --yes makes the zone.",
+            "DVWA and WebGoat are off in Lab options, or their DNS zone is not made yet. Turn them on: options --juice on --dvwa on --webgoat on; then web-addresses --domain <your domain>, and hydrate --yes makes the zone.",
             "READY: the NS records are there. Continue hydrating (hydrate --yes) builds the apps and writes their other DNS records itself.",
         )
     } else if args.flag("waf") {
         (
             &engine::juice_waf::JuiceWafDns,
-            "Juice Shop behind Azure WAF is off in Lab options. Turn it on: options --juice on --juice-domain <your domain> --juice-host <name> --juice-waf on.",
+            "Juice Shop behind Azure WAF is off in Lab options. Turn it on: options --juice on --juice-waf on; then web-addresses --domain <your domain>.",
             "READY: the required records are there. Continue hydrating (hydrate --yes, or retry --step juice-waf-domain) waits for Front Door's certificate, from a few minutes up to an hour; the host name opens in a browser only once that step is done.",
         )
     } else {
         (
             &engine::juice::JuiceDns,
-            "No Juice Shop host name in Lab options. Set one: options --juice on --juice-domain <your domain> --juice-host <name>.",
+            "The lab has no domain yet. Turn Juice Shop on (options --juice on), then: web-addresses --domain <your domain>.",
             "READY: the required records are there. Continue hydrating (hydrate --yes, or retry --step juice-domain) connects the host name and gets its certificate, usually 5 to 15 minutes; the host name opens in a browser only once that step is done.",
         )
     };
@@ -187,6 +198,11 @@ pub(super) async fn exposure(state: &AppState, args: &Args, id: String) -> Resul
             save_rotated(state, &id).await?;
             println!("{}", proof?.message());
         }
+        Some("tool-address") => {
+            let done = crate::let_tool_in_for(state, &id, tool_address(args.require("address")?)).await;
+            save_rotated(state, &id).await?;
+            println!("{}", done?.message);
+        }
         Some(action) => {
             if engine::exposure::starts_a_session(action) && !args.flag("yes") {
                 return Err(engine::exposure::needs_yes(action));
@@ -197,6 +213,11 @@ pub(super) async fn exposure(state: &AppState, args: &Args, id: String) -> Resul
         }
     }
     Ok(())
+}
+
+/// The pen test tool's address as typed; none clears it.
+fn tool_address(value: &str) -> &str {
+    if value.trim().eq_ignore_ascii_case("none") { "" } else { value }
 }
 
 /// `cli threat-article`: the newest one; --yes starts the playbook on it.

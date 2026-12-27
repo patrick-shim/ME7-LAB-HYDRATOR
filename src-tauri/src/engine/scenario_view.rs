@@ -410,7 +410,7 @@ impl<'a> Facts<'a> {
 
     /// What a playbook waits for that needs Juice Shop at your host name.
     fn needs_juice(&self) -> Ready {
-        waiting(if self.options.juice_shop { "Waits for Juice Shop's domain on Hydrate (Add Juice Shop's DNS records at your DNS provider)." } else { "Turn on Juice Shop with your own domain in Lab options." })
+        waiting(if self.options.juice_shop { "Waits for Juice Shop's domain on Hydrate (Add Juice Shop's DNS records at your DNS provider)." } else { "Turn on Juice Shop in Lab options." })
     }
 
     fn web_pen_test(&self) -> Ready {

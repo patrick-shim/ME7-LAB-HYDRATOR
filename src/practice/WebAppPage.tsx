@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { tokenProblem } from "../components/DnsRecords";
 import { invoke } from "@tauri-apps/api/core";
 import { dateLocale, t, tx } from "../i18n";
 import { useOneRead } from "../one-read";
@@ -7,7 +8,7 @@ import { KeyText } from "../components/KeyText";
 import { OwnerSteps } from "./OwnerSteps";
 import { NeedSignIn, ReadProblem } from "../components/PageParts";
 import { Confirm, NotBuilt, OptionOff, Part, PracticeHeading, Row, StateChip, type PracticeProps } from "../components/Practice";
-import { juiceHostName, juiceWafHostName, targetsZone } from "../lab-options";
+import { juiceHostName, juiceWafHostName, targetsZone, toolAddressProblem } from "../lab-options";
 import { type RunOperation } from "../lab-view";
 import { useLabStatus, useScenario } from "../lab-reads";
 import { sessionPage } from "../threat-articles";
@@ -98,7 +99,7 @@ export function newHosts(hosts: ExposureHost[]): ExposureHost[] {
   return hosts.filter(h => h.origin === "found" && !h.lastRun);
 }
 
-type Action = Test | "own" | "discover" | "set-aside" | "stop" | "start";
+type Action = Test | "own" | "tool" | "discover" | "set-aside" | "stop" | "start";
 
 /** How the last action ended; said beside the button that started it. */
 interface Outcome { action: Action; text: string; failed: boolean }
@@ -181,6 +182,12 @@ function useExposure(lab: LabProfile, on: boolean, locked: boolean, onLab: (lab:
     onLab(proof.lab);
     return { text: tx(proof.message), failed: !proof.ready };
   });
+  /** Lets DVWA and WebGoat connect to the one address of another pen test tool, or (empty) to none. */
+  const letToolIn = (address: string) => act("tool", async () => {
+    const done = await invoke<{ lab: LabProfile; message: string }>("let_tool_in", { labId: lab.labId, address });
+    onLab(done.lab);
+    return tx(done.message);
+  });
   /** Stops DVWA or WebGoat, or starts it again. */
   const run = (action: "stop" | "start", host: string) => act(action, async () => {
     await call(action, host);
@@ -197,7 +204,7 @@ function useExposure(lab: LabProfile, on: boolean, locked: boolean, onLab: (lab:
       return t("Perception started a pen test on both hosts. In a few minutes each shows its test plan in the Defender portal, under Perception > Sessions: approve both and the tests begin. When both are done, compare their reports: what only {open} shows is what the WAF stops.", { open: openHost });
     }, reason => started.length > 0 ? t("The pen test on {host} started; the one on {other} did not: {reason}", { host: started[0], other: openHost, reason }) : reason);
   };
-  return { view, busy, reading, unread, outcome, read, discover, setAside, own, penTest, protect, testBoth, run };
+  return { view, busy, reading, unread, outcome, read, discover, setAside, own, penTest, protect, testBoth, run, letToolIn };
 }
 
 type Exposure = ReturnType<typeof useExposure>;
@@ -231,13 +238,14 @@ export function WebAppPage({ lab, signedIn, operation, locked, why, runOperation
     <Part name="ready">
       {easm ? signedIn ? <Hosts exposure={exposure} locked={locked} why={why} onPrepare={prepare} onHydrate={onHydrate} onError={onError} /> : <KeyText className="panel-copy">{t("Sign in on Connect to see what Defender EASM found.")}</KeyText>
         : <PlainHosts lab={lab} state={practiceState("webapp", lab, status, scenario)} waf={scenario ? !!waf : undefined} exposure={exposure} locked={locked} why={why} />}
+      {(lab.options.dvwa || lab.options.webgoat) && <OtherTool address={lab.options.targetsCallback ?? ""} exposure={exposure} locked={locked} why={why} />}
     </Part>
     <Part name="try" beta={["Perception playbooks"]}>
       {easm ? <Tests exposure={exposure} locked={locked} why={why} picked={picked} onPick={setPicked} onPrepare={prepare} onOptions={onOptions} onError={onError} hasWaf={!!lab.options.juiceWaf} />
         : !juiceHostName(lab.options)
-        ? <OptionOff text={t("Perception tests a web app only at a host name you own. Enter your domain for Juice Shop in Lab options, then choose Continue hydrating on Hydrate.")} onOptions={onOptions} />
+        ? <NeedDomain onHydrate={onHydrate} />
         : <>
-          <KeyText className="panel-copy">{t("Start Run web pen test or Protect web app on Perception playbooks. Perception tests a host name only after you verify it: in Perception > Approved targets, add it, put the token it shows in a _msft-verify TXT record at your DNS provider, then choose Verify.")}{targetsZone(lab.options) && <> {t("For DVWA and WebGoat, paste the token in Lab options and choose Continue hydrating: the app writes that record itself.")}</>}</KeyText>
+          <KeyText className="panel-copy">{t("Start Run web pen test or Protect web app on Perception playbooks. Perception tests a host name only after you verify it: in Perception > Approved targets, add it, put the token it shows in a _msft-verify TXT record at your DNS provider, then choose Verify.")}{targetsZone(lab.options) && <> {t("For DVWA and WebGoat, choose Enter the code above and paste the token: the app writes that record itself.")}</>}</KeyText>
           <OptionOff text={t("With the Defender EASM option on, this page starts them for you and follows each run.")} onOptions={onOptions} />
         </>}
     </Part>
@@ -245,8 +253,14 @@ export function WebAppPage({ lab, signedIn, operation, locked, why, runOperation
   </>;
 }
 
+/** Perception tests nothing at Azure's own address: the way to the Hydrate page, which asks for your domain. */
+function NeedDomain({ onHydrate }: { onHydrate: () => void }) {
+  return <div className="notice turn"><Icon name="hand" size={17} /><KeyText as="div">{t("Perception tests a web app only at a host name you own. Enter your domain on the Hydrate page.")}{" "}
+    <button className="button small" onClick={onHydrate}>{t("Open Hydrate")}</button></KeyText></div>;
+}
+
 /** The lab's web apps by their host names, for a lab without Defender EASM. */
-export function PlainHosts({ lab, state, waf, exposure, locked, why }: { lab: LabProfile; state: PracticeState; /** Front Door with the WAF is built; undefined until the lab's record was read. */ waf?: boolean; exposure?: Pick<Exposure, "view" | "busy" | "reading" | "outcome" | "run">; locked?: boolean; why?: string }) {
+export function PlainHosts({ lab, state, waf, exposure, locked, why }: { lab: LabProfile; state: PracticeState; /** Front Door with the WAF is built; undefined until the lab's record was read. */ waf?: boolean; exposure?: Pick<Exposure, "view" | "busy" | "reading" | "outcome" | "run" | "own">; locked?: boolean; why?: string }) {
   const options = lab.options!;
   const view = exposure?.view;
   // Also one turned off in Lab options that still runs.
@@ -254,12 +268,55 @@ export function PlainHosts({ lab, state, waf, exposure, locked, why }: { lab: La
   return <>
     <Row title={juiceHostName(options) || t("Juice Shop")} text={t("Juice Shop, no WAF")}><StateChip state={state} /></Row>
     {options.juiceWaf && <Row title={juiceWafHostName(options)} text={t("Azure Front Door with WAF")}>{waf !== undefined && <StateChip state={waf ? { tone: "ok", text: t("Ready") } : { tone: "turn", text: t("Not built yet") }} />}</Row>}
-    {apps.map(({ app, row }) => <Row key={app} title={`${app}.${targetsZone(options)}`} text={originText(app)}>
-      {row && <><StateChip state={row.stopped ? { tone: "off", text: t("Stopped") } : { tone: "ok", text: t("Ready") }} />
-        <StopOrStart row={row} exposure={exposure!} locked={locked} why={why} /></>}
-    </Row>)}
-    <Said outcome={exposure?.outcome ?? null} by={["stop", "start"]} />
+    {apps.map(({ app, row }) => <PlainTarget key={app} app={app} name={row?.host ?? (targetsZone(options) ? `${app}.${targetsZone(options)}` : app === "dvwa" ? "DVWA" : "WebGoat")} row={row} code={options[`${app}Token`] ?? ""} exposure={exposure} locked={locked} why={why} />)}
+    <Said outcome={exposure?.outcome ?? null} by={["stop", "start", "own"]} />
   </>;
+}
+
+/** DVWA or WebGoat for a lab without Defender EASM: whether it runs, and Perception's code for it. */
+function PlainTarget({ app, name, row, code, exposure, locked, why }: { app: "dvwa" | "webgoat"; name: string; row?: ExposureHost; code: string; exposure?: Pick<Exposure, "busy" | "reading" | "run" | "own">; locked?: boolean; why?: string }) {
+  const [asking, setAsking] = useState(false);
+  const held = locked || !!exposure?.busy || !!exposure?.reading;
+  return <>
+    <Row title={name} text={originText(app)}>
+      {row && <StateChip state={row.stopped ? { tone: "off", text: t("Stopped") } : { tone: "ok", text: t("Ready") }} />}
+      {row && !code && <span className="chip turn"><Icon name="key" size={12} />{t("No Perception code")}</span>}
+      {row && !code && !asking && <button className="button small" onClick={() => setAsking(true)} disabled={held} title={why}>{t("Enter the code")}</button>}
+      {row && exposure && <StopOrStart row={row} exposure={exposure} locked={locked} why={why} />}
+    </Row>
+    {row && !code && asking && <OneField label={t("Perception's code for {host}", { host: name })} button={t("Save and write the record")} held={held} saving={exposure?.busy === "own"} problem={tokenProblem}
+      hint={t("In the Defender portal, open Perception > Agents > Web App Pen Test Agent > Approved targets. Choose Add, enter {host}, choose No subdomains, then Save. Copy its code under Verification token and paste it here: the app writes the DNS record itself.", { host: name })}
+      onSave={value => exposure!.own(name, value)} onCancel={() => setAsking(false)} />}
+  </>;
+}
+
+/** Whether DVWA and WebGoat may connect back to a pen test tool that is not Perception. */
+export function OtherTool({ address, exposure, locked, why }: { address: string; exposure: Pick<Exposure, "busy" | "reading" | "outcome" | "letToolIn">; locked?: boolean; why?: string }) {
+  const [asking, setAsking] = useState(false);
+  const held = locked || !!exposure.busy || exposure.reading;
+  const save = async (value: string) => { await exposure.letToolIn(value); setAsking(false); };
+  return <>
+    <Row title={t("Let another pen test tool be called back")} text={t("Needed only when an app has to connect back to the tool, as with a reverse shell. Only the tool's one public IPv4 address is let through.")}>
+      <span className={address ? "chip ok" : "chip"}>{address ? t("{address} allowed", { address }) : t("Not allowed")}</span>
+      {!asking && <button className="button small" onClick={() => setAsking(true)} disabled={held} title={why}>{address ? t("Change the address") : t("Enter the address")}</button>}
+      {address && !asking && <button className="button small ghost" onClick={() => void save("")} disabled={held} title={why}>{t("Allow nobody")}</button>}
+    </Row>
+    {asking && <OneField label={t("The tool's public IPv4 address")} button={t("Allow this address")} held={held} saving={exposure.busy === "tool"} problem={toolAddressProblem} onSave={save} onCancel={() => setAsking(false)} />}
+    <Said outcome={exposure.outcome} by={["tool"]} />
+  </>;
+}
+
+/** One value to enter under a row. */
+function OneField({ label, hint, button, held, saving, problem, onSave, onCancel }: { label: string; hint?: string; button: string; held: boolean; saving: boolean; problem: (value: string) => string | null; onSave: (value: string) => Promise<void>; onCancel: () => void }) {
+  const [value, setValue] = useState("");
+  const wrong = problem(value);
+  const submit = (event: FormEvent) => { event.preventDefault(); if (value.trim() && !wrong && !held) void onSave(value.trim()); };
+  return <form className="dns-token" onSubmit={submit}>
+    <label className="field">{label}<input value={value} onChange={event => setValue(event.target.value)} spellCheck={false} autoComplete="off" autoFocus disabled={saving} aria-invalid={!!wrong} />
+      {(wrong || hint) && <KeyText as="span" className="field-hint">{wrong || hint}</KeyText>}</label>
+    <button className="button small primary" type="submit" disabled={held || !value.trim() || !!wrong}><Icon name={saving ? "refresh" : "check"} size={13} spin={saving} />{button}</button>
+    <button className="button small ghost" type="button" onClick={onCancel} disabled={saving}>{t("Cancel")}</button>
+  </form>;
 }
 
 /** Stops DVWA or WebGoat, or starts it again. */

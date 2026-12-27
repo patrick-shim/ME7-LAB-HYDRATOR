@@ -228,7 +228,7 @@ pub(crate) async fn exposure_view_for(state: &AppState, lab_id: &str) -> Result<
         // DVWA and WebGoat run, stop and start without it.
         let hosts = engine::exposure::targets_only(&api, &lab).await;
         if hosts.is_empty() {
-            return Err("Turn on Defender EASM in Lab options first (it needs Juice Shop with your domain), then choose Continue hydrating.".into());
+            return Err("Turn on Defender EASM in Lab options first (it needs Juice Shop), then choose Continue hydrating.".into());
         }
         return Ok(engine::exposure::ExposureView { hosts, ..Default::default() });
     }
@@ -255,7 +255,7 @@ pub(crate) async fn exposure_action_for(state: &AppState, lab_id: &str, action: 
         return Ok(serde_json::json!({ "message": said }));
     }
     if !engine::easm::chosen(&lab.options) {
-        return Err("Turn on Defender EASM in Lab options first (it needs Juice Shop with your domain), then choose Continue hydrating.".into());
+        return Err("Turn on Defender EASM in Lab options first (it needs Juice Shop), then choose Continue hydrating.".into());
     }
     let recorded = state.journal.output(lab_id, engine::easm::ENDPOINT_KEY)?;
     let endpoint = || async {
@@ -328,6 +328,41 @@ pub(crate) async fn prove_owner_for(state: &AppState, lab_id: &str, host: &str, 
     let proven = engine::ownership::prove(&ctx, &host).await?;
     activitylog::write(lab_id, "decision", "", &proven.message);
     Ok(OwnerProof { lab, proven })
+}
+
+/// A lab whose options hold the pen test tool's address, and what came of it.
+#[derive(serde::Serialize)]
+pub(crate) struct ToolLetIn {
+    lab: LabProfile,
+    pub(crate) message: String,
+}
+
+/// Web app attack and defense > the address another pen test tool needs
+/// DVWA and WebGoat to call back; empty: none.
+#[tauri::command]
+pub(crate) async fn let_tool_in(lab_id: String, address: String, state: State<'_, AppState>) -> Result<ToolLetIn, String> {
+    let_tool_in_for(&state, &lab_id, &address).await
+}
+
+pub(crate) async fn let_tool_in_for(state: &AppState, lab_id: &str, address: &str) -> Result<ToolLetIn, String> {
+    ensure_idle(state)?;
+    let mut context = super::runs::lab_context(state, lab_id).await?;
+    if !engine::targets::chosen(&context.options) {
+        return Err("Turn on DVWA or WebGoat in Lab options first.".into());
+    }
+    context.options.targets_callback = address.trim().to_owned();
+    super::options::validate_options(&context.options)?;
+    let api = engine_api(state, lab_id, true);
+    let ctx = engine::StepCtx { lab: &context, api: &api, journal: &state.journal, step_id: engine::targets::NETWORK_STEP };
+    // Azure first: what the lab keeps is then what the network does.
+    let message = engine::targets::let_tool_in(&ctx).await?;
+    let lab = state.profiles.update(lab_id, |profile| {
+        if let Some(options) = profile.options.as_mut() {
+            options.targets_callback = address.trim().to_owned();
+        }
+    })?;
+    activitylog::write(lab_id, "decision", "", &message);
+    Ok(ToolLetIn { lab, message })
 }
 
 /// One start at a time: each run is billed, and a second start or look must

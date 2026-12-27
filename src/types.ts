@@ -74,6 +74,8 @@ export interface LabOptions {
   juiceDomain?: string;
   /** The host name label under that domain, such as juice. */
   juiceHost?: string;
+  /** You said that the lab goes on without a domain (1.0.78). */
+  noDomain?: boolean;
   /** The token Perception shows for the host name under Approved targets. */
   juiceToken?: string;
   /** Lab option: a second Juice Shop behind Azure Front Door's WAF, for Protect web app (1.0.33). */
@@ -778,7 +780,10 @@ export interface WebAddresses {
   provider: { name: string; cloudflare: boolean } | null;
   hosts: WebHost[];
   groups: RecordGroup[];
-  phase: "codes" | "dns" | "verify" | "done";
+  phase: "domain" | "codes" | "dns" | "verify" | "done";
+  /** While your domain is not known: how many steps wait for it, of how many. */
+  waiting: number;
+  steps: number;
 }
 
 /** A host name Perception tests. */

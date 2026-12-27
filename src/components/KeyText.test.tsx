@@ -20,6 +20,10 @@ describe("what to look for in a longer text", () => {
     expect(keys("[構築を続ける] を選択してください。最大 1 時間かかります。")).toEqual(["[構築を続ける]", "最大 1 時間"]);
   });
 
+  it("takes the end of a name such as IPv4 for no number of weeks", () => {
+    expect(keys("도구의 공용 IPv4 주소 하나만 허용합니다. 최대 4주 걸립니다.")).toEqual(["최대 4주"]);
+  });
+
   it("leaves every text whole, and most of it quiet, in every language", () => {
     for (const texts of [Object.keys({ ...ko.window, ...ko.engine }), Object.values({ ...ko.window, ...ko.engine }), Object.values({ ...ja.window, ...ja.engine })]) {
       const long = texts.filter(text => text.length > 60);

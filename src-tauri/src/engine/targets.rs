@@ -249,6 +249,42 @@ fn label(options: &LabOptions) -> String {
     if label.is_empty() { "lab".into() } else { label.to_ascii_lowercase() }
 }
 
+/// A certificate holds a host name of at most 64 characters.
+const CERTIFICATE_NAME: usize = 64;
+
+fn too_long(options: &LabOptions) -> bool {
+    Target::all().iter().filter_map(|target| target.host(options)).any(|host| host.len() > CERTIFICATE_NAME)
+}
+
+/// Whether the apps' name can be used beside those of Juice Shop.
+fn name_fits(options: &LabOptions) -> bool {
+    let label = label(options);
+    dns::valid_label(&label) && label != options.juice_host.trim().to_ascii_lowercase() && !(options.juice_waf && label == super::juice_waf::label(options)) && !too_long(options)
+}
+
+/// Gives the apps the first usual name that is free when theirs cannot be
+/// used. Their codes from Perception were for the old host names.
+pub fn free_name(options: &mut LabOptions) {
+    if !chosen(options) || name_fits(options) {
+        return;
+    }
+    let had = options.targets_label.clone();
+    for name in ["", "apps", "web", "w"] {
+        options.targets_label = name.into();
+        if name_fits(options) {
+            options.dvwa_token.clear();
+            options.webgoat_token.clear();
+            return;
+        }
+    }
+    options.targets_label = had;
+}
+
+/// The name the apps' host names are under.
+pub fn name_in_use(options: &LabOptions) -> Option<String> {
+    chosen(options).then(|| label(options))
+}
+
 /// The DNS zone of the apps, such as lab.contoso.com.
 pub fn zone_name(options: &LabOptions) -> Option<String> {
     let domain = options.juice_domain.trim().trim_end_matches('.').to_ascii_lowercase();
@@ -290,19 +326,27 @@ pub fn check_options(options: &LabOptions) -> Result<(), String> {
     if !chosen(options) {
         return Ok(());
     }
-    if !options.juice_shop || juice::host_name(options).is_none() {
-        return Err("DVWA and WebGoat get their host names under Juice Shop's domain: turn Juice Shop on with your domain and host name, or turn both off.".into());
+    if !options.juice_shop {
+        return Err("DVWA and WebGoat get their host names under Juice Shop's domain: turn Juice Shop on too, or turn both off.".into());
+    }
+    let domain = options.juice_domain.trim().trim_end_matches('.');
+    // webgoat, a name of one letter and the two dots.
+    if domain.len() + "webgoat.a.".len() > CERTIFICATE_NAME {
+        return Err("This domain is too long for DVWA and WebGoat: their host names would be longer than the 64 characters a certificate allows. Use a shorter domain, or turn both off.".into());
     }
     let label = label(options);
     if !dns::valid_label(&label) {
         return Err("Enter one name for the vulnerable web apps, such as lab: lowercase letters, digits and hyphens, no dots.".into());
     }
     let zone = zone_name(options);
+    if zone.is_none() {
+        // The domain comes with Hydrate; the names are checked with it.
+        return Ok(());
+    }
     if zone == juice::host_name(options) || (options.juice_waf && zone == super::juice_waf::host_name(options)) {
         return Err(format!("The name {label} is already a Juice Shop's host name. Choose another one for the vulnerable web apps, such as lab."));
     }
-    // A certificate holds a host name of at most 64 characters.
-    if Target::all().iter().filter_map(|target| target.host(options)).any(|host| host.len() > 64) {
+    if too_long(options) {
         return Err("The host names of the vulnerable web apps would be longer than the 64 characters a certificate allows. Choose a shorter name.".into());
     }
     Ok(())
@@ -616,7 +660,7 @@ impl Step for TargetsDns {
 
     /// Makes the zone, and says which records to add.
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
-        let zone = zone_name(&ctx.lab.options).ok_or("Enter your domain under Juice Shop in Lab options first.")?;
+        let zone = zone_name(&ctx.lab.options).ok_or(super::web_addresses::WAITS)?;
         register_provider(ctx, "Microsoft.Network").await?;
         let home = Home::of(ctx).await?;
         let (base, there) = zone_there(ctx, &zone).await?;
@@ -720,10 +764,10 @@ impl Step for TargetsNetwork {
     fn info(&self) -> StepInfo {
         StepInfo {
             id: NETWORK_STEP, stage: "Security operations", title: "Build an isolated network for the vulnerable web apps",
-            why: "DVWA and WebGoat are meant to be broken into, so they get a resource group and a private network of their own, apart from the lab and from Juice Shop. Visitors reach the apps over HTTPS, but the apps cannot open connections to the internet: the network's rules let out only what Azure itself needs to start them (its own name servers and a few Microsoft services), and the one address you may name in Lab options for a pen test tool that needs a call back. Their images come from a small registry the app fills. Dehydrate deletes the group with everything in it.",
+            why: "DVWA and WebGoat are meant to be broken into, so they get a resource group and a private network of their own, apart from the lab and from Juice Shop. Visitors reach the apps over HTTPS, but the apps cannot open connections to the internet: the network's rules let out only what Azure itself needs to start them (its own name servers and a few Microsoft services), and the one address you may name on Web app attack and defense for a pen test tool that needs a call back. Their images come from a small registry the app fills. Dehydrate deletes the group with everything in it.",
             mode: StepMode::Auto, reversibility: Reversibility::Reversible,
             learn_url: NETWORK_DOC, portal_url: None,
-            depends_on: &[DNS_STEP], est_monthly_usd: NETWORK_USD,
+            depends_on: &["resource-group"], est_monthly_usd: NETWORK_USD,
         }
     }
 
@@ -753,7 +797,7 @@ impl Step for TargetsNetwork {
         let rules = rules(&location(environment.as_ref().expect("checked above")), ctx.lab.options.targets_callback.trim());
         let security = ctx.get_opt_registered(&format!("{}?{NET_API}", security_group_base(ctx))).await?;
         if !security.as_ref().is_some_and(|group| rules_hold(group, &rules)) {
-            return Ok(Inspection::Needed { changes: vec![format!("Set the rules of the network {} to what Lab options say", network_name(id))] });
+            return Ok(Inspection::Needed { changes: vec![format!("Set the rules of the network {} to what you chose", network_name(id))] });
         }
         let callback = ctx.lab.options.targets_callback.trim();
         let mut evidence = if callback.is_empty() {
@@ -1019,7 +1063,7 @@ impl Step for RunTarget {
             id: self.0.id, stage: "Security operations", title: self.0.step_title, why: self.0.why,
             mode: StepMode::Auto, reversibility: Reversibility::Reversible,
             learn_url: self.0.learn_url, portal_url: None,
-            depends_on: &[NETWORK_STEP], est_monthly_usd: APP_USD,
+            depends_on: &[DNS_STEP, NETWORK_STEP], est_monthly_usd: APP_USD,
         }
     }
 
@@ -1057,7 +1101,7 @@ impl Step for RunTarget {
 
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
         let target = self.0;
-        let host = target.host(&ctx.lab.options).ok_or("Enter your domain under Juice Shop in Lab options first.")?;
+        let host = target.host(&ctx.lab.options).ok_or(super::web_addresses::WAITS)?;
         let (base, url) = self.urls(ctx);
         let environment = ctx.api.get_opt(&environment_url(ctx)).await?.filter(|e| state(e) == "Succeeded").ok_or("The apps' isolated network is not ready. Choose Continue hydrating: the app builds it first.")?;
 
@@ -1140,6 +1184,24 @@ pub async fn stop_or_start(api: &dyn Api, lab: &super::LabContext, host: &str, r
     } else {
         format!("{} is stopping: https://{host} then answers nobody, and the app costs nothing until you start it.", target.name)
     })
+}
+
+/// Lets the apps open connections to the one address of your pen test tool
+/// (`callback`), or to none when it is empty: the network's rules are
+/// written at once when the network is there, else when Hydrate builds it.
+pub async fn let_tool_in(ctx: &StepCtx<'_>) -> Result<String, String> {
+    let callback = ctx.lab.options.targets_callback.trim();
+    let url = format!("{}?{NET_API}", security_group_base(ctx));
+    let there = super::get_opt_registered(ctx.api, &url).await?.filter(|group| naming::lab_of(group) == ctx.lab.lab_id);
+    let Some(group) = there else {
+        return Ok(if callback.is_empty() { "Saved: DVWA and WebGoat may connect to nobody.".into() } else { format!("Saved: Hydrate lets DVWA and WebGoat connect to {callback} when it builds their network.") });
+    };
+    let region = location(&group);
+    let wanted = rules(&region, callback);
+    if !rules_hold(&group, &wanted) {
+        ctx.api.call(Method::Put, &url, Some(json!({ "location": region, "tags": tags(&ctx.lab.lab_id), "properties": { "securityRules": wanted } }))).await.map_err(|e| e.to_string())?;
+    }
+    Ok(if callback.is_empty() { "DVWA and WebGoat may connect to nobody now.".into() } else { format!("DVWA and WebGoat may now connect to {callback}, and to nobody else.") })
 }
 
 /// One of the apps as it is in Azure now.
@@ -1251,7 +1313,7 @@ mod tests {
             check_options(&o).is_err()
         };
         assert!(refused(|o| o.juice_shop = false));
-        assert!(refused(|o| (o.juice_domain, o.juice_host) = (String::new(), String::new())));
+        assert!(!refused(|o| (o.juice_domain, o.juice_host) = (String::new(), String::new())), "Hydrate asks for the domain");
         assert!(refused(|o| o.targets_label = "juice".into()));
         assert!(refused(|o| (o.juice_waf, o.juice_waf_host, o.targets_label) = (true, "shield".into(), "shield".into())));
         assert!(refused(|o| o.targets_label = "a.b".into()));

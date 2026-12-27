@@ -38,10 +38,12 @@ fn seeds_are_the_lab_hosts_only() {
 }
 
 #[test]
-fn the_option_needs_juice_shop_with_a_domain() {
+fn the_option_needs_juice_shop_and_its_domain_can_come_later() {
     let mut lab = easm_lab();
     assert!(easm::check_options(&lab.options).is_ok());
     lab.options.juice_domain.clear();
+    assert!(easm::check_options(&lab.options).is_ok());
+    lab.options.juice_shop = false;
     assert!(easm::check_options(&lab.options).is_err());
     lab.options.easm = false;
     assert!(easm::check_options(&lab.options).is_ok());

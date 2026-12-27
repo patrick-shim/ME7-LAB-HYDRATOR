@@ -131,6 +131,7 @@ pub(super) async fn through_app(endpoint: &crate::control::Endpoint, args: &Args
         "conversation": args.value("conversation"),
         "host": args.value("host"),
         "token": args.value("token"),
+        "address": args.value("address"),
         "session": args.value("session"),
         "playbook": args.value("name"),
         "target": args.value("target"),
@@ -305,7 +306,7 @@ fn say(command: &str, args: &Args, lab: Option<&str>, value: Value) -> Result<()
         }
         "agent-chat" => print_lines(agent_lines(&answer(value)?)),
         "exposure" if args.value("action").is_none() => print_lines(engine::exposure::lines(&answer(value)?)),
-        "exposure" if args.value("action") == Some("own") => println!("{}", value["message"].as_str().unwrap_or_default()),
+        "exposure" if matches!(args.value("action"), Some("own" | "tool-address")) => println!("{}", value["message"].as_str().unwrap_or_default()),
         "exposure" => println!("{value}"),
         "threat-article" => print_lines(engine::threat_articles::lines(&answer(value)?)?),
         "playbook" => match (args.value("name"), args.flag("yes")) {

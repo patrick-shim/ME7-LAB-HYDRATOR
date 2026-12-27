@@ -1415,3 +1415,139 @@ async fn a_step_gone_whose_need_settles_at_the_end_is_built_in_the_same_run() {
     assert_eq!(journal.step_state("abc123", "settles").unwrap(), StepState::Done);
     assert!(worked, "built again, not left as done");
 }
+
+/// A lab whose web apps wait for a domain: what the run started with.
+fn lab_without_domain() -> LabContext {
+    let mut lab = lab();
+    (lab.options.juice_shop, lab.options.juice_waf, lab.options.dvwa, lab.options.webgoat, lab.options.easm) = (true, true, true, true, true);
+    lab
+}
+
+#[tokio::test]
+async fn nine_steps_wait_for_the_domain_and_nothing_else_needs_them() {
+    use crate::engine::{juice, web_addresses};
+    let (lab, api, journal) = (lab_without_domain(), FakeApi::lenient(), Journal::in_memory().unwrap());
+    let steps = crate::engine::steps::catalog();
+    let waits = |step_id: &'static str| step_id == juice::DNS_STEP || web_addresses::waits(&StepCtx { lab: &lab, api: &api, journal: &journal, step_id }).unwrap();
+    let waiting: Vec<&str> = steps.iter().map(|s| s.info().id).filter(|id| waits(id)).collect();
+    let mut sorted = waiting.clone();
+    sorted.sort_unstable();
+    assert_eq!(sorted, ["dvwa", "easm-discovery", "juice-dns", "juice-domain", "juice-waf", "juice-waf-dns", "juice-waf-domain", "targets-dns", "webgoat"]);
+    for step in steps.iter().map(|s| s.info()).filter(|info| !waiting.contains(&info.id)) {
+        assert!(!step.depends_on.iter().any(|dep| waiting.contains(dep)), "{} would wait for the domain too", step.id);
+    }
+    let found = web_addresses::read(&StepCtx { lab: &lab, api: &api, journal: &journal, step_id: juice::DNS_STEP }).await.unwrap();
+    assert_eq!((found.phase, found.waiting, found.steps), (web_addresses::Phase::Domain, 9, steps.len()));
+    // The plan says so, with what the firewall will cost.
+    let planned = plan(&lab, &api, &journal, &[Box::new(Probe { id: "juice-waf", deps: &[], mode: StepMode::Auto, done: true, verify_error: false }) as Box<dyn Step>]).await.unwrap();
+    assert!(matches!(&planned[0].inspection, Inspection::Needed { changes } if changes[0] == web_addresses::WAITS && changes[1].starts_with("Cost: about US$")));
+}
+
+/// The steps of the web apps with one that needs no domain and, with
+/// `answered`, brings your answer while it is built.
+fn web_steps(answered: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>) -> Vec<Box<dyn Step>> {
+    vec![
+        Box::new(crate::engine::juice::JuiceDns),
+        Box::new(Probe { id: "dvwa", deps: &[], mode: StepMode::Auto, done: false, verify_error: false }),
+        Box::new(Works { id: "builds", mode: StepMode::Auto, takes: Duration::from_millis(20), finishes: answered, stops: false }),
+        Box::new(Probe { id: "easm-discovery", deps: &["builds"], mode: StepMode::Auto, done: false, verify_error: false }),
+        Box::new(Probe { id: "last", deps: &[], mode: StepMode::Auto, done: false, verify_error: false }),
+    ]
+}
+
+#[tokio::test]
+async fn a_run_without_a_domain_builds_the_rest_and_asks_for_it() {
+    use crate::engine::{juice, web_addresses};
+    let (lab, api, journal) = (lab_without_domain(), FakeApi::lenient(), Journal::in_memory().unwrap());
+    journal.set_step("abc123", "juice-shop", StepState::Done, "").unwrap();
+    hydrate(&lab, &api, &journal, &web_steps(None), &[], |_| {}).await.unwrap();
+    let row = |id: &str| journal.steps("abc123").unwrap().into_iter().find(|r| r.step_id == id).map(|r| (r.state, r.message)).unwrap();
+    assert_eq!(row("juice-dns"), (StepState::WaitingForUser, juice::DOMAIN_ASK.to_owned()));
+    for id in ["dvwa", "easm-discovery"] {
+        assert_eq!(row(id), (StepState::Pending, web_addresses::WAITS.to_owned()), "{id}");
+    }
+    for id in ["builds", "last"] {
+        assert_eq!(row(id).0, StepState::Done, "{id}");
+    }
+    assert!(journal.open_entries("abc123").unwrap().is_empty(), "no DNS records of a domain nobody named");
+}
+
+#[tokio::test]
+async fn a_domain_named_while_the_lab_is_built_is_taken_by_that_run() {
+    use crate::engine::{hydrate_asking, juice, web_addresses::{with_domain, Names}};
+    super::runner::LOOK_BACK_IN_TEST.with(|every| every.set(Some(Duration::from_millis(5))));
+    for domain in ["contoso.com", ""] {
+        let (lab, api, journal) = (lab_without_domain(), FakeApi::lenient(), Journal::in_memory().unwrap());
+        journal.set_step("abc123", "juice-shop", StepState::Done, "").unwrap();
+        let answered = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (now, seen) = (with_domain(&lab.options, domain, &Names::default()).unwrap(), answered.clone());
+        let saved = || Some(if seen.load(std::sync::atomic::Ordering::SeqCst) { now.clone() } else { lab.options.clone() });
+        let mut order = Vec::new();
+        hydrate_asking(&lab, &saved, &api, &journal, &web_steps(Some(answered)), &[], |u| order.push((u.step_id, u.state))).await.unwrap();
+        for id in ["dvwa", "builds", "easm-discovery", "last"] {
+            assert_eq!(journal.step_state("abc123", id).unwrap(), StepState::Done, "{id} with {domain:?}");
+        }
+        let at = |step: &str| order.iter().position(|(id, state)| id == step && *state == StepState::Done).unwrap();
+        assert!(at("dvwa") < at("last"), "built in between, not after everything: {order:?}");
+        let dns = journal.steps("abc123").unwrap().into_iter().find(|r| r.step_id == "juice-dns").unwrap();
+        if domain.is_empty() {
+            assert_eq!(dns.state, StepState::Done, "{}", dns.message);
+        } else {
+            assert!(dns.state == StepState::WaitingForUser && dns.message != juice::DOMAIN_ASK, "it asks for the records now: {}", dns.message);
+            assert_eq!(journal.open_entries("abc123").unwrap().len(), 1, "the DNS records you add");
+        }
+    }
+}
+
+/// Before 1.0.78 an empty domain in Lab options meant none: such a lab is
+/// not asked, until something is turned on that needs one.
+#[tokio::test]
+async fn an_older_lab_without_a_domain_is_not_asked() {
+    use crate::engine::juice;
+    let (mut lab, api, journal) = (lab(), FakeApi::lenient(), Journal::in_memory().unwrap());
+    lab.options.juice_shop = true;
+    let asks = |lab: &LabContext| juice::awaits_domain(&StepCtx { lab, api: &api, journal: &journal, step_id: juice::DNS_STEP }).unwrap();
+    assert!(asks(&lab), "a new lab");
+    journal.set_step("abc123", juice::DNS_STEP, StepState::Done, "Not chosen in Lab options: no host name, so Juice Shop answers only at its Azure address.").unwrap();
+    assert!(!asks(&lab));
+    lab.options.juice_waf = true;
+    assert!(asks(&lab));
+}
+
+/// A lab 1.0.77 has begun, with its domain in the options, goes on where it
+/// was: nothing asks for the domain and nothing waits for it.
+#[tokio::test]
+async fn a_lab_begun_by_1_0_77_with_its_domain_goes_on() {
+    use crate::engine::{juice, web_addresses};
+    let mut lab = lab_without_domain();
+    (lab.options.juice_domain, lab.options.juice_host) = ("contoso.com".into(), "juice".into());
+    // The options as 1.0.77 keeps them.
+    let mut kept = serde_json::to_value(&lab.options).unwrap();
+    kept.as_object_mut().unwrap().remove("noDomain").unwrap();
+    lab.options = serde_json::from_value(kept).unwrap();
+    assert_eq!(web_addresses::free_names(&lab.options, Some(&lab.options)), lab.options, "its names stay");
+    let (api, journal) = (FakeApi::lenient(), Journal::in_memory().unwrap());
+    for (id, state) in [("builds", StepState::Done), ("juice-shop", StepState::Done), ("dvwa", StepState::Pending)] {
+        journal.set_step("abc123", id, state, "").unwrap();
+    }
+    for step in crate::engine::steps::catalog() {
+        let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: step.info().id };
+        assert!(!web_addresses::waits(&ctx).unwrap(), "{}", ctx.step_id);
+    }
+    // The second run meets juice-dns waiting for the records.
+    for _ in 0..2 {
+        hydrate(&lab, &api, &journal, &web_steps(None), &[], |_| {}).await.unwrap();
+        for id in ["dvwa", "builds", "easm-discovery", "last"] {
+            assert_eq!(journal.step_state("abc123", id).unwrap(), StepState::Done, "{id}");
+        }
+    }
+    // Records that were there already: done, and nothing is asked again.
+    journal.set_step("abc123", juice::DNS_STEP, StepState::Done, "DNS records found.").unwrap();
+    assert!(!juice::awaits_domain(&StepCtx { lab: &lab, api: &api, journal: &journal, step_id: juice::DNS_STEP }).unwrap());
+    journal.set_step("abc123", juice::DNS_STEP, StepState::Pending, "").unwrap();
+    hydrate(&lab, &api, &journal, &web_steps(None), &[], |_| {}).await.unwrap();
+    let dns = journal.steps("abc123").unwrap().into_iter().find(|r| r.step_id == "juice-dns").unwrap();
+    assert!(dns.state == StepState::WaitingForUser && dns.message != juice::DOMAIN_ASK, "{}", dns.message);
+    let found = web_addresses::read(&StepCtx { lab: &lab, api: &api, journal: &journal, step_id: juice::DNS_STEP }).await.unwrap();
+    assert_eq!((found.phase, found.waiting), (web_addresses::Phase::Codes, 0));
+}

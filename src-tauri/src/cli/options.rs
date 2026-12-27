@@ -23,14 +23,18 @@ pub(super) async fn set(state: &AppState, args: &Args, id: String) -> Result<(),
     let new_lab = profile.options.is_none();
     let mut options = profile.options.clone().unwrap_or_else(|| crate::new_lab_options(None));
     apply(args, &mut options)?;
-    if new_lab && options.juice_shop && (options.juice_waf || options.easm) && engine::juice::host_name(&options).is_none() {
-        return Err("A new lab starts with every option on, and Juice Shop behind Azure WAF and Defender EASM need your own domain. Add --juice-domain contoso.com --juice-host juice, or, with no domain, --juice-waf off --easm off.".into());
-    }
     let borrow_note = match args.value("borrow") {
         Some(wanted) => borrow(state, &id, wanted, &mut options).await?,
         None => None,
     };
     let license_note = if new_lab && args.value("license").is_none() { Some(first_license(state, &id, &mut options).await?) } else { None };
+    // As in the window: an option turned on gets a free name, unless you name it here.
+    let named = ["juice-host", "juice-waf-host", "targets-name"].iter().any(|flag| args.value(flag).is_some());
+    let given = options.clone();
+    if !named {
+        options = engine::web_addresses::free_names(&options, profile.options.as_ref());
+    }
+    let names_note = (options != given).then(|| "A host name was taken already or could not be used, so the option turned on got a free one: see juiceWafHost and targetsLabel above. Choose another with --juice-waf-host or --targets-name.".to_owned());
     crate::validate_options(&options)?;
     let shutdown = (new_lab && options.include_vm && args.value("time-zone").is_none()).then(|| {
         let (hour, minute) = options.shutdown_time.split_at(2);
@@ -38,7 +42,7 @@ pub(super) async fn set(state: &AppState, args: &Args, id: String) -> Result<(),
     });
     profile.options = Some(options);
     print(&serde_json::to_value(state.profiles.upsert(profile)?).unwrap_or_default());
-    for note in [license_note, borrow_note, shutdown].into_iter().flatten() {
+    for note in [license_note, borrow_note, names_note, shutdown].into_iter().flatten() {
         println!("NOTE {note}");
     }
     Ok(())
@@ -113,6 +117,10 @@ fn apply(args: &Args, options: &mut LabOptions) -> Result<(), String> {
     let cleared = |v: &str| if v.trim().eq_ignore_ascii_case("none") { String::new() } else { v.trim().to_owned() };
     if let Some(d) = args.value("juice-domain") {
         options.juice_domain = cleared(d).trim_end_matches('.').to_ascii_lowercase();
+    }
+    if args.value("juice-domain").is_some() {
+        // A domain here is the answer Hydrate would ask for; none asks again.
+        options.no_domain = false;
     }
     if let Some(h) = args.value("juice-host") {
         options.juice_host = cleared(h).to_ascii_lowercase();

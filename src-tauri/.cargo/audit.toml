@@ -1,0 +1,10 @@
+# Advisories that cannot reach this app, each with the reason.
+# The audit still fails on every other known vulnerability.
+[advisories]
+ignore = [
+    # zbus speaks D-Bus, which exists on Linux only. Cargo.lock lists it for
+    # the Linux side of two Tauri plugins (notification, single-instance); no
+    # Windows or Mac build compiles it: cargo tree --target <target> -i zbus.
+    # Take this line out when both plugins use zbus 6.9.0 or newer.
+    "RUSTSEC-2026-0724",
+]

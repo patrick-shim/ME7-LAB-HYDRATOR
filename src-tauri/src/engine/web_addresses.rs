@@ -1,5 +1,5 @@
-//! The lab's web apps at your own domain, as one task: Azure's addresses,
-//! the code Perception gives each host name, the DNS records, and Verify in
+//! The lab's web apps at your own domain, as one task: your domain, Azure's
+//! addresses, the code Perception gives each host name, the DNS records, and Verify in
 //! Perception. Three steps of the plan ask for records (Juice Shop's, those
 //! of Juice Shop behind the WAF, and the NS records of DVWA and WebGoat);
 //! read together, they take one visit to your DNS instead of three.
@@ -22,6 +22,141 @@ const VERIFIED: &str = "webAddressesVerified";
 
 /// The steps whose records are read together, in the order they are shown.
 pub const STEPS: [&str; 3] = ["juice-dns", juice_waf::DNS_STEP, targets::DNS_STEP];
+
+/// Said of a step that waits until the domain is known.
+pub const WAITS: &str = "Waits for your domain. Enter it on the Hydrate page, under Connect your web apps to your domain.";
+
+/// Whether a lab's options choose a step.
+type Chosen = fn(&LabOptions) -> bool;
+
+/// The steps that cannot do anything before the domain is known, beside the
+/// one that asks for it (juice-dns), each with whether the options choose it.
+const NEED_DOMAIN: [(&str, Chosen); 8] = [
+    (juice::DOMAIN_STEP, |o| o.juice_shop),
+    (juice_waf::STEP, |o| o.juice_waf),
+    (juice_waf::DNS_STEP, |o| o.juice_waf),
+    (juice_waf::DOMAIN_STEP, |o| o.juice_waf),
+    (targets::DNS_STEP, targets::chosen),
+    ("dvwa", |o| o.dvwa),
+    ("webgoat", |o| o.webgoat),
+    (super::easm::DISCOVERY_STEP, |o| o.easm),
+];
+
+/// Whether this step waits for the domain. Every other step goes on.
+pub fn waits(ctx: &StepCtx<'_>) -> Result<bool, String> {
+    Ok(NEED_DOMAIN.iter().any(|(id, chosen)| *id == ctx.step_id && chosen(&ctx.lab.options)) && juice::awaits_domain(ctx)?)
+}
+
+/// What the plan shows for such a step, with what it will cost.
+pub fn waiting_plan(options: &LabOptions, step_id: &str) -> Vec<String> {
+    let mut lines = vec![WAITS.to_owned()];
+    if step_id == juice_waf::STEP {
+        lines.push(format!("Cost: about US${} a month while it runs", juice_waf::monthly_usd(options)));
+    }
+    lines
+}
+
+/// Whether a step works with the domain, the one that asks for it included.
+pub fn is_about_domain(step_id: &str) -> bool {
+    step_id == juice::DNS_STEP || NEED_DOMAIN.iter().any(|(id, _)| *id == step_id)
+}
+
+/// The names under the domain; one left out keeps what the lab has, or the
+/// usual one (juice, juice-waf, lab).
+#[derive(Clone, Debug, Default)]
+pub struct Names {
+    pub juice: Option<String>,
+    pub waf: Option<String>,
+    pub targets: Option<String>,
+}
+
+/// The options with your domain, or with your word that the lab goes on
+/// without one (`domain` empty): what needs a domain is then off.
+pub fn with_domain(options: &LabOptions, domain: &str, names: &Names) -> Result<LabOptions, String> {
+    if !options.juice_shop {
+        return Err("Turn on Juice Shop in Lab options first: the lab's web apps get their names from your domain.".into());
+    }
+    let mut now = options.clone();
+    now.juice_domain = domain.trim().trim_end_matches('.').to_ascii_lowercase();
+    now.no_domain = now.juice_domain.is_empty();
+    if now.no_domain {
+        now.juice_host.clear();
+        (now.juice_waf, now.dvwa, now.webgoat, now.easm) = (false, false, false, false);
+        return Ok(now);
+    }
+    let put = |field: &mut String, name: &Option<String>| {
+        if let Some(name) = name {
+            *field = name.trim().to_ascii_lowercase();
+        }
+    };
+    put(&mut now.juice_host, &names.juice);
+    put(&mut now.juice_waf_host, &names.waf);
+    put(&mut now.targets_label, &names.targets);
+    if now.juice_host.trim().is_empty() {
+        now.juice_host = "juice".into();
+    }
+    // Perception gives each host name a code of its own: one for a name the
+    // lab does not have any more says nothing.
+    if juice::host_name(&now) != juice::host_name(options) {
+        now.juice_token.clear();
+    }
+    if juice_waf::host_name(&now) != juice_waf::host_name(options) {
+        now.juice_waf_token.clear();
+    }
+    if targets::zone_name(&now) != targets::zone_name(options) {
+        now.dvwa_token.clear();
+        now.webgoat_token.clear();
+    }
+    Ok(now)
+}
+
+/// Lab options asks for no name. When an option turned on there has a name
+/// another app of the lab uses already, it gets a free one: the app that was
+/// on before keeps its own. `before`: the options saved until now.
+pub fn free_names(options: &LabOptions, before: Option<&LabOptions>) -> LabOptions {
+    let mut now = options.clone();
+    if now.juice_waf {
+        let taken = [Some(now.juice_host.trim().to_ascii_lowercase()), before.filter(|b| targets::chosen(b)).and_then(|_| targets::name_in_use(&now))];
+        let free = |options: &LabOptions| dns::valid_label(&juice_waf::label(options)) && !taken.contains(&Some(juice_waf::label(options)));
+        if !free(&now) {
+            for name in ["", "juice-waf", "waf", "shop-waf"] {
+                now.juice_waf_host = name.into();
+                if free(&now) {
+                    break;
+                }
+            }
+            now.juice_waf_token.clear();
+        }
+    }
+    targets::free_name(&mut now);
+    now
+}
+
+/// The steps that need no domain and are built already, by name: they stay
+/// when you go on without one.
+pub fn built_already(journal: &Journal, lab_id: &str) -> Result<Vec<&'static str>, String> {
+    let mut built = Vec::new();
+    for (step, name) in [(targets::NETWORK_STEP, "the isolated network of DVWA and WebGoat"), (super::easm::WORKSPACE_STEP, "the Defender EASM workspace")] {
+        if journal.step_state(lab_id, step)? == StepState::Done {
+            built.push(name);
+        }
+    }
+    Ok(built)
+}
+
+/// Takes your answer about the domain, saved while a run was going, into the
+/// options that run works with. Whether there was a new one.
+pub fn take_answer(run: &mut LabOptions, saved: &LabOptions) -> bool {
+    let answer = |o: &LabOptions| (o.juice_domain.clone(), o.juice_host.clone(), o.juice_waf_host.clone(), o.targets_label.clone(), o.no_domain);
+    if answer(run) == answer(saved) {
+        return false;
+    }
+    (run.juice_domain, run.juice_host, run.juice_waf_host, run.targets_label, run.no_domain) = answer(saved);
+    if run.no_domain {
+        (run.juice_waf, run.dvwa, run.webgoat, run.easm) = (saved.juice_waf, saved.dvwa, saved.webgoat, saved.easm);
+    }
+    true
+}
 
 /// Where the domain's DNS is kept.
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -67,6 +202,8 @@ pub struct Group {
 #[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Phase {
+    /// Name your domain, or go on without one.
+    Domain,
     /// Get each host's code from Perception.
     Codes,
     /// Add the records at your DNS provider.
@@ -84,6 +221,10 @@ pub struct WebAddresses {
     pub hosts: Vec<WebHost>,
     pub groups: Vec<Group>,
     pub phase: Phase,
+    /// While the domain is not known: how many steps of the lab wait for it,
+    /// of how many.
+    pub waiting: usize,
+    pub steps: usize,
 }
 
 /// The DNS providers whose name servers the app knows, by how those end.
@@ -172,6 +313,12 @@ fn group_done(records: &[DnsRecord], step_done: bool) -> bool {
 /// The task as it stands now. Reads only.
 pub async fn read(ctx: &StepCtx<'_>) -> Result<WebAddresses, String> {
     let options = &ctx.lab.options;
+    let steps = super::steps::catalog().len();
+    if juice::awaits_domain(ctx)? {
+        // The step that asks waits too.
+        let waiting = 1 + NEED_DOMAIN.iter().filter(|(_, chosen)| chosen(options)).count();
+        return Ok(WebAddresses { domain: String::new(), provider: None, hosts: vec![], groups: vec![], phase: Phase::Domain, waiting, steps });
+    }
     let (domain, named) = (domain(options), hosts(options));
     let names: Vec<String> = named.iter().map(|(host, ..)| host.clone()).collect();
     let (juice_records, waf_records, zone_records, codes, provider) = tokio::join!(
@@ -197,12 +344,17 @@ pub async fn read(ctx: &StepCtx<'_>) -> Result<WebAddresses, String> {
         asked |= state == StepState::WaitingForUser;
         groups.push(Group { step, host, ready: !records.is_empty() && records.iter().all(|r| !r.required || !r.value.is_empty()), done: group_done(&records, state == StepState::Done), records });
     }
-    Ok(WebAddresses { domain, provider, phase: phase(&hosts, &groups, asked), hosts, groups })
+    Ok(WebAddresses { domain, provider, phase: phase(&hosts, &groups, asked), hosts, groups, waiting: 0, steps })
 }
 
 /// A run asks for DNS records now.
 pub fn asked(ctx: &StepCtx<'_>) -> Result<(), String> {
-    ctx.set_output(ASKED, "yes")
+    ask(ctx.journal, &ctx.lab.lab_id)
+}
+
+/// The card is open from here on, until all of it is done.
+pub fn ask(journal: &Journal, lab_id: &str) -> Result<(), String> {
+    journal.set_output(lab_id, ASKED, "yes")
 }
 
 /// Your word on the task.
@@ -342,6 +494,59 @@ mod tests {
     }
 
     #[test]
+    fn an_option_turned_on_later_gets_a_free_name() {
+        let named = |juice: &str, waf: &str, targets: &str| LabOptions { juice_shop: true, juice_domain: "contoso.com".into(), juice_host: juice.into(), juice_waf_host: waf.into(), targets_label: targets.into(), juice_waf_token: "w".into(), dvwa_token: "d".into(), ..LabOptions { juice_waf: false, easm: false, ..crate::initial_options() } };
+        let free = |now: &LabOptions, before: &LabOptions| {
+            let free = free_names(now, Some(before));
+            juice_waf::check_options(&free).and_then(|()| targets::check_options(&free)).unwrap();
+            free
+        };
+        // Juice Shop has the apps' usual name.
+        let before = named("lab", "", "");
+        let now = free(&LabOptions { dvwa: true, ..before.clone() }, &before);
+        assert_eq!((now.juice_host.as_str(), now.targets_label.as_str(), now.dvwa_token.as_str()), ("lab", "apps", ""));
+        // The WAF's kept name is Juice Shop's now.
+        let before = named("shop", "Shop", "");
+        let now = free(&LabOptions { juice_waf: true, ..before.clone() }, &before);
+        assert_eq!((juice_waf::label(&now).as_str(), now.juice_waf_token.as_str()), ("shop-waf", ""));
+        // The app that was on before keeps its name, whichever it is.
+        let before = LabOptions { dvwa: true, ..named("juice", "", "juice-waf") };
+        let now = free(&LabOptions { juice_waf: true, ..before.clone() }, &before);
+        assert_eq!((now.targets_label.as_str(), juice_waf::label(&now).as_str(), now.dvwa_token.as_str()), ("juice-waf", "waf", "d"));
+        let before = LabOptions { juice_waf: true, ..named("juice", "lab", "") };
+        let now = free(&LabOptions { webgoat: true, ..before.clone() }, &before);
+        assert_eq!((now.targets_label.as_str(), now.juice_waf_host.as_str(), now.juice_waf_token.as_str()), ("apps", "lab", "w"));
+        // A name too long for a certificate, and names that are fine.
+        let before = LabOptions { juice_domain: "a-domain-name-that-is-quite-long-already.example.com".into(), ..named("juice", "", "vulnerable") };
+        assert_eq!(free(&LabOptions { dvwa: true, ..before.clone() }, &before).targets_label, "");
+        let fine = LabOptions { juice_waf: true, dvwa: true, ..named("juice", "", "") };
+        assert_eq!(free(&fine, &named("juice", "", "")), fine);
+    }
+
+    #[test]
+    fn a_domain_gives_every_app_its_name() {
+        let start = LabOptions { dvwa: true, ..crate::initial_options() };
+        let with = with_domain(&start, " Contoso.com. ", &Names::default()).unwrap();
+        crate::validate_options(&with).unwrap();
+        assert_eq!(hosts(&with).into_iter().map(|(host, ..)| host).collect::<Vec<_>>(), ["juice.contoso.com", "juice-waf.contoso.com", "dvwa.lab.contoso.com"]);
+        let coded = LabOptions { juice_token: "a".into(), juice_waf_token: "b".into(), dvwa_token: "c".into(), ..with.clone() };
+        let named = with_domain(&coded, "contoso.com", &Names { targets: Some("Range".into()), ..Names::default() }).unwrap();
+        assert_eq!((named.juice_token.as_str(), named.juice_waf_token.as_str(), named.dvwa_token.as_str()), ("a", "b", ""), "only the renamed host needs a new code");
+        assert_eq!(targets::zone_name(&named).unwrap(), "range.contoso.com");
+        // Without one: what needs it is off, and that is an answer.
+        let without = with_domain(&with, "", &Names::default()).unwrap();
+        assert!(without.no_domain && without.juice_shop && !without.juice_waf && !without.dvwa && !without.easm);
+        crate::validate_options(&without).unwrap();
+        // A run takes the answer, and nothing else that was saved.
+        let mut run = start.clone();
+        assert!(take_answer(&mut run, &LabOptions { region: "japaneast".into(), ..with.clone() }));
+        assert_eq!(run, with);
+        assert!(!take_answer(&mut run, &with));
+        assert!(take_answer(&mut run, &without) && !run.juice_waf && run.no_domain);
+        assert!(with_domain(&LabOptions { juice_shop: false, ..start }, "contoso.com", &Names::default()).is_err());
+    }
+
+    #[test]
     fn your_word_is_kept_by_host() {
         let journal = Journal::in_memory().unwrap();
         let mut options = options();
@@ -378,7 +583,7 @@ mod tests {
             row("CNAME", "other", "y.example", RecordStatus::Wrong),
             row("TXT", "later", "", RecordStatus::Waiting),
         ];
-        let found = WebAddresses { domain: "contoso.com".into(), provider: None, hosts: vec![], groups: vec![Group { records, ..group(false) }], phase: Phase::Dns };
+        let found = WebAddresses { domain: "contoso.com".into(), provider: None, hosts: vec![], groups: vec![Group { records, ..group(false) }], phase: Phase::Dns, waiting: 0, steps: 0 };
         let file = zone_file(&found);
         assert_eq!(
             file.lines().filter(|l| !l.starts_with(';')).collect::<Vec<_>>(),

@@ -23,7 +23,7 @@ const PARTS = [
   /\b\d{4}-\d{2}-\d{2}(?: \d{2}:\d{2})?/,
   /(?:\d{4}년 )?\d{1,2}월 \d{1,2}일|(?:\d{4} ?年 ?)?\d{1,2} ?月 ?\d{1,2} ?日|\b\d{1,2} (?:January|February|March|April|May|June|July|August|September|October|November|December) \d{4}\b/,
   /\bwithin minutes\b|\ba few minutes\b|몇 분(?: 안)?(?=[에이정 ])|数分(?:以内)?/,
-  /(?:(?:up to|about|within|최대|약|最大|約)\s?)?\d+(?:\s?(?:to|-|~|～|〜|から)\s?\d+)?\s?(?:minutes?|min|hours?|days?|weeks?|months?|초|분|시간|일|주|개월|秒|分|時間|日間|日|週間|か月)(?![\w])/,
+  /(?:(?:up to|about|within|최대|약|最大|約)\s?)?(?<![A-Za-z\d])\d+(?:\s?(?:to|-|~|～|〜|から)\s?\d+)?\s?(?:minutes?|min|hours?|days?|weeks?|months?|초|분|시간|일|주|개월|秒|分|時間|日間|日|週間|か月)(?![\w])/,
 ];
 const KEY = new RegExp(`(${PARTS.map(part => part.source).join("|")})`);
 const VERB = /^(?:choose|open|check) /i;

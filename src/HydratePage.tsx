@@ -20,7 +20,7 @@ import { KeyText } from "./components/KeyText";
 import { BetaTag } from "./components/PageParts";
 import { and, mark, sentences, t, tx } from "./i18n";
 import { useConfirmFocus } from "./confirm-focus";
-import { juiceHostName } from "./lab-options";
+import type { AddressNames } from "./lab-options";
 import type { LabOptions, LabProfile, LogLine, Operation, PlanProgress, PlannedStep, StepState, StepUpdate, WebAddresses } from "./types";
 
 /** A plan read this recently is shown again without asking the tenant. */
@@ -89,7 +89,7 @@ function useWebAddresses(lab: LabProfile, plan: PlannedStep[] | null, states: Re
       if (mounted.current && mine === latest.current) setReading(false);
     }
   }, [lab.labId]);
-  const on = !!lab.options?.juiceShop && !!juiceHostName(lab.options);
+  const on = !!lab.options?.juiceShop;
   const stand = (plan ?? []).filter(step => WEB_ADDRESS_STEPS.includes(step.info.id)).map(step => `${step.info.id}:${stepStatus(step, states)}`).join();
   useEffect(() => { if (on && stand) void read(true); }, [on, stand, read]);
   const waits = on && !!stand && (stand.includes(":waiting") || (!!found && found.phase !== "done"));
@@ -318,10 +318,14 @@ export function HydratePage({ lab, operation, log, stepStarted, cached, onPlan, 
   // stays after they are done until you have chosen Verify in Perception.
   const web = useWebAddresses(lab, plan, states);
   const dnsWaits = yours.some(step => WEB_ADDRESS_STEPS.includes(step.info.id));
-  const webOpen = dnsWaits || (!!web.found && web.found.phase !== "done" && !yours.length);
+  // Until your domain is known the card asks for it, from the plan on: nothing else of the lab waits for it.
+  const asksDomain = web.found?.phase === "domain";
+  // Opened from its row in the list: a lab that has a domain gets another one, one without gets one after all.
+  const [changing, setChanging] = useState(false);
+  const webOpen = dnsWaits || asksDomain || changing || (!!web.found && web.found.phase !== "done" && !yours.length);
   // Opened from its row in the list, while another step is at the top.
   const [webFirst, setWebFirst] = useState(false);
-  const showWeb = webOpen && (!turn || webFirst || WEB_ADDRESS_STEPS.includes(turn.info.id));
+  const showWeb = webOpen && (!turn || webFirst || changing || WEB_ADDRESS_STEPS.includes(turn.info.id));
   const tasks = yours.filter(step => !WEB_ADDRESS_STEPS.includes(step.info.id)).length + (webOpen ? 1 : 0);
 
   /** Check now on the DNS records: public DNS is asked, and a step whose records are all there is done at once. */
@@ -340,6 +344,15 @@ export function HydratePage({ lab, operation, log, stepStarted, cached, onPlan, 
     const saved = await webAction(() => invoke<LabProfile>("save_web_address_code", { labId: lab.labId, host, code }));
     if (saved) onLabSaved(saved);
     return !!saved;
+  };
+
+  const saveDomain = async (domain: string, names: AddressNames) => {
+    const saved = await webAction(() => invoke<LabProfile>("save_web_address_domain", { labId: lab.labId, domain, ...names }));
+    if (!saved) return false;
+    onLabSaved(saved);
+    // A run that is going takes it by itself; else the plan now names the addresses.
+    if (!runningNow.current) await loadPlan();
+    return true;
   };
 
   // Keep the step that matters in view as the run moves on.
@@ -374,24 +387,28 @@ export function HydratePage({ lab, operation, log, stepStarted, cached, onPlan, 
     try { setNote({ text: "", file: await invoke<string>("save_diagnostics", { labId: lab.labId }) }); } catch (value) { onError(value); } finally { setBusy(null); }
   }
 
+  const webCard = lab.options && <WebAddressCard found={web.found} options={lab.options!} changing={changing && !asksDomain} onChanged={() => setChanging(false)} problem={web.problem} count={tasks} reading={web.reading || WEB_ADDRESS_STEPS.includes(checkingStep ?? "")}
+      hydrating={looksBack} canContinue={!!run.canContinue || run.kind === "ready"} opens={id => (plan ?? []).some(step => step.info.id === id && stepStatus(step, states) === "done")}
+      actions={{ onDomain: saveDomain, onCode: saveCode, onAnswer: async answer => { await webAction(() => invoke("answer_web_addresses", { labId: lab.labId, answer })); }, onSaveFile: () => webAction(() => invoke<string>("save_dns_file", { labId: lab.labId })),
+        onCheck: checkWebAddresses, onError }} />;
+
   return <>
     <JourneyRail areas={journey} onSelect={item => item.area.id === "isoc" ? jumpArea("isoc") : item.focus ? jump(item.focus) : jumpArea(item.area.id)} />
     <RunDeck deckRef={deck} cost={cost} run={run} plan={plan} states={states} live={live} operation={running} otherLab={otherLab} progress={progress} reading={reading} log={log} planError={planError} onRecheck={loadPlan}
       stepStarted={stepStarted} now={now} busy={busy} locked={locked} nextCheck={watched && !locked ? nextCheck : 0} checkError={watched && !locked ? checkError : null} readAt={readAt}
       onHydrate={startHydrate} yours={tasks} yourSteps={yours.length} onJump={jump} onDone={onDone} onDiagnostics={saveDiagnostics} />
-    {showWeb && run.kind !== "cleanup" && <div ref={turnBox}><WebAddressCard found={web.found} problem={web.problem} count={tasks} reading={web.reading || WEB_ADDRESS_STEPS.includes(checkingStep ?? "")}
-      hydrating={looksBack} canContinue={!!run.canContinue || run.kind === "ready"} opens={id => (plan ?? []).some(step => step.info.id === id && stepStatus(step, states) === "done")}
-      actions={{ onCode: saveCode, onAnswer: async answer => { await webAction(() => invoke("answer_web_addresses", { labId: lab.labId, answer })); }, onSaveFile: () => webAction(() => invoke<string>("save_dns_file", { labId: lab.labId })),
-        onCheck: checkWebAddresses, onError }} /></div>}
+    {showWeb && run.kind !== "cleanup" && <div ref={turnBox}>{webCard}</div>}
     {turn && !showWeb && run.kind !== "cleanup" && <div ref={turnBox}><YourTurn key={turn.info.id} step={turn} count={tasks} lab={lab} message={tx(shownMessage(live[turn.info.id]?.message || turn.message))}
       checkedAt={checks[turn.info.id] ?? 0} checkLocked={checkLocked} actions={actions} /></div>}
+    {/* The domain is asked beside another step that waits for you: the lab goes on, and it can be entered at any time. */}
+    {asksDomain && !showWeb && run.kind !== "cleanup" && webCard}
     {plan && !running && !busy && <ChangeSummary plan={plan} states={states} lab={lab} cost={cost} minutes={run.remaining} readAt={readAt} now={now} onJump={jump} />}
     {askTenant && question && <TenantDialog question={question} plan={plan ?? []} states={states} locked={locked} onCancel={() => setAskTenant(false)} onConfirm={goOnInTenant} onError={value => { setAskTenant(false); onError(value); }} />}
     {confirmCost && <CostDialog cost={cost} locked={locked} onCancel={() => setConfirmCost(false)} onConfirm={confirmHydrate} />}
     {note && <div className="notice success" role="status"><Icon name="check" size={17} /><KeyText as="div">{note.file ? t("Diagnostics saved: {file}", { file: note.file }) : tx(note.text)}</KeyText></div>}
     <ActivityLog lines={log} live={!!running} />
     {plan && <Timeline plan={plan} states={states} live={live} lab={lab} run={run} rows={rows} areas={areas} stepStarted={stepStarted} now={now} checks={checks}
-      busy={busy} locked={locked} checkLocked={checkLocked} actions={actions} atTop={run.kind === "cleanup" ? [] : [...(webOpen ? WEB_ADDRESS_STEPS : []), ...(turn && !showWeb ? [turn.info.id] : [])]} onShowTurn={showTurn} reading={reading} journey={journey} onHydrate={startHydrate} onRecheck={loadPlan} onError={onError} onDiagnostics={saveDiagnostics} onDehydrate={onDehydrate} onSaveLenders={saveLenders} onPlaybook={onPlaybook} />}
+      busy={busy} locked={locked} checkLocked={checkLocked} actions={actions} atTop={run.kind === "cleanup" ? [] : [...(webOpen ? WEB_ADDRESS_STEPS : []), ...(turn && !showWeb ? [turn.info.id] : [])]} onShowTurn={showTurn} onDomain={asksDomain || changing ? undefined : () => { setChanging(true); window.setTimeout(() => showTurn(WEB_ADDRESS_STEPS[0])); }} reading={reading} journey={journey} onHydrate={startHydrate} onRecheck={loadPlan} onError={onError} onDiagnostics={saveDiagnostics} onDehydrate={onDehydrate} onSaveLenders={saveLenders} onPlaybook={onPlaybook} />}
   </>;
 }
 
@@ -668,6 +685,8 @@ export function Timeline(props: {
   actions: TurnActions;
   /** The steps whose instructions are shown at the top of the page, and the way there. */
   atTop?: string[]; onShowTurn?: (stepId: string) => void;
+  /** Asks for your domain at the top of the page; none while it is asked there already. */
+  onDomain?: () => void;
   /** Starts a hydrate through the same cost gate as the deck. */
   onHydrate: () => void; onRecheck: () => void; onError: (value: unknown) => void;
   onDiagnostics: () => void;
@@ -749,6 +768,7 @@ export function Timeline(props: {
               {atTop && <button className="button small" onClick={() => props.onShowTurn?.(step.info.id)}><Icon name="hand" size={13} />{t("Show me what to do")}</button>}
               {shown === "waiting" && !atTop && <TurnBox step={step} lab={lab} message={message} checkedAt={props.checks[step.info.id] ?? 0} checkLocked={checkLocked} actions={props.actions} />}
               {web && shown !== "done" && !atTop && (step.records ?? []).some(record => record.value) && <RecordRows records={step.records!} unknown={t("Known once Azure has it")} />}
+              {step.info.id === WEB_ADDRESS_STEPS[0] && !!lab.options?.juiceShop && !!props.onDomain && !locked && <button className="button small" onClick={props.onDomain}><Icon name="globe" size={13} />{lab.options.juiceDomain ? t("Use another domain") : t("Use a domain of mine")}</button>}
               {(step.queries ?? []).length > 0 && !atTop && <HuntingQueries queries={step.queries!} open={shown === "waiting"} onError={props.onError} />}
               <KeyText className="tl-why">{tx(step.info.why)}</KeyText>
               {(step.previews ?? []).length > 0 && <p className="tl-preview"><Icon name="info" size={14} /><KeyText as="span">{t("Uses a Microsoft preview feature: {features}. Microsoft can change it without notice.", { features: and(step.previews!.map(tx)) })}</KeyText></p>}

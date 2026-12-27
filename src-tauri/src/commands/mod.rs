@@ -23,7 +23,7 @@ use leftovers::sweep_lab;
 use options::{license_plan, list_license_skus, scan_readiness};
 use runs::{hydrate_lab, hydrate_only, plan_lab, run_in_portal, verify_guided};
 use save_cost::{billable_preview, remove_billable, remove_identity};
-use scenarios::{agent_chat, exposure_action, exposure_view, hunting_records, perception_cost, playbook_offer, playbook_runs, playbook_start, prove_owner, scenario_alerts, scenario_run, threat_article_for};
+use scenarios::{agent_chat, exposure_action, exposure_view, hunting_records, let_tool_in, perception_cost, playbook_offer, playbook_runs, playbook_start, prove_owner, scenario_alerts, scenario_run, threat_article_for};
 use session::{get_session, lab_app_permission_gaps, sign_in, sign_out, stop_operation};
 use status::{issue_access_pass, lab_status, vm_access, vm_power};
 use crate::{control, engine, secretclip};
@@ -160,6 +160,7 @@ pub(crate) async fn control_command(app: tauri::AppHandle, command: String, args
             None => value(exposure_view(lab()?, state()).await),
             Some(action) if crate::engine::exposure::starts_a_session(&action) && args.get("yes").and_then(Value::as_bool) != Some(true) => Err(crate::engine::exposure::needs_yes(&action)),
             Some(action) if action == "own" => value(prove_owner(lab()?, text("host").ok_or("Name the host the token is for.")?, text("token").ok_or("Paste the token Perception shows for the host name.")?, state()).await),
+            Some(action) if action == "tool-address" => value(let_tool_in(lab()?, text("address").filter(|a| !a.trim().eq_ignore_ascii_case("none")).unwrap_or_default(), state()).await),
             Some(action) => exposure_action(lab()?, action, text("host"), text("session"), state()).await,
         },
         // Without yes: the newest threat article, and whether the playbook is due on it.

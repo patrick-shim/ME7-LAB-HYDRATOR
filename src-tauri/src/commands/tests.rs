@@ -91,6 +91,32 @@ fn test_state() -> (AppState, std::path::PathBuf) {
     (state, dir)
 }
 
+/// The domain goes in beside the Hydrate that asks for it. Another one waits
+/// for that run to end: it may be connecting the names it has.
+#[test]
+fn your_domain_goes_in_while_the_lab_is_built_and_changes_only_between_runs() {
+    use super::web_addresses::save_web_address_domain_for;
+    use crate::engine::{journal::StepState, juice, web_addresses::Names};
+    let (state, dir) = test_state();
+    state.profiles.upsert(LabProfile { lab_id: "abc123".into(), options: Some(LabOptions { dvwa: true, ..initial_options() }), ..LabProfile::default() }).unwrap();
+    state.journal.set_step("abc123", juice::DNS_STEP, StepState::WaitingForUser, juice::DOMAIN_ASK).unwrap();
+    *state.busy.lock().unwrap() = Some(crate::state::Operation { lab_id: "abc123".into(), kind: crate::lablock::Work::Hydrate, label: "Hydrating lab abc123".into(), started_at: chrono::Utc::now(), place: "here" });
+    let save = |domain: &str| save_web_address_domain_for(&state, "abc123", domain, &Names::default()).map(|lab| lab.options.unwrap());
+    assert!(save("https://contoso.com").is_err());
+    assert_eq!(state.journal.step_state("abc123", juice::DNS_STEP).unwrap(), StepState::WaitingForUser, "nothing changes for a domain that is none");
+    let options = save("contoso.com").unwrap();
+    assert_eq!((options.juice_domain.as_str(), options.juice_host.as_str(), options.dvwa, options.easm), ("contoso.com", "juice", true, true));
+    assert_eq!(state.journal.step_state("abc123", juice::DNS_STEP).unwrap(), StepState::Pending, "the run then asks for the records");
+    assert!(save("contoso.com").is_ok());
+    assert!(save("fabrikam.com").unwrap_err().contains("when the run has ended"));
+    assert!(save("").is_err());
+    *state.busy.lock().unwrap() = None;
+    assert_eq!(save("fabrikam.com").unwrap().juice_domain, "fabrikam.com");
+    let without = save("").unwrap();
+    assert!(without.no_domain && without.juice_shop && !without.dvwa && !without.easm && !without.juice_waf);
+    std::fs::remove_dir_all(dir).ok();
+}
+
 /// The card asks for its answers while the lab is being built, so they go in
 /// beside that run, and beside nothing else.
 #[test]
@@ -777,7 +803,7 @@ fn option_validation_rejects_injection_and_bad_values() {
     assert_eq!(start.time_zone, "Romance Standard Time", "a new lab starts in the computer's zone");
     assert!(start.include_vm && start.vm_agents && start.mcp_gateway && start.agent_org_share && start.juice_shop && start.juice_waf && start.easm && start.perception_scenarios && start.identity, "a new lab starts with every option on");
     assert!(!start.threat_articles, "but not with the one that starts billed Perception runs by itself");
-    assert!(validate_options(&start).unwrap_err().contains("needs your domain"), "WAF and EASM ask for the domain first");
+    assert_eq!(validate_options(&start), Ok(()), "and is saved as it is: Hydrate asks for the domain");
     let good = crate::engine::LabOptions { juice_domain: "contoso.com".into(), juice_host: "juice".into(), ..start };
     assert!(validate_options(&good).is_ok());
     let mut bad = good.clone();
@@ -999,7 +1025,10 @@ fn lab_options_and_the_cli_accept_the_same_choices() {
             assert!(options.get(key).is_some(), "Lab options has no {key}");
             options[key] = value.clone();
         }
-        let said = validate_options(&serde_json::from_value(options).unwrap());
+        let said = validate_options(&serde_json::from_value(options.clone()).unwrap());
         assert_eq!(said.is_ok(), rule["ok"].as_bool().unwrap(), "{}: {said:?}", rule["case"]);
+        // Lab options has no field for a name: it saves with a free one.
+        let saved = validate_options(&crate::engine::web_addresses::free_names(&serde_json::from_value(options).unwrap(), None));
+        assert_eq!(saved.is_ok(), rule.get("saved").unwrap_or(&rule["ok"]).as_bool().unwrap(), "{} in Lab options: {saved:?}", rule["case"]);
     }
 }

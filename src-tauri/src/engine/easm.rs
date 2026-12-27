@@ -90,8 +90,8 @@ pub fn chosen(options: &LabOptions) -> bool {
 
 /// The rules for the option; the window applies the same ones.
 pub fn check_options(options: &LabOptions) -> Result<(), String> {
-    if options.easm && (!options.juice_shop || juice::host_name(options).is_none()) {
-        return Err("Defender EASM starts from the lab's own host names, so it needs Juice Shop with your domain: turn Juice Shop on with your domain and host name, or turn Defender EASM off.".into());
+    if options.easm && !options.juice_shop {
+        return Err("Defender EASM starts from the lab's own host names, so it needs Juice Shop: turn Juice Shop on too, or turn Defender EASM off.".into());
     }
     Ok(())
 }
@@ -176,7 +176,7 @@ impl Step for EasmWorkspace {
             mode: StepMode::Auto, reversibility: Reversibility::Reversible,
             learn_url: LEARN_URL,
             portal_url: None,
-            depends_on: &["resource-group", "juice-shop"], est_monthly_usd: MONTHLY_USD,
+            depends_on: &["resource-group"], est_monthly_usd: MONTHLY_USD,
         }
     }
 
@@ -184,9 +184,6 @@ impl Step for EasmWorkspace {
         let url = workspace_url(ctx.lab);
         if !chosen(&ctx.lab.options) {
             return not_chosen(ctx, &url, "The Defender EASM workspace");
-        }
-        if juice::host_name(&ctx.lab.options).is_none() {
-            return Ok(Inspection::Blocked { reason: "Defender EASM starts from Juice Shop's host name: enter your domain and host name for Juice Shop in Lab options.".into() });
         }
         let name = workspace_name(&ctx.lab.lab_id);
         let at = region(&ctx.lab.options.region);
@@ -203,9 +200,6 @@ impl Step for EasmWorkspace {
     }
 
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
-        if juice::host_name(&ctx.lab.options).is_none() {
-            return Err("Defender EASM starts from Juice Shop's host name: enter your domain and host name for Juice Shop in Lab options.".into());
-        }
         register_provider(ctx, "Microsoft.Easm").await?;
         let url = workspace_url(ctx.lab);
         let name = workspace_name(&ctx.lab.lab_id);
@@ -365,7 +359,7 @@ impl Step for EasmDiscovery {
         }
         let seeds = seeds(&ctx.lab.options);
         if seeds.is_empty() {
-            return Ok(Inspection::Blocked { reason: "Defender EASM starts from Juice Shop's host name: enter your domain and host name for Juice Shop in Lab options.".into() });
+            return Ok(Inspection::Blocked { reason: super::web_addresses::WAITS.into() });
         }
         let Some(endpoint) = endpoint(ctx.api, ctx.lab, ctx.output(ENDPOINT_KEY)?).await? else {
             return Ok(Inspection::Needed { changes: vec![format!("Start a discovery from {}, once the workspace is ready", seeds.join(" and "))] });
@@ -398,7 +392,7 @@ impl Step for EasmDiscovery {
     async fn apply(&self, ctx: &StepCtx<'_>) -> Result<String, String> {
         let seeds = seeds(&ctx.lab.options);
         if seeds.is_empty() {
-            return Err("Defender EASM starts from Juice Shop's host name: enter your domain and host name for Juice Shop in Lab options.".into());
+            return Err(super::web_addresses::WAITS.into());
         }
         let endpoint = endpoint(ctx.api, ctx.lab, ctx.output(ENDPOINT_KEY)?).await?.ok_or("The Defender EASM workspace is not ready yet. Choose Continue hydrating: its step makes it first.")?;
         let base = data_base(ctx.lab, &endpoint);

@@ -65,6 +65,7 @@ fn lab() -> LabContext {
             juice_shop: false,
             juice_domain: String::new(),
             juice_host: String::new(),
+            no_domain: false,
             juice_token: String::new(),
             juice_waf: false,
             juice_waf_host: String::new(),

@@ -19,6 +19,17 @@ describe("Lab options", () => {
     expect(page({ budgetUsd: 500 })).not.toContain("The budget is below");
   });
 
+  it("asks for no domain, name, code or address, and says when each is asked", () => {
+    const html = page({ juiceDomain: "", juiceHost: "", dvwa: false });
+    expect(html.match(/Asked during Hydrate:/g)).toHaveLength(4);
+    expect(html).toContain("You do not need it ready now.");
+    for (const gone of ["placeholder=\"contoso.com\"", "Perception token", "Pen test tool&#x27;s address", "Name for their host names"]) expect(html).not.toContain(gone);
+    expect(html).toMatch(/<button class="button primary" type="submit">/);
+    // DVWA can be chosen before there is a domain.
+    expect(html).toMatch(/<input type="checkbox"\/>Run DVWA/);
+    expect(page({}).replace(/<[^>]+>/g, "")).toContain("The lab uses contoso.com;");
+  });
+
   it("never blocks Save on a shutdown time that cannot be changed while the VM is off", () => {
     expect(optionProblems({ ...options, shutdownTime: "" })).toEqual(["Choose a time for the daily shutdown."]);
     expect(optionProblems(withVm({ ...options, shutdownTime: "" }, false))).toEqual([]);

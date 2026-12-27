@@ -98,7 +98,8 @@ pub(super) async fn hydrate(state: &AppState, args: &Args, mut id: String, scena
             return Err(e);
         }
     }
-    let result = engine::hydrate(&ctx, &api, &state.journal, &engine::steps::catalog(), &only, |u: StepUpdate| {
+    let saved = || state.profiles.get(&id).ok().and_then(|profile| profile.options);
+    let result = engine::hydrate_asking(&ctx, &saved, &api, &state.journal, &engine::steps::catalog(), &only, |u: StepUpdate| {
         crate::activitylog::write(&id, "step", &u.step_id, &format!("{:?}: {}", u.state, u.message));
         println!("STEP {} {:?}: {}", u.step_id, u.state, u.message);
     })
