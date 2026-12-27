@@ -1,7 +1,7 @@
 //! Active Directory and Defender for Identity (lab option, 1.0.40): a small
 //! on-premises style domain in Azure, watched by Defender for Identity, so
-//! Perception's playbooks get identity alerts, identity posture findings and
-//! identity attack paths to work on.
+//! Perception's playbooks get identity alerts and identity posture findings to
+//! work on.
 //!
 //! Four steps, all behind the Lab options choice "Active Directory and
 //! Defender for Identity", last in the catalog so their long waits hold up

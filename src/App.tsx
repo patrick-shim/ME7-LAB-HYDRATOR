@@ -28,6 +28,7 @@ import { useConnect } from "./connect";
 import { OptionsPage } from "./OptionsPage";
 import { OverviewPage } from "./OverviewPage";
 import { SettingsPage, type Theme } from "./SettingsPage";
+import { HelpPage } from "./HelpPage";
 import { BuildRecord } from "./components/BuildRecord";
 import { DesktopPage } from "./practice/DesktopPage";
 import { AgentPage, useAgentChats } from "./practice/AgentPage";
@@ -389,6 +390,7 @@ export default function App() {
           {page === "identity" && lab && <IdentityPage {...practice} key={lab.labId} lab={lab} runOperation={runOperation} />}
           {page === "playbooks" && lab && <PlaybooksPage {...practice} key={lab.labId} lab={lab} runs={{ ...playbookRuns, started: run => { void askToNotify(); playbookRuns.started(run); } }} focus={playbookFocus} onFocused={clearPlaybookFocus} />}
           {page === "settings" && <SettingsPage lang={lang} theme={theme} version={VERSION} updates={updates} busy={!!operation} onTheme={setTheme} onUpdates={setUpdates} />}
+          {page === "help" && <HelpPage reachable={reachable} onGo={go} onPlaybook={name => { setPlaybookFocus(name); go("playbooks"); }} onError={fail} />}
           {page === "dehydrate" && lab && <DehydratePage key={lab.labId} lab={lab} signedIn={signedIn} operation={operation} otherLabRunning={otherLabRunning} log={log} runOperation={runOperation} report={cleanupReport?.labId === lab.labId ? cleanupReport.report : null} reportKind={cleanupReport?.labId === lab.labId ? cleanupReport.kind : null} onRemoved={async kept => { const removed = lab.labId; setSession(null); setLabId(null); await refreshLabs(); go("labs"); setEnded({ say: () => ({ tone: "done", text: sentences(t("Removed the tenant setup and forgot lab {lab}.", { lab: removed }), kept && tx(kept)), items: [] }), labId: removed, kind: "dehydrate" }); }} onError={fail} onGo={() => go("connect")} />}
         </Boundary>
 

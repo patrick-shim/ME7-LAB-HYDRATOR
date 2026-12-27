@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::hunting::HuntingQuery;
-use super::scenario_view::{IDENTITY_PATHS, TRIAGE};
+use super::scenario_view::{INVESTIGATE, TRIAGE};
 use super::scenario_phish::SUBJECT;
 use super::signal_items::{CLOUD, ENDPOINT, PHISH};
 use crate::api::Api;
@@ -334,7 +334,7 @@ IdentityQueryEvents
             ),
         ],
         next: "In a real incident, disable the employee's account and reset its password, then check where else it signed in. MITRE ATT&CK techniques: T1087.002 (Domain Account) and T1069.002 (Domain Groups).".into(),
-        playbook: IDENTITY_PATHS,
+        playbook: INVESTIGATE,
     }
 }
 
@@ -389,7 +389,7 @@ IdentityLogonEvents
             ),
         ],
         next: "In a real incident, first block any account that signed in after the tries, then require multifactor authentication. MITRE ATT&CK technique: T1110.003 (Password Spraying).".into(),
-        playbook: IDENTITY_PATHS,
+        playbook: INVESTIGATE,
     }
 }
 

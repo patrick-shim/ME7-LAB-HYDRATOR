@@ -122,7 +122,7 @@ export interface Playbook {
   /** Each agent's Perception team, in the same order ("" if it has none). */
   teams: ("red" | "blue" | "green" | "")[];
   /** Which part of the lab gives it its input. */
-  source: "scenario" | "signals" | "personas" | "juice" | "threat-intelligence" | "identity" | "none";
+  source: "scenario" | "signals" | "personas" | "juice" | "threat-intelligence" | "none";
   /** What the playbook asks for when you run it. */
   input: string;
   state: "ready" | "waiting" | "partly" | "unavailable";

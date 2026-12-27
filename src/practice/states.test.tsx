@@ -129,6 +129,6 @@ describe("the left menu", () => {
     // Every closed page names the same next thing, also where the line is hidden.
     expect(html).toContain("Lab options: Sign in and choose a subscription first.");
     expect(html).toContain("Hydrate: Sign in and choose a subscription first.");
-    expect(html.match(/disabled=""/g)).toHaveLength(MENU.flatMap(group => group.items).length - 3);
+    expect(html.match(/disabled=""/g)).toHaveLength(MENU.flatMap(group => group.items).length - 4);
   });
 });

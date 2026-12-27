@@ -1219,10 +1219,10 @@ fn the_playbook_list_says_what_the_lab_gives_each_playbook() {
     assert_eq!(get(&view, "Identify attack paths").value, "sub-1");
     assert_eq!(get(&view, "Assess identity risks").value, "sub-1 / id-e7lab-abc123-web");
     assert_eq!(get(&view, "Triage alert").state, "ready");
-    // Without the lab's Active Directory, the identity paths playbook waits for that Lab option.
+    // The lab makes none of the sign-in attacks the identity paths playbook works on.
     let paths = get(&view, "Close identity attack paths used in your environment");
-    assert_eq!((paths.state, paths.source), ("waiting", "identity"));
-    assert!(paths.how.contains("Turn on Active Directory and Defender for Identity in Lab options"), "{}", paths.how);
+    assert_eq!((paths.state, paths.source), ("unavailable", "none"));
+    assert!(paths.how.contains("Entra ID Protection detected in the tenant"), "{}", paths.how);
     assert_eq!(get(&view, "Run web pen test").state, "waiting");
     // With Juice Shop on your domain, the web playbooks get its address.
     options.juice_shop = true;
@@ -1314,7 +1314,7 @@ fn the_scenario_tree_names_what_was_built_and_which_playbooks_and_agents_use_it(
     for p in &view.playbooks {
         assert!(!p.agents.is_empty() && p.agents.iter().all(|a| a.ends_with("Agent")), "{}: {:?}", p.name, p.agents);
         assert_eq!(p.teams.len(), p.agents.len(), "{}", p.name);
-        assert!(["scenario", "signals", "personas", "juice", "threat-intelligence", "identity", "none"].contains(&p.source), "{}", p.source);
+        assert!(["scenario", "signals", "personas", "juice", "threat-intelligence", "none"].contains(&p.source), "{}", p.source);
     }
     let triage = view.playbooks.iter().find(|p| p.name == "Triage alert").unwrap();
     assert_eq!((triage.agents, triage.source), (&["Triage Agent"][..], "signals"));

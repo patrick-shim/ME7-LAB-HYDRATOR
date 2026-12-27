@@ -11,6 +11,7 @@ The left menu holds the app's pages:
 | **Build the lab** | **Lab options**, **Hydrate**, **Dehydrate** |
 | **Try the lab** | **VM and users**, **Agent chat**, **Threat signals**, **Defender hunting**, **Web app attack and defense**, **Active Directory**, **Perception playbooks** |
 | **Settings** | **Connect**, **Readiness**, **App settings** |
+| **Technical help**, at the bottom | What the lab's products and Perception's agents and playbooks do, what they read and what they change, with examples, use cases, a search and links to Microsoft Learn. It opens without a lab and changes nothing |
 
 A first lab goes **Labs → Connect → Lab options → Hydrate**, then **Overview** and **Try the lab**, and **Dehydrate** when you are done. A page opens once what it needs is there: Lab options after you sign in and choose a subscription, the pages that work on the lab after you save its options. A dot beside a page's name means something there needs you.
 
@@ -60,7 +61,7 @@ When a new version needs a permission the tenant's setup lacks, Connect, Hydrate
 | DVWA and WebGoat | Off | Two more deliberately vulnerable web apps without a WAF, each its own option, in a resource group and network of their own that let out only what Azure needs to start them. Defender EASM is told one name of your domain and finds them by itself; you then pen test them with Perception or a tool of your own (needs Juice Shop; Hydrate asks for your domain; about US$31 a month for the network plus US$12 for each app; [details](perception.md#dvwa-and-webgoat-lab-option)) |
 | Perception scenarios | On | Azure resources set up wrong on purpose, two Defender for Cloud plans and test alerts, so Perception's playbooks have something to work on (about US$39 a month plus the plans; [details](perception.md#perception-scenarios-lab-option)) |
 | New threat articles | Off | While the app is open and you are signed in, it looks every hour for a new Microsoft threat article and starts Perception's Protect against a threat on it, at most once a day (Perception bills each run; [details](perception.md#new-threat-articles-lab-option)) |
-| Active Directory and Defender for Identity | On | A small Active Directory domain of the lab's own (a domain controller and a member server) watched by Defender for Identity, with weak spots set up on purpose and identity signals, so Perception's identity playbooks have work to do (about US$288 a month; [details](perception.md#active-directory-and-defender-for-identity-lab-option)) |
+| Active Directory and Defender for Identity | On | A small Active Directory domain of the lab's own (a domain controller and a member server) watched by Defender for Identity, with weak spots set up on purpose and identity signals, so Perception's Triage alert and Investigate attack playbooks have identity alerts to work on (about US$288 a month; [details](perception.md#active-directory-and-defender-for-identity-lab-option)) |
 
 A new lab starts with every option on except DVWA, WebGoat and New threat articles, about US$480 a month in Azure while it runs; the page adds up your choice as you change it. Untick what you do not need. The page asks for no domain, token or address: the Hydrate page asks for your domain, and builds everything that does not need it in the meantime. A lab you already saved keeps its options.
 

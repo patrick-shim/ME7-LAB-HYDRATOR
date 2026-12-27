@@ -96,7 +96,7 @@ Perception 데모나 학습에 쓸 신호와 대상을 앱이 준비해 줍니�
 
 ## Active Directory 및 Defender for Identity(선택)
 
-클라우드 전용 테넌트에는 Defender for Identity가 지켜볼 도메인 컨트롤러가 없습니다. 이 옵션은 랩 전용의 작은 Active Directory 도메인을 Azure에 만들어 Defender for Identity가 지켜보게 하고, Perception의 ID 플레이북(**Close identity attack paths used in your environment** 등)이 다룰 대상을 준비합니다.
+클라우드 전용 테넌트에는 Defender for Identity가 지켜볼 도메인 컨트롤러가 없습니다. 이 옵션은 랩 전용의 작은 Active Directory 도메인을 Azure에 만들어 Defender for Identity가 지켜보게 하고, Perception의 **Triage alert**와 **Investigate attack** 플레이북이 다룰 ID 경고를 준비합니다.
 
 1. 새 랩에는 **랩 옵션**(Lab options)의 **Active Directory 및 Defender for Identity**가 켜져 있어 구축할 때 함께 만들어집니다. 꺼 두었다면 켜고 저장한 다음 **구축**(Hydrate)에서 **구축 계속**(Continue hydrating)을 선택합니다. 앱은 공용 주소가 없는 Windows Server 2025 서버 두 대(도메인 컨트롤러 `me7dc-<월일-시각>`, 구성원 서버 `me7ws-<월일-시각>`. 예: 랩 `261221-1930`이면 `me7dc-1221-1930`)를 별도 리소스 그룹 `rg-me7lab-<id>-identity`에 만들고, 도메인 `me7lab-<id>.internal`을 구성하고, 일부러 약점 4개(암호가 만료되지 않는 관리자, 아무도 쓰지 않는 관리자, 서비스 주체 이름이 있는 관리자 서비스 계정, 제약 없는 위임이 설정된 구성원 서버)를 만듭니다. 비용은 월 약 US$288이며, 구독에 작은 크기가 열려 있지 않거나 구독에 Defender for Servers Plan 2가 켜져 있으면 최대 월 약 US$337입니다. 앱은 만들기 전에 비용을 먼저 보여 줍니다.
 2. Defender for Identity 센서는 도메인 컨트롤러의 Defender for Endpoint 안에서 실행됩니다. 앱이 센서를 활성화하고 실행될 때까지 기다리며, 테넌트에서 처음 활성화할 때는 최대 1시간이 걸릴 수 있습니다. 센서 권한이 없다는 안내가 보이면 **연결**(Connect)에서 **이 테넌트 다시 설정**(Set up this tenant again)을 전역 관리자로 한 번 실행하세요. Microsoft가 앱의 센서 활성화를 받아 주지 않는 테넌트에서는 단계가 Defender 포털 **Settings > Identities > Sensors**에서 이 랩의 도메인 컨트롤러에 **Activate**를 선택하라고 안내하고, 그 뒤 센서의 활동으로 실행을 확인합니다. 이전 랩의 도메인 컨트롤러가 목록에 남아 있을 수 있으니 이 랩의 것만 활성화하세요.

@@ -1036,8 +1036,8 @@ fn watched(journal: &Journal) {
     }
 }
 
-/// With the lab's Active Directory on, the alert, posture and identity
-/// playbooks take what it gives, with or without the cloud scenario.
+/// With the lab's Active Directory on, the alert and posture playbooks take
+/// what it gives, with or without the cloud scenario.
 #[test]
 fn the_playbooks_take_what_the_lab_domain_gives() {
     let journal = Journal::in_memory().unwrap();
@@ -1045,16 +1045,14 @@ fn the_playbooks_take_what_the_lab_domain_gives() {
     let get = |v: &scenario_view::ScenarioView, name: &str| v.playbooks.iter().find(|p| p.name == name).cloned().unwrap();
     journal.set_step("abc123", "perception-agents", StepState::Done, "").unwrap();
     let view = scenario_view::view(&journal, "abc123", "sub-1", &options).unwrap();
-    let paths = get(&view, scenario_view::IDENTITY_PATHS);
-    assert_eq!(paths.state, "waiting");
-    assert!(paths.how.starts_with("Waits for Active Directory and Defender for Identity on Hydrate"), "{}", paths.how);
+    assert_eq!(get(&view, scenario_view::TRIAGE).state, "waiting");
     assert!(get(&view, scenario_view::TRIAGE).how.starts_with("Waits for Active Directory and Defender for Identity on Hydrate"));
     assert!(view.identity.as_ref().is_some_and(|i| !i.watched && i.domain == "e7lab-abc123.internal"));
 
     watched(&journal);
     let view = scenario_view::view(&journal, "abc123", "sub-1", &options).unwrap();
-    assert_eq!(get(&view, scenario_view::IDENTITY_PATHS).state, "ready");
-    assert!(get(&view, scenario_view::IDENTITY_PATHS).how.contains("member server e7ws-abc123 trusted for unconstrained delegation"));
+    // Microsoft names Entra ID Protection's detections as this playbook's input, not an on-premises domain.
+    assert_eq!(get(&view, scenario_view::IDENTITY_PATHS).state, "unavailable");
     assert_eq!(get(&view, scenario_view::POSTURE).state, "ready");
     assert!(get(&view, scenario_view::EXPOSURES).how.starts_with("Choose recommendations about domain e7lab-abc123.internal"));
     assert_eq!(get(&view, scenario_view::TRIAGE).state, "waiting", "no alert before the signals");
@@ -1079,10 +1077,9 @@ fn the_playbooks_take_what_the_lab_domain_gives() {
     let view = scenario_view::view(&journal, "abc123", "sub-1", &both).unwrap();
     assert!(get(&view, scenario_view::TRIAGE).how.contains("Or choose an alert Defender for Identity raised about domain e7lab-abc123.internal"));
 
-    // Off: the page has no Active Directory part, and the playbook says how to get one.
+    // Off: the page has no Active Directory part.
     let view = scenario_view::view(&journal, "abc123", "sub-1", &lab().options).unwrap();
     assert!(view.identity.is_none());
-    assert!(get(&view, scenario_view::IDENTITY_PATHS).how.starts_with("Turn on Active Directory and Defender for Identity in Lab options"));
 }
 
 #[test]

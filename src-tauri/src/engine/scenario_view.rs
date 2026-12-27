@@ -38,8 +38,6 @@ pub mod source {
     pub const JUICE: &str = "juice";
     /// Microsoft's threat intelligence articles: nothing to build.
     pub const THREAT_INTELLIGENCE: &str = "threat-intelligence";
-    /// The lab's Active Directory, watched by Defender for Identity.
-    pub const IDENTITY: &str = "identity";
     /// Needs something this lab does not build.
     pub const NONE: &str = "none";
 }
@@ -56,7 +54,7 @@ pub const PLAYBOOK_AGENTS: &[(&str, &[&str], &str)] = &[
     (POSTURE, &["Posture Prioritization Agent"], source::SCENARIO),
     (EXPOSURES, &["Risk Reduction Agent"], source::SCENARIO),
     (PHISHING_RISK, &["Identity Risk Reduction Agent"], source::PERSONAS),
-    (IDENTITY_PATHS, &["Identity Risk Reduction Agent"], source::IDENTITY),
+    (IDENTITY_PATHS, &["Identity Risk Reduction Agent"], source::NONE),
     (ASSESS_IDENTITY, &["Recon Agent"], source::SCENARIO),
     (WEB_PEN_TEST, &["Web App Pen Test Agent"], source::JUICE),
     (PROTECT_WEB, &["Web App Pen Test Agent", "Web App Risk Reduction Agent"], source::JUICE),
@@ -182,8 +180,8 @@ struct Facts<'a> {
     front_door: super::juice_waf::FrontDoor,
 }
 
-/// A playbook's state (ready, waiting or partly) and how to run it, or what
-/// it waits for, in whole sentences: the window translates each one.
+/// A playbook's state (`Playbook::state`) and how to run it, or what it waits
+/// for, in whole sentences: the window translates each one.
 type Ready = (&'static str, String);
 
 fn ready(how: String) -> Ready {
@@ -395,12 +393,11 @@ impl<'a> Facts<'a> {
         }
     }
 
+    /// It works on Entra ID Protection's detections of two sign-in attacks and
+    /// reads Microsoft Entra data only (Microsoft Learn, December 2026). The
+    /// lab makes neither attack, and its Active Directory is not its input.
     fn identity_paths(&self) -> Ready {
-        match &self.identity {
-            Some(a) if a.watched => ready(format!("Defender for Identity watches domain {} on domain controller {}. The domain has weak spots set up on purpose for this playbook: an admin whose password never expires, an admin who never signs in, an admin service account with a service principal name, and member server {} trusted for unconstrained delegation. Allow up to a day after the sensor runs for Defender to map the paths through them.", a.domain, a.domain_controller, a.member_server)),
-            Some(_) => waiting("Waits for Active Directory and Defender for Identity on Hydrate (Watch the domain with Defender for Identity)."),
-            None => waiting(format!("Turn on Active Directory and Defender for Identity in Lab options (about US${} a month): it builds a domain watched by Defender for Identity.", super::identity::MONTHLY_USD)),
-        }
+        ("unavailable", "This playbook proposes policies against sign-in attacks that Entra ID Protection detected in the tenant: device code phishing, and an attacker between the user and the sign-in page (AiTM). This lab makes no such attack, and the weak spots of its Active Directory are not what the playbook reads. If your tenant has such detections, run it in the Defender portal.".to_owned())
     }
 
     fn assess_identity(&self) -> Ready {

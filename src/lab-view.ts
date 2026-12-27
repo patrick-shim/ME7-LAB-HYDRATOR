@@ -4,14 +4,14 @@ import { named } from "./naming";
 import { operationWords } from "./operation-words";
 import type { DehydrateReport, LabProfile, Operation, PlannedStep, StepState, StepUpdate } from "./types";
 
-export type Page = "labs" | "overview" | "options" | "hydrate" | "dehydrate" | "desktop" | "agent" | "signals" | "hunting" | "webapp" | "identity" | "playbooks" | "connect" | "readiness" | "settings";
+export type Page = "labs" | "overview" | "options" | "hydrate" | "dehydrate" | "desktop" | "agent" | "signals" | "hunting" | "webapp" | "identity" | "playbooks" | "connect" | "readiness" | "settings" | "help";
 
 /** The pages that need the lab's options saved: what they show is the lab. */
 const LAB_PAGES: Page[] = ["overview", "hydrate", "dehydrate", "desktop", "agent", "signals", "hunting", "webapp", "identity", "playbooks"];
 
 /** The pages a lab can reach, based on how far its setup has come. */
 export function reachablePages(lab: LabProfile | null, signedIn: boolean): Set<Page> {
-  const pages = new Set<Page>(["labs", "readiness", "settings"]);
+  const pages = new Set<Page>(["labs", "readiness", "settings", "help"]);
   if (!lab) return pages;
   pages.add("connect");
   if (!signedIn || !lab.subscriptionId) return pages;

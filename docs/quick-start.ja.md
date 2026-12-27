@@ -96,7 +96,7 @@ Perception のデモや学習に使うシグナルと対象を、アプリが用
 
 ## Active Directory と Defender for Identity (オプション)
 
-クラウドのみのテナントには、Defender for Identity が監視するドメイン コントローラーがありません。このオプションは、ラボ専用の小さな Active Directory ドメインを Azure に作成して Defender for Identity に監視させ、Perception の ID プレイブック (**Close identity attack paths used in your environment** など) が扱う対象を用意します。
+クラウドのみのテナントには、Defender for Identity が監視するドメイン コントローラーがありません。このオプションは、ラボ専用の小さな Active Directory ドメインを Azure に作成して Defender for Identity に監視させ、Perception の **Triage alert** と **Investigate attack** プレイブックが扱う ID アラートを用意します。
 
 1. 新しいラボでは **ラボのオプション (Lab options)** の **Active Directory と Defender for Identity** がオンになっており、構築時に一緒に作成されます。オフにしていた場合は、オンにして保存し、**構築 (Hydrate)** で **構築を続ける (Continue hydrating)** を選択します。アプリは、パブリック アドレスのない Windows Server 2025 サーバー 2 台 (ドメイン コントローラー `me7dc-<月日-時刻>`、メンバー サーバー `me7ws-<月日-時刻>`。例: ラボ `261221-1930` なら `me7dc-1221-1930`) を専用のリソース グループ `rg-me7lab-<id>-identity` に作成し、ドメイン `me7lab-<id>.internal` を構成して、意図的な弱点を 4 つ (パスワードが無期限の管理者、誰も使わない管理者、サービス プリンシパル名を持つ管理者のサービス アカウント、制約のない委任が設定されたメンバー サーバー) 設定します。コストは月約 US$288 で、サブスクリプションに小さいサイズが空いていない場合やサブスクリプションで Defender for Servers Plan 2 がオンの場合は最大で月約 US$337 です。アプリは作成前にコストを表示します。
 2. Defender for Identity のセンサーは、ドメイン コントローラーの Defender for Endpoint の中で動作します。アプリがセンサーを有効化し、動作するまで待ちます。テナントで初めて有効化するときは最大 1 時間かかることがあります。センサーの権限がないという案内が表示された場合は、**接続 (Connect)** で **このテナントを再セットアップ (Set up this tenant again)** をグローバル管理者として一度実行してください。Microsoft がアプリによるセンサーの有効化を受け付けないテナントでは、ステップが Defender ポータルの **Settings > Identities > Sensors** でこのラボのドメイン コントローラーの **Activate** を選ぶよう案内し、その後センサーのアクティビティで動作を確認します。以前のラボのドメイン コントローラーが一覧に残っている場合があるので、このラボのものだけを有効化してください。

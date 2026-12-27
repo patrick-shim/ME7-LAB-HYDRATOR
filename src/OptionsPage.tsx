@@ -237,7 +237,7 @@ export function OptionsPage({ lab, running = null, onSaved, onError }: { lab: La
 
     <section className="panel form-panel">
       <div className="panel-title"><BrandChip brand="entra-id" icon="people" /><h2>{t("Active Directory and Defender for Identity")}</h2></div>
-      <label className="check-line"><input type="checkbox" checked={!!options.identity} onChange={event => set("identity", event.target.checked)} />{t("Build a small Active Directory domain watched by Defender for Identity, for Perception's identity playbooks")}</label>
+      <label className="check-line"><input type="checkbox" checked={!!options.identity} onChange={event => set("identity", event.target.checked)} />{t("Build a small Active Directory domain watched by Defender for Identity, for identity alerts and weak spots to work on")}</label>
       <StaysNote was={lab.options?.identity} now={options.identity} text={t("Turning this off removes nothing. If Hydrate already built the domain, its two servers stay and keep costing about US${amount} a month until you choose Remove Active Directory, Save cost or Dehydrate lab on the Dehydrate page.", { amount: costs.identity })} />
       <KeyText className="panel-copy">{t("An Active Directory of the lab's own with weak spots on purpose, watched by Defender for Identity, to practice identity attacks.")}</KeyText>
       <KeyText className="panel-copy">{t("Cost: about US${amount} a month for the two servers, their disks and Defender for Servers Plan 1 on each; both run around the clock. Dehydrate and Save cost remove them.", { amount: costs.identity })}</KeyText>

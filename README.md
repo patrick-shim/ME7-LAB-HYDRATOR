@@ -40,7 +40,7 @@ A desktop app for Windows (x64 and ARM64) and macOS (Apple silicon), its window 
 - **Perception scenarios**: Azure resources set up wrong on purpose, Defender for Cloud plans and test alerts, so Perception's playbooks have work to do (about US$39 a month plus the plans).
 - **DVWA and WebGoat**: two more vulnerable web apps in an isolated network, for Defender EASM to find by itself and for your own pen tests (off until you choose them; about US$55 a month for both).
 - **New threat articles**: while the app is open, starts Perception's Protect against a threat by itself when Microsoft publishes a threat article, at most once a day (off until you choose it; Perception bills each run).
-- **Active Directory and Defender for Identity**: a small domain of the lab's own, watched by Defender for Identity, with weak spots and identity signals for Perception's identity playbooks (about US$288 a month).
+- **Active Directory and Defender for Identity**: a small domain of the lab's own, watched by Defender for Identity, with weak spots, and identity signals that raise alerts for Perception's Triage alert and Investigate attack playbooks (about US$288 a month).
 - **Share the sample agent** with everyone in the organization, not just you.
 
 ## Get started
@@ -114,7 +114,7 @@ Details are in the [lab reference](docs/lab-reference.md#what-the-lab-costs).
 | [Command line](docs/cli.md) | Every command, its options and output |
 | [Getting help](docs/support.md) | Diagnostics, common problems, what has been tested |
 | [Architecture](docs/architecture.md), [window design](docs/design.md), [authentication](docs/authentication.md), [build](docs/build.md) | How the app is built, and how to build it yourself |
-| [Release notes](docs/releases/1.0.78.md) | What changed in this version |
+| [Release notes](docs/releases/1.0.79.md) | What changed in this version |
 
 This overview is also available as [Word](docs/ME7-Lab-Overview.docx) and [PDF](docs/ME7-Lab-Overview.pdf).
 

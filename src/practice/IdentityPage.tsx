@@ -100,7 +100,7 @@ export function IdentityPractice({ lab, view, identity, locked, why, runOperatio
     </Part>
 
     <Part name="results">
-      <KeyText className="panel-copy">{t("Defender for Identity finds the weak spots, and Perception's Close identity attack paths used in your environment playbook works on them. Set up the weak spots again puts back any that you or Perception fixed.")}</KeyText>
+      <KeyText className="panel-copy">{t("Perception's Triage alert and Investigate attack playbooks work on the alerts Defender for Identity raises here. It lists the weak spots as recommendations, which Reduce exposures risk takes. Set up the weak spots again puts back any that you or Perception fixed.")}</KeyText>
       {identity.queries.length > 0 && <HuntingQueries queries={identity.queries} open={false} onError={onError} />}
       <div className="form-actions">
         <button className="button ghost" onClick={() => openLink(ALERTS_URL).catch(onError)}>{t("Open Defender alerts")}<Icon name="external" size={13} /></button>

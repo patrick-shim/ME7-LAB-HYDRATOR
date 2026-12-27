@@ -17,8 +17,8 @@ const lab: LabProfile = { labId: "a1b2c3", tenant: "x.onmicrosoft.com", tenantId
 
 describe("lab view", () => {
   it("unlocks pages as the lab progresses", () => {
-    // This computer's check and the app's own settings need no lab.
-    expect([...reachablePages(null, false)]).toEqual(["labs", "readiness", "settings"]);
+    // This computer's check, the app's own settings and the help need no lab.
+    expect([...reachablePages(null, false)]).toEqual(["labs", "readiness", "settings", "help"]);
     expect(reachablePages(lab, false).has("connect")).toBe(true);
     expect(reachablePages(lab, true).has("options")).toBe(false);
     expect(reachablePages({ ...lab, subscriptionId: "s" }, true).has("options")).toBe(true);

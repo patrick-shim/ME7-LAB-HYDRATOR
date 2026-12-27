@@ -213,7 +213,7 @@ Once the scenario is built, its step on **Hydrate** opens on **What this lab giv
 | Reduce credential phishing risk | Identity Risk Reduction Agent | The lab's admin personas, which sign in with an access pass rather than phishing-resistant sign-in |
 | Assess identity risks | Recon Agent | The subscription and the managed identity `id-me7lab-<id>-web` |
 | Run web pen test, Protect web app | Web App Pen Test Agent; Web App Pen Test and Web App Risk Reduction Agents | Juice Shop, with the [Juice Shop option](#owasp-juice-shop-for-perceptions-pen-test-lab-option); [DVWA and WebGoat](#dvwa-and-webgoat-lab-option) for the pen test. Protect web app's WAF part needs [Juice Shop behind Azure WAF](#juice-shop-behind-azure-waf-lab-option) |
-| Close identity attack paths used in your environment | Identity Risk Reduction Agent | The lab's own domain with its weak spots, with the [Active Directory and Defender for Identity option](#active-directory-and-defender-for-identity-lab-option). Allow up to a day after its sensor runs |
+| Close identity attack paths used in your environment | Identity Risk Reduction Agent | Nothing. It proposes policies against sign-in attacks that Entra ID Protection detected in the tenant (device code phishing, and adversary-in-the-middle phishing), and reads Microsoft Entra data only. The lab makes no such attack, and the weak spots of its Active Directory are not what the playbook reads, so the app does not start it. If your tenant has such detections, run it in the Defender portal |
 
 ### Start a playbook from the app
 
@@ -235,7 +235,7 @@ Cost: about US$39 a month for the scenario's own resources (the always-on VM, it
 
 ## Active Directory and Defender for Identity (lab option)
 
-Defender for Identity watches Active Directory domain controllers. A cloud-only tenant has none, so Defender for Identity has nothing to watch, and Perception's **Close identity attack paths used in your environment** playbook has nothing to work on. This option builds a small domain of the lab's own in Azure, has Defender for Identity watch it, sets up a few weak spots on purpose, and sends identity signals from inside the domain, so the identity alerts, the posture assessments and that playbook all have something to show. Nothing of it is reachable from the internet: the servers have no public address, and the app works on them only through Azure Run Command.
+Defender for Identity watches Active Directory domain controllers. A cloud-only tenant has none, so Defender for Identity has nothing to watch. This option builds a small domain of the lab's own in Azure, has Defender for Identity watch it, sets up a few weak spots on purpose, and sends identity signals from inside the domain, so the identity alerts and the posture assessments have something to show. Nothing of it is reachable from the internet: the servers have no public address, and the app works on them only through Azure Run Command.
 
 Windows allows 15 characters in a computer name, so in the servers' Windows names and the NetBIOS name `<id>` stands for the month, day and time of the lab id: lab `261221-1930` has `me7dc-1221-1930` and `me7ws-1221-1930`, and the NetBIOS name `ME7LAB12211930`. The other names carry the whole id.
 
@@ -250,7 +250,6 @@ The **Active Directory** page shows the domain, the two servers, whether the sen
 
 | Playbook | What this option gives it |
 | --- | --- |
-| Close identity attack paths used in your environment | The lab's domain with its four weak spots |
 | Triage alert, Investigate attack | The alerts and incidents Defender for Identity raises about the lab's domain after the identity signals |
 | Plan for posture remediation, Reduce exposures risk | The domain's weak spots, which Defender for Identity lists as recommendations |
 

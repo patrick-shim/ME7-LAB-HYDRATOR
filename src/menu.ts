@@ -1,4 +1,4 @@
-/** The left menu: Overview, building the lab, trying it out, and the settings. */
+/** The left menu: Overview, building the lab, trying it out, the settings, and the help. */
 
 import { mark } from "./i18n";
 import type { Page } from "./lab-view";
@@ -36,6 +36,9 @@ export const MENU: MenuGroup[] = [
     { id: "connect", name: mark("Connect"), icon: "key", caption: mark("Setup, sign-in, subscription") },
     { id: "readiness", name: mark("Readiness"), icon: "search", caption: mark("Check this computer and the tenant") },
     { id: "settings", name: mark("App settings"), icon: "settings", caption: mark("Language, theme, updates") },
+  ] },
+  { name: null, items: [
+    { id: "help", name: mark("Technical help"), icon: "help", caption: mark("The lab's products and Perception's agents, explained") },
   ] },
 ];
 
