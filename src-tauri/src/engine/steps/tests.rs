@@ -30,6 +30,26 @@ fn catalog_dependencies_point_backwards() {
     }
 }
 
+/// What Microsoft finishes by itself starts early, and what waits for it comes
+/// last: a full build waited about an hour with nothing else going on.
+#[test]
+fn the_steps_that_wait_come_last_and_what_they_wait_for_starts_early() {
+    let ids: Vec<_> = catalog().iter().map(|s| s.info().id).collect();
+    let at = |id: &str| ids.iter().position(|i| *i == id).unwrap();
+    assert_eq!(&ids[ids.len() - 6..], &["local-agents", "scenario-signals", "juice-waf-domain", "easm-discovery", "identity-sensor", "identity-signals"]);
+    // The DNS records are asked for before the long steps, and the servers
+    // are built before them too: both then have the time those steps take.
+    for asked in ["juice-dns", "juice-waf-dns", "targets-dns"] {
+        assert!(at(asked) < at("identity-servers"), "{asked}");
+    }
+    for long in ["dvwa", "webgoat", "scenario-cloud", "foundry-account", "mcp-gateway", "vm-agents"] {
+        assert!(at("identity-domain") < at(long), "{long}");
+    }
+    // It runs the detection test on the lab VM only when that is built,
+    // without naming it as needed: a lab can have no VM.
+    assert!(at("session-host") < at("scenario-signals"));
+}
+
 #[test]
 fn a_failed_deployment_names_azures_innermost_cause() {
     let wrapped = json!({"code": "DeploymentFailed", "message": "At least one resource deployment operation failed.", "details": [

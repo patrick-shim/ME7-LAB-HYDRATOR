@@ -431,10 +431,6 @@ impl SessionHost {
         Ok(Some(VmSize { name: name.to_owned(), disk_controller: if nvme { "NVMe" } else { "SCSI" } }))
     }
 
-    pub async fn resolve_size(ctx: &StepCtx<'_>) -> Result<VmSize, String> {
-        Self::size_skipping(ctx, &[]).await?.0.ok_or_else(|| Self::no_size(ctx))
-    }
-
     /// The size to build, leaving out those Azure had no room for in this
     /// build. With sizes left out, only one that fits the free cores counts:
     /// a size over the quota would trade "no room" for a quota error on a

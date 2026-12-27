@@ -1127,8 +1127,9 @@ fn seen_by_activity() -> SensorState {
 
 pub struct IdentitySensor;
 
-/// How long the step waits for Defender for Endpoint on the servers before
-/// it onboards them itself, and in all, in minutes on the clock. Defender
+/// How long Defender for Servers has, from when the servers were built, to
+/// onboard them to Defender for Endpoint before the step does it itself, and
+/// how long the step waits for that in all, in minutes on the clock. Defender
 /// for Servers took about 40 minutes on a new domain controller in the
 /// tenant the app was tested in.
 const MDE_OWN_AFTER: u32 = 30;
@@ -1199,13 +1200,25 @@ impl IdentitySensor {
         )
     }
 
+    /// How many minutes ago the newer of the two servers was built, by Azure's
+    /// creation time; 0 when Azure does not say.
+    async fn built_minutes_ago(ctx: &StepCtx<'_>) -> u32 {
+        let mut youngest = u32::MAX;
+        for role in [Role::Dc, Role::Ws] {
+            let made = server(ctx, role).await.ok().flatten().map(|vm| text(&vm, "/properties/timeCreated")).unwrap_or_default();
+            let age = chrono::DateTime::parse_from_rfc3339(&made).map_or(0, |made| chrono::Utc::now().signed_duration_since(made).num_minutes());
+            youngest = youngest.min(u32::try_from(age).unwrap_or(0));
+        }
+        youngest
+    }
+
     /// Waits until both servers are onboarded to Defender for Endpoint.
     async fn endpoint(ctx: &StepCtx<'_>) -> Result<(), String> {
         let started = tokio::time::Instant::now();
         // A run that continues one that onboarded the servers itself does not
         // wait for Defender for Servers all over again.
         let own_before = ctx.output(MDE_OWN_KEY)?.is_some();
-        let mut again_at = None;
+        let mut own_at = (own_before || ctx.output(MDE_KEY)?.as_deref() == Some("onboarded")).then_some(0);
         loop {
             let mut left = Vec::new();
             for role in [Role::Dc, Role::Ws] {
@@ -1223,9 +1236,15 @@ impl IdentitySensor {
             let names: Vec<String> = left.iter().map(|r| vm_name(&ctx.lab.lab_id, *r)).collect();
             // Servers no Defender for Servers plan covers are the app's to onboard.
             let ours = ctx.output(MDE_KEY)?.as_deref() == Some("onboarded");
-            let own_at = again_at.unwrap_or(if ours || own_before { 0 } else { MDE_OWN_AFTER });
-            if minute >= own_at {
-                again_at = Some(minute + MDE_RETRY);
+            // Defender for Servers had the time since the servers were built:
+            // most of it passes while the run builds other steps.
+            let at = match own_at {
+                Some(at) => at,
+                None => MDE_OWN_AFTER.saturating_sub(Self::built_minutes_ago(ctx).await),
+            };
+            own_at = Some(at);
+            if minute >= at {
+                own_at = Some(minute + MDE_RETRY);
                 let package = match Self::package(ctx).await {
                     Ok(package) => package,
                     // The servers are the app's to onboard and the package could
@@ -1428,7 +1447,7 @@ impl Step for IdentitySensor {
         }
         let computer = computer_name(&ctx.lab.lab_id, Role::Dc);
         let waiting = vec![
-            format!("Wait until Defender for Endpoint covers {computer} and {} (the app onboards them itself after {MDE_OWN_AFTER} minutes)", computer_name(&ctx.lab.lab_id, Role::Ws)),
+            format!("Wait until Defender for Endpoint covers {computer} and {} (the app onboards them itself when Defender for Servers has not done it {MDE_OWN_AFTER} minutes after they were built)", computer_name(&ctx.lab.lab_id, Role::Ws)),
             format!("Activate Defender for Identity's sensor on {computer} and wait until it runs (the first activation in a tenant can take up to an hour)"),
         ];
         // Not on a domain controller the domain step has not finished with.

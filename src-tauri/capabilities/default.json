@@ -3,5 +3,5 @@
   "identifier": "main-window",
   "description": "Only the local readiness application window",
   "windows": ["main"],
-  "permissions": ["core:default", "notification:default"]
+  "permissions": ["core:default", "core:window:allow-request-user-attention", "notification:default"]
 }

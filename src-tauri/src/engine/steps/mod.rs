@@ -26,6 +26,10 @@ use super::Step;
 use crate::api::{Api, ApiError, Method, GRAPH};
 use serde_json::{json, Value};
 
+/// Every step, in the order a run builds them. A step comes after the steps it
+/// needs. What Microsoft finishes by itself is started early, and the steps
+/// that wait for it come last, so that time passes while the rest is built.
+/// The window groups the steps by subject (`src/journey.ts`).
 pub fn catalog() -> Vec<Box<dyn Step>> {
     vec![
         Box::new(super::preflight::Preflight),
@@ -57,16 +61,17 @@ pub fn catalog() -> Vec<Box<dyn Step>> {
         Box::new(super::juice::JuiceDomain),
         Box::new(super::juice_waf::JuiceWaf),
         Box::new(super::juice_waf::JuiceWafDns),
-        Box::new(super::juice_waf::JuiceWafDomain),
         Box::new(super::targets::TargetsDns),
+        // Before the long part of the run: Defender for Endpoint needs about 40
+        // minutes to cover new servers, and does so while the rest is built.
+        Box::new(super::identity::IdentityServers),
+        Box::new(super::identity::IdentityDomain),
         Box::new(super::targets::TargetsNetwork),
         Box::new(super::targets::RunTarget(&super::targets::DVWA)),
         Box::new(super::targets::RunTarget(&super::targets::WEBGOAT)),
         Box::new(super::easm::EasmWorkspace),
-        Box::new(super::easm::EasmDiscovery),
         Box::new(super::scenarios::ScenarioCloud),
         Box::new(super::scenarios::ScenarioDefender),
-        Box::new(super::scenarios::ScenarioSignals),
         Box::new(super::gsa::GsaTenant),
         Box::new(super::gsa::GsaProfiles),
         Box::new(super::gsa::GsaClient),
@@ -84,13 +89,14 @@ pub fn catalog() -> Vec<Box<dyn Step>> {
         Box::new(super::governance::Agent365),
         Box::new(super::mcp::McpAgent365),
         Box::new(super::governance::PurviewDspm),
-        // Last: it waits for you to run an agent on the VM.
         Box::new(super::vm_agents::VmAgents),
+        // From here on the steps mostly wait: for you to run an agent on the
+        // VM, for Defender to hear from the VM, for Front Door's certificate
+        // and for the sensor. By now most of that has happened by itself.
         Box::new(super::ai_agents::LocalAgents),
-        // After everything else: Microsoft takes up to an hour to switch on
-        // the sensor, and these steps wait for it without holding others up.
-        Box::new(super::identity::IdentityServers),
-        Box::new(super::identity::IdentityDomain),
+        Box::new(super::scenarios::ScenarioSignals),
+        Box::new(super::juice_waf::JuiceWafDomain),
+        Box::new(super::easm::EasmDiscovery),
         Box::new(super::identity::IdentitySensor),
         Box::new(super::identity::IdentitySignals),
     ]

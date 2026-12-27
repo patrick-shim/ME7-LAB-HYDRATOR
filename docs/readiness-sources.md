@@ -1,6 +1,6 @@
-# Readiness evidence and boundaries
+# What the readiness scan reads
 
-Adapter research date: December 12, 2026. Commercial Microsoft cloud only. The workload scanner sends GET requests exclusively; authentication token requests are separate.
+Commercial Microsoft cloud only. The workload scanner sends GET requests exclusively; authentication token requests are separate.
 
 | Check | Read source | What it establishes |
 | --- | --- | --- |
@@ -38,5 +38,3 @@ Sources:
 - [Purview collection prerequisites](https://learn.microsoft.com/en-us/purview/collection-policies-policy-reference)
 - [Perception setup](https://learn.microsoft.com/en-us/security/agentic-security/agentic-security-get-started)
 - [Perception permissions](https://learn.microsoft.com/en-us/security/agentic-security/agentic-security-permissions)
-
-No live tenant was used to validate these adapters during implementation. Unit tests validate conservative classification, license assignment separation, tenant matching, and pagination origin restrictions; live acceptance remains necessary after configuring the app registration.

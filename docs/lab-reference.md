@@ -58,6 +58,8 @@ Every step runs the same loop:
 3. **Record.** It writes the change to the journal on your computer, with exactly how to undo it. A create is recorded before the call, so a crash between the two cannot leave an object that nothing undoes.
 4. **Verify.** It reads the change back before moving on.
 
+A run builds one step at a time, each after the steps it needs. What Microsoft finishes by itself is started early: the DNS records are asked for and the Active Directory servers are built before the long part of the run. The steps that wait for it come last: the test alerts, Front Door's certificate, Defender EASM's discovery and Defender for Identity's sensor. The Hydrate page groups the steps by subject, so the step under way is not always the next one in the list.
+
 How a step runs:
 
 | | What happens | Steps |

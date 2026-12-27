@@ -1,4 +1,5 @@
 import { isPermissionGranted, requestPermission, sendNotification } from "@tauri-apps/plugin-notification";
+import { getCurrentWindow, UserAttentionType } from "@tauri-apps/api/window";
 import { PRODUCT_NAME } from "./copy/taglines";
 import { desktop } from "./ui";
 
@@ -14,4 +15,13 @@ export function notify(body: string, about?: string) {
   isPermissionGranted().then(granted => {
     if (granted) sendNotification({ title: about ? `${PRODUCT_NAME}: ${about}` : PRODUCT_NAME, body });
   }).catch(() => {});
+}
+
+/** The same while the app's window is not in front, and its taskbar button (on a Mac, its Dock icon) asks for you too. In front, the window says it. */
+export async function notifyAway(body: string, about?: string): Promise<void> {
+  if (!desktop) return;
+  const app = getCurrentWindow();
+  if (await app.isFocused().catch(() => false)) return;
+  notify(body, about);
+  app.requestUserAttention(UserAttentionType.Informational).catch(() => {});
 }

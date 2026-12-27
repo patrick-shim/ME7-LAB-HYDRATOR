@@ -54,6 +54,8 @@ These commands build the per-chip Windows installers only. The universal Windows
 
 The Mac disk image opens as a window with the app on the left and an Applications shortcut on the right, so installing is one drag. `scripts/make-dmg.sh` builds it with dmgbuild, which writes the window layout itself (Tauri's own disk image loses the layout on build machines where Finder cannot be scripted). The picture is `src-tauri/dmg/background.png` plus `background@2x.png` for Retina screens; after changing `src-tauri/dmg/background.html`, run `node scripts/render-dmg-background.mjs` (Playwright). A push that changes these files runs the **Mac disk image preview** workflow, which uploads the disk image and a picture of its window.
 
+The pictures of the Windows installer (`src-tauri/installer/sidebar.bmp` and `header.bmp`) are drawn by `scripts/installer-art.py`; run it again after changing the app's colours or icon.
+
 ## 4. Test
 
 ```

@@ -396,16 +396,6 @@ pub fn policy_summary(policy: &Value) -> String {
     }
 }
 
-/// Whether the policy is as the lab built it (or Reset WAF put it back).
-pub fn at_start(policy: &Value) -> bool {
-    let start = managed_rule_sets(text(policy, "/sku/name") == sku(true));
-    text(policy, "/properties/policySettings/mode") == "Detection"
-        && text(policy, "/properties/policySettings/enabledState") != "Disabled"
-        && policy.pointer("/properties/customRules/rules").and_then(Value::as_array).is_none_or(Vec::is_empty)
-        && policy.pointer("/properties/managedRules/managedRuleSets").and_then(Value::as_array).map_or(0, Vec::len)
-            == start.as_array().map_or(0, Vec::len)
-}
-
 // ------------------------------------------------------------ DNS records
 
 /// Front Door's validation state of a custom domain (Pending, Approved,
@@ -1050,7 +1040,7 @@ impl Step for JuiceWafDns {
         }
         let missing: Vec<&DnsRecord> = records.iter().filter(|r| r.required && r.status != RecordStatus::Found).collect();
         if missing.is_empty() || missing.iter().all(|r| r.status == RecordStatus::Unchecked) && records.iter().any(|r| r.name.starts_with("_dnsauth.") && !r.required) {
-            return Ok(Inspection::Done { evidence: format!("Public DNS has the records for {host}. The next step checks Front Door's free certificate for {host} and that Juice Shop answers there.") });
+            return Ok(Inspection::Done { evidence: format!("Public DNS has the records for {host}. A later step waits for Front Door's free certificate for {host} and checks that Juice Shop answers there.") });
         }
         Ok(Inspection::Needed {
             changes: missing.iter().map(|r| format!("{} {} → {}: {}", r.kind, r.name, r.value, r.note.trim_end_matches('.'))).collect(),
@@ -1164,7 +1154,7 @@ impl Step for JuiceWafDomain {
                 ctx.note(if check == "Approved" {
                     format!("Front Door accepted {host} and is getting its certificate: {minutes} min so far, up to an hour in all ({last}). https://{host} opens once this step is done.")
                 } else {
-                    format!("Front Door has not seen the _dnsauth record of {host} yet ({last}): {minutes} min so far. Check the records on the step before.")
+                    format!("Front Door is still checking {host} ({last}): {minutes} min so far, up to an hour in all. The app goes on by itself once Front Door is done.")
                 });
             }
             super::stop::pause(&ctx.lab.lab_id, super::POLL).await?;
@@ -1226,11 +1216,9 @@ mod tests {
         assert_eq!(premium["sku"]["name"], "Premium_AzureFrontDoor");
         // Version 2.x of the default rule set needs an action (Microsoft Q&A 1414195).
         assert_eq!(premium["properties"]["managedRules"]["managedRuleSets"][0]["ruleSetAction"], "Block");
-        assert!(at_start(&standard) && at_start(&premium));
         let mut changed = standard.clone();
         changed["properties"]["policySettings"]["mode"] = json!("Prevention");
         changed["properties"]["customRules"]["rules"] = json!([{ "name": "BlockSqli" }]);
-        assert!(!at_start(&changed));
         assert_eq!(policy_summary(&changed), "Mode: Prevention, custom rules: 1");
         assert!(!as_made(&changed) && as_made(&premium));
         assert_eq!(policy_summary(&premium), "Mode: Detection, custom rules: 0, managed rule sets: 2");

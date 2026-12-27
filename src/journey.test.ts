@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { CLOSING_LINE, DEHYDRATE_TAGLINE, JOURNEY, PRODUCT_TAGLINE } from "./copy/taglines";
-import { JOURNEY_STEPS, areaOf, areaProgress } from "./journey";
+import { JOURNEY_STEPS, areaOf, areaProgress, groupByJourney } from "./journey";
+import type { PlannedStep } from "./types";
 import { AREA_BRAND, STEP_BRAND, brandUrl } from "./brand/icons";
 
 import readme from "../README.md?raw";
@@ -29,6 +30,15 @@ describe("journey", () => {
     const listed = Object.values(JOURNEY_STEPS).flat();
     expect(new Set(listed).size).toBe(listed.length);
     for (const id of listed) expect(stepIds, id).toContain(id);
+  });
+
+  it("keeps the steps of one subject together, whatever order the run builds them in", () => {
+    const built = ["juice-waf", "identity-servers", "scenario-cloud", "a-newer-step", "scenario-signals", "juice-waf-domain", "identity-sensor", "vm-agents"];
+    const plan = built.map(id => ({ info: { id } })) as unknown as PlannedStep[];
+    expect(groupByJourney(plan).map(group => [group.area.id, group.steps.map(step => step.info.id)])).toEqual([
+      ["ai", ["vm-agents", "a-newer-step"]],
+      ["perception", ["juice-waf", "juice-waf-domain", "scenario-cloud", "scenario-signals", "identity-servers", "identity-sensor"]],
+    ]);
   });
 
   it("keeps the window's taglines out of the README, which stays plain and instructive", () => {

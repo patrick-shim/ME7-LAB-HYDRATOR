@@ -2,7 +2,7 @@ import { JOURNEY, type JourneyArea, type JourneyId } from "./copy/taglines";
 import { isDependencyBlock, stepStatus, type RunStatus } from "./lab-view";
 import type { PlannedStep, StepState } from "./types";
 
-/** Which journey area each engine step belongs to. iSOC has no steps of its own. */
+/** Which journey area each engine step belongs to, by subject inside an area. iSOC has no steps of its own. */
 export const JOURNEY_STEPS: Record<Exclude<JourneyId, "isoc">, readonly string[]> = {
   identity: ["preflight", "operator-roles", "lab-group", "personas", "licenses", "tap-policy", "directory-roles"],
   devices: ["mdm-scope", "resource-group", "budget", "azure-roles", "session-host", "intune-enrollment", "defender-intune", "mde-onboarding"],
@@ -30,10 +30,18 @@ export function journeyArea(id: JourneyId): JourneyArea {
   return JOURNEY.find(area => area.id === id)!;
 }
 
-/** Plan steps grouped by journey area, in journey order; steps keep plan order inside an area. */
+const PLACE_OF: Record<string, number> = Object.fromEntries(Object.values(JOURNEY_STEPS).flat().map((id, place) => [id, place]));
+
+/**
+ * Plan steps grouped by journey area, in journey order. Inside an area the
+ * steps of one subject stay together, as listed above; the plan has them in
+ * the order a run builds them, where the steps that wait come last. A step
+ * the window does not know yet ends its area.
+ */
 export function groupByJourney(plan: PlannedStep[]): { area: JourneyArea; steps: PlannedStep[] }[] {
+  const place = (step: PlannedStep) => PLACE_OF[step.info.id] ?? Number.MAX_SAFE_INTEGER;
   return JOURNEY.filter(area => area.id !== "isoc")
-    .map(area => ({ area, steps: plan.filter(step => areaOf(step.info.id) === area.id) }))
+    .map(area => ({ area, steps: plan.filter(step => areaOf(step.info.id) === area.id).sort((a, b) => place(a) - place(b)) }))
     .filter(group => group.steps.length > 0);
 }
 

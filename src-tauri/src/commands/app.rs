@@ -79,12 +79,6 @@ pub(crate) async fn computer_check(app: tauri::AppHandle, state: tauri::State<'_
     computer::check(&client, repair, only.as_deref(), &mut emit).await
 }
 
-/// The last computer check since the app started, if any.
-#[tauri::command]
-pub(crate) fn computer_status() -> Option<computer::Report> {
-    computer::last()
-}
-
 #[tauri::command]
 pub(crate) fn set_auto_update(on: bool) -> Result<updater::Status, String> {
     updater::set_auto(on)?;

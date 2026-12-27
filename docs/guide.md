@@ -89,7 +89,7 @@ Command line: `licenses --lenders` shows the same; `options --borrow auto` confi
 5. **Your turn**: the step stands under the status bar with the portal page and the exact clicks, one step at a time; the app checks the result itself where Microsoft allows a read, else choose **I've done it**. On the two Defender portal steps, **Do it for me** makes the change in the app's own Defender window after you sign in there once. A run that is still going builds the steps that waited for yours as soon as it is done, also while it waits on Microsoft; after the run has ended, choose **Continue hydrating**.
 6. **Failed**: the step says why. Fix the cause and choose **Continue hydrating**. **Blocked** (a missing role or license) is not a failure: the run builds everything that does not need it; fix it, choose **Re-check**, then **Continue hydrating**.
 
-The app sends a desktop notification when it needs you, stops or finishes. **Stop** ends a run after the change under way, never in the middle of one. Running Hydrate again is always safe: every step reads the tenant first and makes only what is missing.
+The app sends a desktop notification when a run stops or finishes, and also during a run when a step needs you while the window is not in front; its taskbar button (on a Mac, its Dock icon) then asks for you too. **Stop** ends a run after the change under way, never in the middle of one. Running Hydrate again is always safe: every step reads the tenant first and makes only what is missing.
 
 Two things at the bottom of the page work without a sign-in too:
 

@@ -1329,12 +1329,3 @@ impl Step for ScenarioSignals {
         })
     }
 }
-
-/// Waits, shorter under test.
-pub mod timing {
-    use std::time::Duration;
-    #[cfg(not(test))]
-    pub const POLL: Duration = Duration::from_secs(20);
-    #[cfg(test)]
-    pub const POLL: Duration = Duration::from_millis(1);
-}

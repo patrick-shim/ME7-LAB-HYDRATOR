@@ -21,7 +21,7 @@ use super::arm::{finish_or_again, not_chosen, register_provider, state, text, wa
 use super::juice;
 use super::juice_waf;
 use super::{Inspection, LabContext, LabOptions, Reversibility, Step, StepCtx, StepInfo, StepMode};
-use crate::api::{Api, ApiError, Method, ARM};
+use crate::api::{Api, ApiError, Method};
 use async_trait::async_trait;
 use serde::Serialize;
 use serde_json::{json, Value};
@@ -35,8 +35,6 @@ pub const ENDPOINT_KEY: &str = "easmEndpoint";
 /// About US$2 a month after the 30-day trial: a handful of hosts and
 /// addresses at US$0.011 each a day.
 pub const MONTHLY_USD: u32 = 2;
-/// US$0.011 per confirmed asset per day.
-pub const ASSET_USD_PER_DAY: f64 = 0.011;
 /// Discovery runs again every week.
 const WEEK_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 pub const LEARN_URL: &str = "https://learn.microsoft.com/en-us/azure/external-attack-surface-management/";
@@ -681,9 +679,4 @@ pub async fn discovery(api: &dyn Api, lab: &LabContext, endpoint: &str) -> Resul
 /// workspace is not made.
 pub async fn lab_endpoint(api: &dyn Api, lab: &LabContext, recorded: Option<String>) -> Result<Option<String>, String> {
     endpoint(api, lab, recorded).await
-}
-
-/// ARM has the workspace; Dehydrate deletes it like any lab resource.
-pub fn is_easm(url: &str) -> bool {
-    url.starts_with(ARM) && url.to_ascii_lowercase().contains("/microsoft.easm/")
 }

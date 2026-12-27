@@ -81,7 +81,6 @@ pub(crate) const PARITY: &[(&str, &str)] = &[
     ("check_for_updates", "update"),
     ("set_auto_update", "update --auto on|off"),
     ("computer_check", "prereqs [--check-only] [--only <item>]"),
-    ("computer_status", "prereqs --check-only"),
 ];
 
 /// The command list: on stdout when asked for (`help`, so it pipes into

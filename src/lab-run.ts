@@ -2,11 +2,12 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { isCleanup } from "./cleanup";
 import { useEvent } from "./events";
-import { english } from "./i18n";
+import { english, t, tx } from "./i18n";
 import { blockedReason, notificationTitle, operationOutcome, stepsUnderWay, type CommandResult, type EndNotice, type RunOperation, type RunningStep } from "./lab-view";
-import { askToNotify, notify } from "./notify";
+import { askToNotify, notify, notifyAway } from "./notify";
 import { ownRuns } from "./own-run";
 import { desktop, engineError } from "./ui";
+import { yourTurn } from "./your-turn";
 import type { CleanupKind, DehydrateReport, LogLine, Operation, StepUpdate } from "./types";
 
 /** What the end of a run says, on which lab. Said when it is drawn, so it follows a change of language. */
@@ -50,6 +51,15 @@ export function useLabRun({ onAsk, onError, onRefused }: {
   // Steps of the run under way that wait for you: shown on every page, since the run goes on meanwhile.
   const [needYou, setNeedYou] = useState<string[]>([]);
   const outcomes = useRef<Record<string, StepUpdate>>({});
+  const names = useRef(titles);
+  names.current = titles;
+  // Told while the run goes on, when you look at something else: nothing else says so then.
+  const [turn] = useState(() => yourTurn(ids => {
+    const steps = ids.map(id => tx(names.current[id] ?? id)).join("; ");
+    void notifyAway(ids.length === 1
+      ? t("{step}. The run goes on meanwhile.", { step: steps })
+      : t("{count} steps need you: {steps}. The run goes on meanwhile.", { count: ids.length, steps }), t("Your turn"));
+  }));
   useEvent<StepUpdate>("lab-progress", useCallback(update => {
     const title = titles[update.stepId] ?? update.stepId;
     outcomes.current[update.stepId] = update;
@@ -62,10 +72,11 @@ export function useLabRun({ onAsk, onError, onRefused }: {
     });
     if (update.state === "running") setStepStarted(previous => previous[update.stepId] && now - previous[update.stepId] < 3600_000 ? previous : { ...previous, [update.stepId]: now });
     const blocked = blockedReason(update);
+    turn.step(update.stepId, update.state === "waiting_for_user" || blocked !== null);
     const level: LogLine["level"] = update.state === "done" ? "done" : update.state === "failed" ? "error" : update.state === "waiting_for_user" || blocked !== null ? "turn" : "info";
     if (blocked !== null) addLog(level, english("{0} needs you first: {1}", title, blocked));
     else addLog(level, update.message, title);
-  }, [titles, addLog]));
+  }, [titles, addLog, turn]));
   useEvent<{ stepId: string; message: string }>("lab-activity", useCallback(note => addLog("wait", note.message), [addLog]));
   // Dehydrate and tenant setup report progress as plain lines: keep them in the same log.
   const plain = useCallback((message: string) => addLog("info", message), [addLog]);
@@ -107,7 +118,7 @@ export function useLabRun({ onAsk, onError, onRefused }: {
       runs.ended(last);
       setSettled(count => count + 1);
     }
-    setUnderWay([]); setNeedYou([]);
+    setUnderWay([]); setNeedYou([]); turn.reset();
     if (next?.kind === "update") addLog("info", english("{0}. The app restarts by itself.", next.label));
     else if (next) {
       addLog("info", english("{0} started.", next.label));
@@ -115,7 +126,7 @@ export function useLabRun({ onAsk, onError, onRefused }: {
       outcomes.current = {};
       runs.began(next);
     }
-  }, [addLog, runs]);
+  }, [addLog, runs, turn]);
   const heard = useRef(0);
   useEvent<Operation | null>("operation", useCallback(next => { heard.current += 1; follow(next); }, [follow]));
   // Events can be missed (a window reload, a run started from the command

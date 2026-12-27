@@ -258,9 +258,6 @@ async fn the_servers_change_nothing_when_the_option_is_off() {
         }
     }
     assert!(api.calls.lock().unwrap().iter().all(|(m, ..)| *m == Method::Get), "only reads");
-    // The four steps come last: their waits hold nothing else up.
-    let ids: Vec<&str> = steps::catalog().iter().map(|s| s.info().id).collect();
-    assert_eq!(&ids[ids.len() - 4..], &identity::STEPS);
 }
 
 // ---------------------------------------------------------------- the domain
@@ -728,6 +725,35 @@ async fn servers_the_app_onboards_itself_get_the_subscriptions_package() {
     assert_eq!(onboarded.len(), 1, "only the server that was not covered");
     let sent = serde_json::to_string(&onboarded[0]).unwrap();
     assert!(sent.contains("UEsDBA=="), "{sent}");
+}
+
+/// Defender for Servers has 30 minutes from when the servers were built, not
+/// from when the step starts: servers built longer ago are onboarded at the
+/// first look, newer ones are waited for.
+#[tokio::test]
+async fn servers_built_a_while_ago_are_onboarded_without_waiting_again() {
+    for (age, onboarded_by_app) in [(45, true), (5, false)] {
+        let api = FakeApi::lenient();
+        let journal = Journal::in_memory().unwrap();
+        journal.set_output("abc123", identity::MDE_KEY, "servers").unwrap();
+        expect_running(&api, 1);
+        for role in ["dc", "ws"] {
+            let mut vm = built_vm(role, "Standard_D2as_v6");
+            vm["properties"]["timeCreated"] = json!((chrono::Utc::now() - chrono::Duration::minutes(age)).to_rfc3339());
+            api.expect(Method::Get, &format!("virtualMachines/vm-e7lab-abc123-{role}?"), 200, vm);
+        }
+        expect_run(&api, "checking", "ONBOARDED=0");
+        expect_run(&api, "checking", "ONBOARDED=1");
+        api.expect(Method::Get, "mdeOnboardings/default", 200, json!({ "properties": { "onboardingPackageWindows": "UEsDBA==" } }));
+        expect_run(&api, "onboarding", "ONBOARDED=1");
+        expect_run(&api, "checking", "ONBOARDED=1");
+        expect_run(&api, "checking", "ONBOARDED=1");
+        api.expect(Method::Get, SENSORS, 200, json!({ "value": [sensor("s-new", "e7dc-abc123", "e7lab-abc123.internal", "running", "2026-12-21T00:00:00Z")] }));
+        let lab = ad_lab();
+        let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: identity::SENSOR_STEP };
+        IdentitySensor.apply(&ctx).await.unwrap();
+        assert_eq!(!run_bodies(&api, "onboarding").is_empty(), onboarded_by_app, "built {age} minutes ago");
+    }
 }
 
 /// A server whose Defender service is still starting refuses the onboarding
