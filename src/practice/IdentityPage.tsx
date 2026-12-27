@@ -4,6 +4,7 @@ import { mark, sentences, t, tx } from "../i18n";
 import { named } from "../naming";
 import { HuntingQueries } from "../components/HuntingQueries";
 import { Icon, openLink } from "../ui";
+import { KeyText } from "../components/KeyText";
 import type { RunOperation } from "../lab-view";
 import { useScenario } from "../lab-reads";
 import { ALERTS_URL, groupUrl } from "../lab-links";
@@ -64,18 +65,18 @@ export function IdentityPractice({ lab, view, identity, locked, why, runOperatio
   return <>
     <Part name="ready">
       <Row title={identity.domain} text={sentences(t("Domain {domain} ({netbios}): domain controller {dc} and member server {member}, on a private network in their own resource group.", names), state)}><StateChip state={practiceState("identity", lab, null, view)} /></Row>
-      {!identity.watched && identity.sensor && <p className="panel-copy tree-dim">{tx(identity.sensor)}</p>}
+      {!identity.watched && identity.sensor && <KeyText className="panel-copy tree-dim">{tx(identity.sensor)}</KeyText>}
       {domainThere && identity.weaknesses.length > 0 && <>
         <h3 className="subhead">{t("Weak spots set up on purpose")}</h3>
         <ul className="alerts-list">{identity.weaknesses.map(id => <li key={id}><Icon name="warning" size={13} /> {WEAK_SPOTS[id] ? t(WEAK_SPOTS[id].text, { account: named(lab.labId, WEAK_SPOTS[id].account ?? "") }) : id}</li>)}</ul>
       </>}
-      {identity.resetUnfinished && <div className="notice turn" role="status"><Icon name="warning" size={17} /><div>{t("The last set-up of the weak spots did not finish, so some may still be as someone fixed them. Choose Set up the weak spots again, or Continue hydrating on Hydrate, to finish it.")}</div></div>}
+      {identity.resetUnfinished && <div className="notice turn" role="status"><Icon name="warning" size={17} /><KeyText as="div">{t("The last set-up of the weak spots did not finish, so some may still be as someone fixed them. Choose Set up the weak spots again, or Continue hydrating on Hydrate, to finish it.")}</KeyText></div>}
     </Part>
 
     <Part name="try">
-      <p className="panel-copy">{t("Each set runs the activities below from the member server, as a domain user whose account an attacker took over. Many of Defender for Identity's alerts wait for a learning period of up to 4 weeks: turn on Recommended test mode to get them within minutes.")}</p>
+      <KeyText className="panel-copy">{t("Each set runs the activities below from the member server, as a domain user whose account an attacker took over. Many of Defender for Identity's alerts wait for a learning period of up to 4 weeks: turn on Recommended test mode to get them within minutes.")}</KeyText>
       <SignalItems items={identity.signalItems} sentAt={identity.signalsAt} />
-      <div className="notice"><Icon name="info" size={17} /><div>
+      <div className="notice"><Icon name="info" size={17} /><KeyText as="div">
         {sentences(
           t("Recommended test mode: in the Defender portal, Settings > Identities > Adjust alert thresholds, turn it on (it lasts up to 60 days)."),
           t("Honeytoken alert: tag {account} as a honeytoken under Settings > Identities > Entity tags.", { account: identity.honeytoken }),
@@ -84,14 +85,14 @@ export function IdentityPractice({ lab, view, identity, locked, why, runOperatio
           <button className="button ghost small" onClick={() => openLink(identity.thresholdsUrl).catch(onError)}>{t("Open alert thresholds")}<Icon name="external" size={13} /></button>
           <button className="button ghost small" onClick={() => openLink(identity.tagsUrl).catch(onError)}>{t("Open entity tags")}<Icon name="external" size={13} /></button>
         </div>
-      </div></div>
-      <p className="panel-copy">{identity.signalsAt
+      </KeyText></div>
+      <KeyText className="panel-copy">{identity.signalsAt
         ? t("Last sent {time}.", { time: identity.signalsAt })
-        : t("Not sent yet. Hydrate sends them once the sensor runs.")}</p>
-      {identity.signalProblems && <div className="notice turn" role="status"><Icon name="warning" size={17} /><div>{sentences(t("Not everything in the last set went out."), tx(identity.signalProblems))}</div></div>}
+        : t("Not sent yet. Hydrate sends them once the sensor runs.")}</KeyText>
+      {identity.signalProblems && <div className="notice turn" role="status"><Icon name="warning" size={17} /><KeyText as="div">{sentences(t("Not everything in the last set went out."), tx(identity.signalProblems))}</KeyText></div>}
       <div className="form-actions">
         <button className="button primary" onClick={() => setAsking("identity-signals")} disabled={locked || !!asking || !identity.watched} title={why}><Icon name="play" size={15} />{send}</button>
-        {!identity.watched && <span className="field-hint">{t("Available once Defender for Identity's sensor runs.")}</span>}
+        {!identity.watched && <KeyText as="span" className="field-hint">{t("Available once Defender for Identity's sensor runs.")}</KeyText>}
       </div>
       <Confirm open={asking === "identity-signals"} label={send} disabled={locked} onStart={() => void run("identity-signals")} onCancel={() => setAsking(null)}>
         {t("This runs the Active Directory signals from the member server (starting the servers if they are stopped). It takes about 5 minutes.")}
@@ -99,7 +100,7 @@ export function IdentityPractice({ lab, view, identity, locked, why, runOperatio
     </Part>
 
     <Part name="results">
-      <p className="panel-copy">{t("Defender for Identity finds the weak spots, and Perception's Close identity attack paths used in your environment playbook works on them. Set up the weak spots again puts back any that you or Perception fixed.")}</p>
+      <KeyText className="panel-copy">{t("Defender for Identity finds the weak spots, and Perception's Close identity attack paths used in your environment playbook works on them. Set up the weak spots again puts back any that you or Perception fixed.")}</KeyText>
       {identity.queries.length > 0 && <HuntingQueries queries={identity.queries} open={false} onError={onError} />}
       <div className="form-actions">
         <button className="button ghost" onClick={() => openLink(ALERTS_URL).catch(onError)}>{t("Open Defender alerts")}<Icon name="external" size={13} /></button>
@@ -109,7 +110,7 @@ export function IdentityPractice({ lab, view, identity, locked, why, runOperatio
       <Confirm open={asking === "identity-reset"} label={t("Set up the weak spots again")} icon="undo" disabled={locked} onStart={() => void run("identity-reset")} onCancel={() => setAsking(null)}>
         {t("This sets the domain's weak spots up again, undoing any fix you or Perception made, and checks the domain's users and auditing. It takes 2 to 5 minutes and costs nothing extra.")}
       </Confirm>
-      <span className="field-hint">{t("Costs about US${amount} a month while the servers exist. Remove Active Directory on the Dehydrate page removes just them; Save cost and Dehydrate remove them with the rest of the lab.", { amount: identity.monthlyUsd })}</span>
+      <KeyText as="span" className="field-hint">{t("Costs about US${amount} a month while the servers exist. Remove Active Directory on the Dehydrate page removes just them; Save cost and Dehydrate remove them with the rest of the lab.", { amount: identity.monthlyUsd })}</KeyText>
     </Part>
   </>;
 }

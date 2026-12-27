@@ -3,6 +3,7 @@ import { T, mark, t, tx } from "../i18n";
 import { DEFENDER_URL } from "../lab-links";
 import type { DnsRecord, RecordGroup, WebAddresses, WebHost } from "../types";
 import { Icon, openLink, useCopy, type IconName } from "../ui";
+import { KeyText } from "./KeyText";
 import { tokenProblem } from "./DnsRecords";
 
 /** The steps this card stands for: their records are one task here. */
@@ -63,7 +64,7 @@ export function WebAddressCard({ found: task, problem, count, reading, hydrating
 }) {
   // The part you look at, when it is not the one that is next. The codes stay in view after the last one, until you go on.
   const [chosen, setChosen] = useState<"codes" | "dns" | null>(null);
-  const trouble = problem && <div className="callout bad"><Icon name="warning" size={16} /><div><strong>{t("The app could not look")}</strong><p>{tx(problem)}</p>
+  const trouble = problem && <div className="callout bad"><Icon name="warning" size={16} /><div><strong>{t("The app could not look")}</strong><KeyText>{tx(problem)}</KeyText>
     <button className="button small" onClick={actions.onCheck} disabled={reading}><Icon name="refresh" size={13} spin={reading} />{t("Try again")}</button></div></div>;
   if (!task) return <Card title={t("Connect your web apps to your domain")} chip={null} lead={problem ? null : t("Reading the addresses Azure gave your web apps…")}>{trouble}</Card>;
 
@@ -116,7 +117,7 @@ const Bar = ({ title, children, action }: { title: string; children?: ReactNode;
 
 const State = ({ tone, icon, children }: { tone: "found" | "missing" | "wrong"; icon: IconName; children: ReactNode }) => <span className={`wa-state ${tone}`}><Icon name={icon} size={14} />{children}</span>;
 
-const Refused = () => <p className="dns-note" role="status">{t("This computer did not allow copying. Select the text and copy it with Ctrl+C (Cmd+C on a Mac).")}</p>;
+const Refused = () => <KeyText className="dns-note" role="status">{t("This computer did not allow copying. Select the text and copy it with Ctrl+C (Cmd+C on a Mac).")}</KeyText>;
 
 function CopyButton({ id, text, label, copies }: { id: string; text: string; label: string; copies: ReturnType<typeof useCopy> }) {
   const done = copies.copied === id;
@@ -180,7 +181,7 @@ function CodeRow({ host, copies, onEdit, onCode }: { host: WebHost; copies: Retu
         void save(text);
       }} />
     <span className={`wa-state ${kept ? "found" : "missing"}`} role="img" aria-label={saving ? t("Saving") : kept ? t("Saved") : t("No code yet")}><Icon name={saving ? "refresh" : kept ? "check" : "clock"} size={15} spin={saving} /></span>
-    {problem && <p className="dns-note" role="status">{problem}</p>}
+    {problem && <KeyText className="dns-note" role="status">{problem}</KeyText>}
   </div>;
 }
 
@@ -209,7 +210,7 @@ function Records({ task, there, total, allReady, reading, hydrating, actions }: 
         : t("The app could not see which provider keeps the DNS of {domain}", { domain })}</span>
       <button type="button" className="button ghost small" onClick={() => setSaid(!cloudflare)}>{cloudflare ? t("Not at Cloudflare?") : t("It is at Cloudflare")}</button></div>
     {!allReady && <div className="callout turn"><Icon name="hourglass" size={16} /><div><strong>{t("Azure is not ready with every address yet")}</strong>
-      <p>{hydrating ? t("Wait until the list is complete, and you add everything in one visit. The app fills it in by itself.") : t("Choose Continue hydrating at the top of the page: the app then gets the addresses that are missing, and the list fills in by itself.")}</p></div></div>}
+      <KeyText>{hydrating ? t("Wait until the list is complete, and you add everything in one visit. The app fills it in by itself.") : t("Choose Continue hydrating at the top of the page: the app then gets the addresses that are missing, and the list fills in by itself.")}</KeyText></div></div>}
     {allReady && left > 0 && cloudflare && <div className="wa-quick">
       <Bar title={all}>{t("The app never asks for your Cloudflare sign-in.")}</Bar>
       <ol>

@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { blockedReason, shownMessage } from "../lab-view";
 import { useLabStatus } from "../lab-reads";
 import { Icon, engineError, readableDate } from "../ui";
+import { KeyText } from "./KeyText";
 import { BrandIcon, STEP_BRAND } from "../brand/icons";
 import { T, mark, t, tx } from "../i18n";
 import { ReadProblem } from "./PageParts";
@@ -38,11 +39,11 @@ function Diagnostics({ labId }: { labId: string }) {
   }
   return <section className="panel form-panel">
     <div className="panel-title"><Icon name="zip" size={19} /><h2>{t("Something went wrong?")}</h2></div>
-    <p className="panel-copy">{t("Save diagnostics writes one zip with this lab's step states, its activity log and its settings to your Desktop (on a Mac, to a folder the app opens in Finder). It holds no passwords or tokens. Send it to whoever helps you.")}</p>
+    <KeyText className="panel-copy">{t("Save diagnostics writes one zip with this lab's step states, its activity log and its settings to your Desktop (on a Mac, to a folder the app opens in Finder). It holds no passwords or tokens. Send it to whoever helps you.")}</KeyText>
     <div className="form-actions">
       <button className="button" onClick={save} disabled={busy}><Icon name={busy ? "refresh" : "zip"} size={14} spin={busy} />{t("Save diagnostics")}</button>
     </div>
     {saved && <div className="field-hint" role="status"><T text="Saved to {file}" file={<code>{saved}</code>} /></div>}
-    {problem && <div className="notice turn" role="alert"><Icon name="warning" size={17} /><div>{tx(problem)}</div></div>}
+    {problem && <div className="notice turn" role="alert"><Icon name="warning" size={17} /><KeyText as="div">{tx(problem)}</KeyText></div>}
   </section>;
 }

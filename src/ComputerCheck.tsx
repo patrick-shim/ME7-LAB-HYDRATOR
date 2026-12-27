@@ -4,6 +4,7 @@ import { useEvent } from "./events";
 import { ActivityLog } from "./HydratePage";
 import { dateLocale, t, tx } from "./i18n";
 import { Icon, desktop, errorText, type IconName } from "./ui";
+import { KeyText } from "./components/KeyText";
 import { blockers, fixAll, headline, isNetwork, isWorking, mergeItem, progress, rowAction, settledLine, computerStatus } from "./computer-view";
 import type { ComputerItem, ComputerReport, LogLine } from "./types";
 
@@ -67,7 +68,7 @@ export function ComputerPanel({ items, running, onOpen }: { items: ComputerItem[
   return <section className="panel form-panel">
     <div className="panel-title"><span className="brand-chip"><Icon name="device" size={20} /></span><h2>{t("This computer")}</h2>
       <span className={`chip computer-status ${status.tone === "ok" ? "ok" : status.tone === "bad" ? "bad" : status.tone === "turn" ? "turn" : ""}`}><i className={`computer-dot ${status.tone}`} aria-hidden="true" />{status.text}</span></div>
-    <p className="panel-copy">{t("The network this app needs, and PowerShell extras that are optional.")}</p>
+    <KeyText className="panel-copy">{t("The network this app needs, and PowerShell extras that are optional.")}</KeyText>
     <div className="form-actions"><button className="button" onClick={onOpen}><Icon name="search" size={15} />{t("Check this computer")}</button></div>
   </section>;
 }
@@ -137,10 +138,10 @@ export function ComputerCheckDialog({ items, running, log, busy, checkedAt, onRu
     </ul>
     {network.length > 0 && <><h3 className="computer-group">{t("Network")}</h3>
       <ul className="computer-rows network">{network.map(item => <Row key={item.id} item={item} busy={!!busy} running={!!running} mac={mac} onRetry={id => onRun(true, id)} />)}</ul></>}
-    {mac && pwshMissing && !running && <p className="computer-note"><Icon name="lock" size={14} />{t("Fix everything downloads PowerShell 7 from Microsoft, checks that Microsoft signed it and Apple notarized it, then macOS asks for an administrator's name and password to install it.")}</p>}
-    {!mac && pwshMissing && !running && <p className="computer-note"><Icon name="lock" size={14} />{t("PowerShell 7 is optional on Windows, so Fix everything leaves it out. Its own Install button adds it; Windows then asks for administrator approval (if no prompt appears, look for a flashing shield on the taskbar).")}</p>}
-    {saved && <p className="computer-note" role="status">{saved}</p>}
-    {busy && fixable && <p className="computer-note">{t("{operation} is running. Fixing waits until it ends, so nothing changes under it.", { operation: tx(busy) })}</p>}
+    {mac && pwshMissing && !running && <p className="computer-note"><Icon name="lock" size={14} /><KeyText as="span">{t("Fix everything downloads PowerShell 7 from Microsoft, checks that Microsoft signed it and Apple notarized it, then macOS asks for an administrator's name and password to install it.")}</KeyText></p>}
+    {!mac && pwshMissing && !running && <p className="computer-note"><Icon name="lock" size={14} /><KeyText as="span">{t("PowerShell 7 is optional on Windows, so Fix everything leaves it out. Its own Install button adds it; Windows then asks for administrator approval (if no prompt appears, look for a flashing shield on the taskbar).")}</KeyText></p>}
+    {saved && <p className="computer-note" role="status"><KeyText as="span">{saved}</KeyText></p>}
+    {busy && fixable && <p className="computer-note"><KeyText as="span">{t("{operation} is running. Fixing waits until it ends, so nothing changes under it.", { operation: tx(busy) })}</KeyText></p>}
     <ActivityLog lines={log} live={!!running} title={t("Check log")} />
     <div className="dialog-actions">
       {checkedAt && !running && <span className="computer-when">{t("Checked {time}", { time: new Date(checkedAt).toLocaleTimeString(dateLocale()) })}</span>}

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { renderToStaticMarkup } from "react-dom/server";
+import { rendered } from "./test-render";
 import { ConnectPage } from "./ConnectPage";
 import type { ConnectFlow, Connecting } from "./connect";
 import type { ActiveSession, LabProfile } from "./types";
@@ -14,10 +14,10 @@ const app = Object.values(import.meta.glob("./App.tsx", { eager: true, query: "?
 
 const lab = { labId: "abc123", tenant: "contoso.onmicrosoft.com", clientId: "11111111-2222-3333-4444-555555555555", subscriptionId: "" } as LabProfile;
 const connect: ConnectFlow = { setup: async () => {}, findApp: async () => {}, signIn: async () => {}, cancel: async () => {} };
-const page0 = (resuming: boolean, running: { label: string; here: boolean } | null = null) => renderToStaticMarkup(<ConnectPage lab={lab} session={null} log={[]} notice={null} gaps={[]} updating={false} running={running} resuming={resuming}
+const page0 = (resuming: boolean, running: { label: string; here: boolean } | null = null) => rendered(<ConnectPage lab={lab} session={null} log={[]} notice={null} gaps={[]} updating={false} running={running} resuming={resuming}
   onLab={() => {}} connect={connect} onNext={() => {}} onReadiness={() => {}} onError={() => {}} />);
 
-const gonePage = (running: { label: string; here: boolean } | null = null) => renderToStaticMarkup(<ConnectPage lab={lab} session={null} log={[]} notice={null} gaps={["The lab app in this tenant lacks Mail.Send."]} updating={false} running={running} appMissing={GONE}
+const gonePage = (running: { label: string; here: boolean } | null = null) => rendered(<ConnectPage lab={lab} session={null} log={[]} notice={null} gaps={["The lab app in this tenant lacks Mail.Send."]} updating={false} running={running} appMissing={GONE}
   onAppMissing={() => {}} onLab={() => {}} connect={connect} onNext={() => {}} onReadiness={() => {}} onError={() => {}} />);
 
 describe("Connect when the lab's sign-in app is no longer in the tenant", () => {
@@ -83,7 +83,7 @@ describe("Connect when the lab's sign-in app is no longer in the tenant", () => 
   });
 
   it("says what to do about AADSTS700016 while a browser sign-in waits", () => {
-    const hint = source.slice(source.indexOf('{work === "sign-in" && <p className="field-hint">'));
+    const hint = source.slice(source.indexOf('{work === "sign-in" && <KeyText className="field-hint">'));
     expect(hint).toContain('t("If the page says the application was not found (AADSTS700016), choose Cancel, then Set up this tenant again.")');
     expect(hint.indexOf("If the page says the application was not found")).toBeGreaterThan(hint.indexOf("Finish the sign-in in your browser."));
   });
@@ -99,7 +99,7 @@ describe("Connect when the lab's sign-in app is no longer in the tenant", () => 
 });
 
 describe("Connect", () => {
-  const connecting = (now: Connecting | null, over: Partial<LabProfile> = {}, session: ActiveSession | null = null) => renderToStaticMarkup(<ConnectPage lab={{ ...lab, ...over }} session={session} log={[]} notice={null} gaps={[]} updating={false}
+  const connecting = (now: Connecting | null, over: Partial<LabProfile> = {}, session: ActiveSession | null = null) => rendered(<ConnectPage lab={{ ...lab, ...over }} session={session} log={[]} notice={null} gaps={[]} updating={false}
     connecting={now} connect={connect} onLab={() => {}} onNext={() => {}} onReadiness={() => {}} onError={() => {}} />);
 
   // The window holds what is under way: coming back to the page finds the wait and its Cancel again.

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { renderToStaticMarkup } from "react-dom/server";
+import { rendered } from "./test-render";
 import { OptionsPage } from "./OptionsPage";
 import { monthlyEstimate, optionProblems, withVm } from "./lab-options";
 import type { LabOptions, LabProfile } from "./types";
@@ -8,7 +8,7 @@ const options = {
   region: "eastus2", vmSize: "Standard_D4s_v5", licenseSkuId: "", personas: ["lab-user1"], shutdownTime: "1900", timeZone: "UTC", budgetUsd: 500,
   includeVm: true, singleSession: true, mcpGateway: true, vmAgents: true, juiceShop: true, juiceDomain: "contoso.com", juiceHost: "juice", juiceWaf: true, easm: true, perceptionScenarios: true, identity: true,
 } as LabOptions;
-const page = (over: Partial<LabOptions>) => renderToStaticMarkup(<OptionsPage lab={{ labId: "abc123", options: { ...options, ...over } } as LabProfile} onSaved={() => {}} onError={() => {}} />);
+const page = (over: Partial<LabOptions>) => rendered(<OptionsPage lab={{ labId: "abc123", options: { ...options, ...over } } as LabProfile} onSaved={() => {}} onError={() => {}} />);
 
 describe("Lab options", () => {
   it("says when the budget alert would fire in a normal month", () => {
@@ -34,12 +34,12 @@ describe("Lab options", () => {
   });
 
   it("takes no save while this window runs something, and says why", () => {
-    const html = renderToStaticMarkup(<OptionsPage lab={{ labId: "abc123", options } as LabProfile} running={{ kind: "hydrate", label: "Hydrating lab abc123" }} onSaved={() => {}} onError={() => {}} />);
+    const html = rendered(<OptionsPage lab={{ labId: "abc123", options } as LabProfile} running={{ kind: "hydrate", label: "Hydrating lab abc123" }} onSaved={() => {}} onError={() => {}} />);
     expect(html).toContain("Hydrating lab abc123 is running. You can save when it ends; what you changed here stays on this page.");
     expect(html).toMatch(/<button class="button primary" type="submit" disabled="">/);
     expect(page({})).toMatch(/<button class="button primary" type="submit">/);
     // An update restarts the app: nothing changed here would stay.
-    const updating = renderToStaticMarkup(<OptionsPage lab={{ labId: "abc123", options } as LabProfile} running={{ kind: "update", label: "Updating the app to 1.0.61" }} onSaved={() => {}} onError={() => {}} />);
+    const updating = rendered(<OptionsPage lab={{ labId: "abc123", options } as LabProfile} running={{ kind: "update", label: "Updating the app to 1.0.61" }} onSaved={() => {}} onError={() => {}} />);
     expect(updating).toContain("Updating the app to 1.0.61 is running, and the app restarts when it ends. Change the options after that.");
   });
 });

@@ -1,6 +1,7 @@
 import { Component, type ReactNode } from "react";
 import { t } from "../i18n";
 import { errorText, Icon } from "../ui";
+import { KeyText } from "./KeyText";
 
 /** What shows instead of its children when one of them fails while it is
  *  drawn. Without it, a single such failure leaves the whole window empty.
@@ -18,11 +19,11 @@ export class Boundary extends Component<{ children: ReactNode; shows?: string; w
     if (error === null) return this.props.children;
     const { whole } = this.props;
     return <div className={whole ? "boundary-whole" : undefined}>
-      <div className="notice error" role="alert"><Icon name="warning" size={17} /><div>
+      <div className="notice error" role="alert"><Icon name="warning" size={17} /><KeyText as="div">
         <strong>{whole ? t("The window could not be shown.") : t("This page could not be shown.")}</strong>{" "}
         {t("Nothing in your tenant changed because of this, and a lab run goes on. If it happens again, please report it with this text:")} <code>{errorText(error)}</code>
         <div className="form-actions"><button className="button small" onClick={() => whole ? window.location.reload() : this.setState({ error: null })}><Icon name="refresh" size={13} />{whole ? t("Open the window again") : t("Show the page again")}</button></div>
-      </div></div>
+      </KeyText></div>
     </div>;
   }
 }

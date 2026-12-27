@@ -4,6 +4,7 @@ import { ActivityLog } from "./HydratePage";
 import { appMissing as appMissingIn, labLabel } from "./lab-view";
 import type { ConnectFlow, Connecting } from "./connect";
 import { Icon, desktop, engineError, type IconName } from "./ui";
+import { KeyText } from "./components/KeyText";
 import type { BrandName } from "./brand/icons";
 import { T, mark, sentences, t, tx } from "./i18n";
 import type { EdgeProfile, LogLine, ActiveSession, LabProfile, Subscription, SubscriptionList, TenantLabNotice } from "./types";
@@ -40,9 +41,9 @@ function BrowserProfilePicker({ lab, onLab, onError }: { lab: LabProfile; onLab:
       <option value="inprivate">{t("Edge InPrivate window (sign in fresh, nothing saved)")}</option>
       {profiles.map(p => <option key={p.directory} value={p.directory}>Edge: {label(p)}</option>)}
     </select>
-    <span className="field-hint">{value === "inprivate"
+    <KeyText as="span" className="field-hint">{value === "inprivate"
       ? t("Each sign-in opens a new InPrivate window, so no other account or saved sign-in gets in the way. Use it on a shared or work computer.")
-      : t("Pick the Edge profile signed in to this lab tenant, or an InPrivate window, so pages never open in your work profile.")}</span>
+      : t("Pick the Edge profile signed in to this lab tenant, or an InPrivate window, so pages never open in your work profile.")}</KeyText>
   </label></section>;
 }
 
@@ -149,28 +150,28 @@ export function ConnectPage({ lab, session, log, notice, gaps, updating, running
   // Said next to the buttons it holds back, not only at the top of the page.
   const setupWaits = !!running && work !== "setup";
   const signInWaits = !!running?.here && work !== "sign-in";
-  const waitNote = (text: ReactNode) => <div className="notice turn" role="status"><Icon name="hourglass" size={17} /><div>{text}</div></div>;
+  const waitNote = (text: ReactNode) => <div className="notice turn" role="status"><Icon name="hourglass" size={17} /><KeyText as="div">{text}</KeyText></div>;
   const runningName = <strong>{tx(running?.label ?? "")}</strong>;
   const setupLines = setupFrom === null ? [] : log.filter(line => line.at >= setupFrom);
   return <>
     <Heading kicker={t("Lab {lab}", { lab: lab.labId })} title={t("Connect your tenant.")} text={t("Three short steps: a one-time sign-in app for this tenant, your Microsoft sign-in, and the Azure subscription that pays for the VM and logs.")} />
 
-    {elsewhere && <div className="notice turn" role="status"><Icon name="hourglass" size={17} /><div>
+    {elsewhere && <div className="notice turn" role="status"><Icon name="hourglass" size={17} /><KeyText as="div">
       <T text="Lab {lab} is being set up or signed in now. This lab can go on when that ends." lab={<strong>{elsewhere.labId}</strong>} />{" "}
-      <button className="button small ghost" onClick={() => connect.cancel(elsewhere)} disabled={cancelling}>{t("Cancel")}</button></div></div>}
+      <button className="button small ghost" onClick={() => connect.cancel(elsewhere)} disabled={cancelling}>{t("Cancel")}</button></KeyText></div>}
 
     <BrowserProfilePicker lab={lab} onLab={onLab} onError={onError} />
 
     <StepPanel n={1} done={ready} brand="entra-id" icon="key" title={t("Set up this tenant (one time)")}
       text={<T text={"Creates a small sign-in app (an \"app registration\", named Microsoft ME7 Lab Hydrator and tagged {tag}) in {tenant} that lets this program sign in to the tenant, and approves its permissions for your account only. Your browser opens a Microsoft sign-in: sign in as a Global Administrator of the lab tenant and accept."} tag={<code>me7-lab-hydrator</code>} tenant={<strong>{labLabel(lab)}</strong>} />}>
-      {ready && !again && work !== "setup" && gaps.map((gap, index) => <div key={index} className="notice turn" role="status"><Icon name="key" size={17} /><div>{tx(gap)}</div></div>)}
+      {ready && !again && work !== "setup" && gaps.map((gap, index) => <div key={index} className="notice turn" role="status"><Icon name="key" size={17} /><KeyText as="div">{tx(gap)}</KeyText></div>)}
       {missing ? <>
-        <div className="notice turn" role="alert"><Icon name="warning" size={17} /><div>{tx(appMissing ?? "")}</div></div>
+        <div className="notice turn" role="alert"><Icon name="warning" size={17} /><KeyText as="div">{tx(appMissing ?? "")}</KeyText></div>
         <div className="form-actions"><button className="button primary" onClick={() => connect.findApp(lab.labId)} disabled={!desktop || busy || updating || setupWaits} title={updating ? t("Wait for the running operation to end.") : undefined}><Icon name={work === "setup" ? "refresh" : "search"} size={15} spin={work === "setup"} />{work === "setup" ? t("Setting up…") : t("Find the lab's sign-in app")}</button>
           {work === "setup" && <button className="button ghost" onClick={() => connect.cancel(connecting!)} disabled={cancelling} title={t("Stops waiting for the browser sign-in. Once you have signed in, the setup changes the tenant and can no longer be cancelled.")}>{t("Cancel")}</button>}</div>
       </> : ready && !again && work !== "setup" ? <div className="done-row"><span className="field-hint"><T text="App registration ready, client ID {id}" id={<code>{lab.clientId}</code>} /></span>
         <button className={gaps.length > 0 ? "button primary small" : "button ghost small"} onClick={() => setAgain(true)} disabled={busy || setupWaits} title={t("Run setup again when a new version needs more permissions or the app registration was removed.")}>{t("Set up this tenant again")}</button></div> : <>
-        {again && <p className="field-hint">{t("Setting up again adds any permission a newer version needs and keeps everything the lab built.")}</p>}
+        {again && <KeyText className="field-hint">{t("Setting up again adds any permission a newer version needs and keeps everything the lab built.")}</KeyText>}
         <div className="form-actions"><button className="button primary" onClick={() => { setAgain(false); void connect.setup(lab.labId); }} disabled={!desktop || busy || updating || setupWaits} title={updating ? t("Wait for the running operation to end.") : undefined}><Icon name={work === "setup" ? "refresh" : "key"} size={15} spin={work === "setup"} />{work === "setup" ? t("Setting up…") : again ? t("Run setup again") : t("Set up tenant")}</button>
           {work === "setup" ? <button className="button ghost" onClick={() => connect.cancel(connecting!)} disabled={cancelling} title={t("Stops waiting for the browser sign-in. Once you have signed in, the setup changes the tenant and can no longer be cancelled.")}>{t("Cancel")}</button>
           : again ? <button className="button ghost" onClick={() => setAgain(false)}>{t("Cancel")}</button> : <button className="button ghost" onClick={() => setManual(value => !value)} title={t("Most people skip this")}>{t("Advanced: use an app registration an admin already made")}</button>}</div>
@@ -183,18 +184,18 @@ export function ConnectPage({ lab, session, log, notice, gaps, updating, running
 
     <StepPanel n={2} done={!!session} locked={!ready} brand="entra-id" icon="user" title={t("Sign in")}
       text={t("Your browser opens the Microsoft sign-in for this tenant. The app keeps the sign-in on this computer, so it signs in by itself when you restart or update it; Sign out forgets it. If another of your computers already made a lab in this tenant, this computer continues that lab.")}>
-      {notice && (notice.tenantLab === lab.labId || notice.fromLab === lab.labId) && <div className="notice"><Icon name="info" size={17} /><div>{tx(notice.message)}</div></div>}
+      {notice && (notice.tenantLab === lab.labId || notice.fromLab === lab.labId) && <div className="notice"><Icon name="info" size={17} /><KeyText as="div">{tx(notice.message)}</KeyText></div>}
       {session ? <div className="identity-row"><div className="identity-avatar" aria-hidden="true">{(session.info.displayName || session.info.userPrincipalName).slice(0, 1).toUpperCase()}</div><div className="identity-info"><strong>{session.info.displayName || session.info.userPrincipalName}</strong><span>{session.info.userPrincipalName}</span><div className="tenant-id">{t("{tenant}, tenant {id}", { tenant: session.info.tenantName, id: session.info.tenantId })}</div></div>
           <button className="button small" onClick={() => connect.signIn(lab.labId)} disabled={!desktop || !ready || busy || updating || signInWaits} title={updating ? t("Wait for the running operation to end.") : t("Sign in again, for example after activating a role in PIM or with another account of this tenant.")}><Icon name="refresh" size={14} spin={work === "sign-in"} />{work === "sign-in" ? t("Waiting for Microsoft sign-in…") : t("Sign in again")}</button>
           {work === "sign-in" && <button className="button small ghost" onClick={() => connect.cancel(connecting!)} disabled={cancelling}>{t("Cancel")}</button>}</div>
         : <div className="form-actions"><button className="button primary" onClick={() => connect.signIn(lab.labId)} disabled={!desktop || !ready || busy || updating || resuming || signInWaits} title={updating ? t("Wait for the running operation to end.") : undefined}><Icon name={work === "sign-in" || resuming ? "refresh" : "arrow"} size={15} spin={work === "sign-in" || resuming} />{work === "sign-in" ? t("Waiting for Microsoft sign-in…") : resuming ? t("Signing in with the sign-in kept on this computer…") : t("Sign in with Microsoft")}</button>
           {work === "sign-in" && <button className="button ghost" onClick={() => connect.cancel(connecting!)} disabled={cancelling}>{t("Cancel")}</button>}</div>}
       {signInWaits && waitNote(<T text="{operation} is running in this window. Sign in and the choice of subscription wait until it ends." operation={runningName} />)}
-      {session?.roleWarning && <div className="notice turn" role="status"><Icon name="warning" size={17} /><div>{tx(session.roleWarning)}</div></div>}
-      {work === "sign-in" && <p className="field-hint">{sentences(
+      {session?.roleWarning && <div className="notice turn" role="status"><Icon name="warning" size={17} /><KeyText as="div">{tx(session.roleWarning)}</KeyText></div>}
+      {work === "sign-in" && <KeyText className="field-hint">{sentences(
         t("Finish the sign-in in your browser. If the Microsoft page shows an error (a blocked account, or the wrong tenant), it is not sent back to this app: read it there, then choose Cancel and sign in with the lab tenant's admin account."),
         t("If the page says the application was not found (AADSTS700016), choose Cancel, then Set up this tenant again."),
-      )}</p>}
+      )}</KeyText>}
     </StepPanel>
 
     <StepPanel n={3} done={!!lab.subscriptionId} locked={!session} brand="subscriptions" icon="billing" title={t("Choose the Azure subscription")}
@@ -205,9 +206,9 @@ export function ConnectPage({ lab, session, log, notice, gaps, updating, running
         {lab.subscriptionId && !subs.some(item => item.id === lab.subscriptionId) && <option value={lab.subscriptionId}>{lab.subscriptionName || lab.subscriptionId}</option>}
       </select></label>
         <button className="button small" onClick={() => loadSubs(true)} disabled={busy || loadingSubs}><Icon name="refresh" size={14} spin={loadingSubs} />{t("Refresh")}</button></div>}
-      {session && lab.subscriptionId && <p className="field-hint">{lab.subscriptionId}</p>}
-      {subsWarning && <div className="notice"><Icon name="info" size={17} /><div>{tx(subsWarning)}</div></div>}
-      {subs.some(item => item.state.toLowerCase() !== "enabled") && <p className="field-hint">{t("Greyed-out subscriptions are disabled, past due or expired in Azure and cannot hold the lab.")}</p>}
+      {session && lab.subscriptionId && <KeyText className="field-hint">{lab.subscriptionId}</KeyText>}
+      {subsWarning && <div className="notice"><Icon name="info" size={17} /><KeyText as="div">{tx(subsWarning)}</KeyText></div>}
+      {subs.some(item => item.state.toLowerCase() !== "enabled") && <KeyText className="field-hint">{t("Greyed-out subscriptions are disabled, past due or expired in Azure and cannot hold the lab.")}</KeyText>}
     </StepPanel>
 
     <div className="form-actions end">
@@ -218,5 +219,5 @@ export function ConnectPage({ lab, session, log, notice, gaps, updating, running
 }
 
 function PowerShellNote() {
-  return <p className="field-hint">{t("Runs inside the app: no PowerShell and no module is needed, on Windows or a Mac.")}</p>;
+  return <KeyText className="field-hint">{t("Runs inside the app: no PowerShell and no module is needed, on Windows or a Mac.")}</KeyText>;
 }

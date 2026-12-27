@@ -1,6 +1,7 @@
 import { t, tx } from "../i18n";
 import type { HuntingQuery } from "../types";
 import { Icon, openLink, useCopy } from "../ui";
+import { KeyText } from "./KeyText";
 
 /** Where the ready-made queries are pasted. */
 const ADVANCED_HUNTING = "https://security.microsoft.com/v2/advanced-hunting";
@@ -19,8 +20,8 @@ export function HuntingQueries({ queries, open, onError }: { queries: HuntingQue
         <strong>{tx(query.title)}</strong>
         <button className="button ghost small" onClick={() => copy(query.title, query.text)}><Icon name="copy" size={13} />{copied === query.title ? t("Copied") : t("Copy query")}</button>
       </div>
-      <p className="hunt-purpose">{tx(query.purpose)}</p>
-      {refused === query.title && <p className="hunt-purpose" role="status">{t("This computer did not allow copying. Select the query below and copy it with Ctrl+C (Cmd+C on a Mac).")}</p>}
+      <KeyText className="hunt-purpose">{tx(query.purpose)}</KeyText>
+      {refused === query.title && <KeyText className="hunt-purpose" role="status">{t("This computer did not allow copying. Select the query below and copy it with Ctrl+C (Cmd+C on a Mac).")}</KeyText>}
       <pre className="hunt-text" tabIndex={0} aria-label={t("Query: {title}", { title: tx(query.title) })}><code>{query.text}</code></pre>
     </div>)}
   </details>;

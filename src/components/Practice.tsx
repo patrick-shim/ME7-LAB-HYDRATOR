@@ -3,6 +3,7 @@
 import { useId, type ReactNode } from "react";
 import { useConfirmFocus } from "../confirm-focus";
 import { Icon, type IconName } from "../ui";
+import { KeyText } from "./KeyText";
 import { t } from "../i18n";
 import { menuItem, type Practice } from "../menu";
 import type { PracticeState } from "../practice/states";
@@ -35,7 +36,7 @@ export function Part({ name, className = "", children }: { name: PartName; class
 
 /** What there is or what to do on the left, its state or its button on the right. */
 export function Row({ title, text, children }: { title: ReactNode; text?: ReactNode; children?: ReactNode }) {
-  return <div className="practice-row"><div><strong>{title}</strong>{text && <span>{text}</span>}</div>{children && <div className="practice-side">{children}</div>}</div>;
+  return <div className="practice-row"><div><strong>{title}</strong>{text && <KeyText as="span">{text}</KeyText>}</div>{children && <div className="practice-side">{children}</div>}</div>;
 }
 
 export function StateChip({ state }: { state: PracticeState }) {
@@ -45,14 +46,14 @@ export function StateChip({ state }: { state: PracticeState }) {
 
 /** The practice needs a lab option that is off: says so, with the way to turn it on. */
 export function OptionOff({ text, onOptions }: { text: string; onOptions: () => void }) {
-  return <div className="notice turn"><Icon name="hand" size={17} /><div>{text}{" "}
-    <button className="button small" onClick={onOptions}>{t("Open Lab options")}</button></div></div>;
+  return <div className="notice turn"><Icon name="hand" size={17} /><KeyText as="div">{text}{" "}
+    <button className="button small" onClick={onOptions}>{t("Open Lab options")}</button></KeyText></div>;
 }
 
 /** The practice waits for something Hydrate builds: says so, with the way there. */
 export function NotBuilt({ text, onHydrate }: { text: string; onHydrate: () => void }) {
-  return <div className="notice turn"><Icon name="hand" size={17} /><div>{text}{" "}
-    <button className="button small" onClick={onHydrate}>{t("Open Hydrate")}</button></div></div>;
+  return <div className="notice turn"><Icon name="hand" size={17} /><KeyText as="div">{text}{" "}
+    <button className="button small" onClick={onHydrate}>{t("Open Hydrate")}</button></KeyText></div>;
 }
 
 /** Asked for before an action starts: what it does, a button that starts it, and Cancel. Stays rendered while closed, so the focus finds its way back. */
@@ -62,7 +63,7 @@ export function Confirm({ open, label, icon = "play", disabled, onStart, onCance
   const question = useConfirmFocus<HTMLDivElement>(open);
   const about = useId();
   return open && <div ref={question} tabIndex={-1} className="notice turn" role="alertdialog" aria-label={label} aria-describedby={about}><Icon name="hand" size={17} /><div>
-    <div id={about}>{children}</div>
+    <KeyText as="div" id={about}>{children}</KeyText>
     <div className="form-actions">
       <button className="button primary small" onClick={onStart} disabled={disabled}><Icon name={icon} size={13} />{label}</button>
       <button className="button ghost small" onClick={onCancel}>{t("Cancel")}</button>

@@ -2,28 +2,29 @@
 
 import type { ReactNode } from "react";
 import { Icon, type IconName } from "../ui";
+import { KeyText } from "./KeyText";
 import { BrandIcon, type BrandName } from "../brand/icons";
 import { T, and, getLang, t, tx } from "../i18n";
 import type { Notice } from "../types";
 
 export function Heading({ kicker, title, text, children }: { kicker: string; title: string; text: string; children?: ReactNode }) {
-  return <div className="page-heading"><div><div className="kicker">{kicker}</div><h1>{title}</h1><p>{text}</p></div>{children}</div>;
+  return <div className="page-heading"><div><div className="kicker">{kicker}</div><h1>{title}</h1><KeyText>{text}</KeyText></div>{children}</div>;
 }
 
 export function NeedSignIn({ onGo }: { onGo?: () => void }) {
-  return <div className="notice turn"><Icon name="key" size={17} /><div><T text="Sign in on the {page} page to continue. The app keeps the sign-in on this computer until you sign out." page={<strong>{t("Connect")}</strong>} />
-    {onGo && <> <button className="button small" onClick={onGo}>{t("Open Connect")}</button></>}</div></div>;
+  return <div className="notice turn"><Icon name="key" size={17} /><KeyText as="div"><T text="Sign in on the {page} page to continue. The app keeps the sign-in on this computer until you sign out." page={<strong>{t("Connect")}</strong>} />
+    {onGo && <> <button className="button small" onClick={onGo}>{t("Open Connect")}</button></>}</KeyText></div>;
 }
 
 /** What only some want to know: opened on request, so the short answer stays in view. */
 export function More({ children }: { children: ReactNode }) {
-  return <details className="more"><summary>{t("More about this")}</summary><div className="field-hint">{children}</div></details>;
+  return <details className="more"><summary>{t("More about this")}</summary><KeyText as="div" className="field-hint">{children}</KeyText></details>;
 }
 
 /** A part of a page that could not be read: why, and the way to read it again. */
 export function ReadProblem({ text, reading = false, onAgain }: { text: string; reading?: boolean; onAgain: () => void }) {
-  return <div className="notice turn" role="status"><Icon name="warning" size={17} /><div>{text}{" "}
-    <button className="button small" onClick={onAgain} disabled={reading}><Icon name="refresh" size={13} spin={reading} />{t("Read again")}</button></div></div>;
+  return <div className="notice turn" role="status"><Icon name="warning" size={17} /><KeyText as="div">{text}{" "}
+    <button className="button small" onClick={onAgain} disabled={reading}><Icon name="refresh" size={13} spin={reading} />{t("Read again")}</button></KeyText></div>;
 }
 
 export function BrandChip({ brand, icon }: { brand: BrandName | null | undefined; icon: IconName }) {
@@ -33,8 +34,8 @@ export function BrandChip({ brand, icon }: { brand: BrandName | null | undefined
 /** What the app's maintainer says about a change at Microsoft, in the window's language. */
 export function MaintainerNotice({ notice, titles, onDismiss }: { notice: Notice; titles: Record<string, string>; onDismiss: () => void }) {
   const steps = notice.steps.map(id => titles[id]).filter(Boolean).map(title => tx(title));
-  return <div className="notice turn" role="status"><Icon name="info" size={17} /><div>
+  return <div className="notice turn" role="status"><Icon name="info" size={17} /><KeyText as="div">
     <strong>{t("Notice from the app's maintainer")}</strong> {notice.text[getLang()] || notice.text.en}
-    {notice.pause && steps.length > 0 && <p>{t("Until then, these steps wait: {steps}. What is already built stays as it is.", { steps: and(steps) })}</p>}
-  </div><button className="dismiss" onClick={onDismiss} aria-label={t("Dismiss")}><Icon name="cross" size={15} /></button></div>;
+    {notice.pause && steps.length > 0 && <KeyText>{t("Until then, these steps wait: {steps}. What is already built stays as it is.", { steps: and(steps) })}</KeyText>}
+  </KeyText><button className="dismiss" onClick={onDismiss} aria-label={t("Dismiss")}><Icon name="cross" size={15} /></button></div>;
 }

@@ -4,6 +4,7 @@ import { t, tx } from "../i18n";
 import type { TenantQuestion } from "../lab-view";
 import type { PlannedStep, StepState } from "../types";
 import { Icon } from "../ui";
+import { KeyText } from "./KeyText";
 
 /** The steps of this run that change a setting for everyone in the tenant. */
 export function tenantWideChanges(plan: PlannedStep[], states: Record<string, StepState> = {}): string[] {
@@ -46,7 +47,7 @@ export function TenantDialog({ question, plan, states, locked, onCancel, onConfi
     <ul className="tenant-lines">{question.signs.map(sign => <li key={sign}>{tx(sign)}</li>)}</ul>
     <p>{t("Hydrate adds lab users, groups and policies.")}{" "}{changes.length > 0 && t("It also changes these settings for everyone in the tenant:")}</p>
     {changes.length > 0 && <ul className="tenant-lines scroll">{changes.map(title => <li key={title}>{tx(title)}</li>)}</ul>}
-    <p className="field-hint">{t("Dehydrate removes the lab and asks which of these settings to undo. To use another tenant, choose Cancel, then Sign in again on Connect.")}</p>
+    <KeyText className="field-hint">{t("Dehydrate removes the lab and asks which of these settings to undo. To use another tenant, choose Cancel, then Sign in again on Connect.")}</KeyText>
     <div className="dialog-actions">
       <button ref={cancel} className="button" onClick={onCancel} disabled={saving}>{t("Cancel")}</button>
       <button className="button primary" onClick={() => void confirm()} disabled={locked || saving}><Icon name={saving ? "refresh" : "play"} size={15} spin={saving} />{t("Go on in this tenant")}</button>

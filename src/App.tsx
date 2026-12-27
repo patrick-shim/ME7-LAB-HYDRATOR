@@ -9,6 +9,7 @@ import { ReadinessPanel } from "./ReadinessPanel";
 import { ComputerCheckDialog, ComputerPanel, useComputerCheck } from "./ComputerCheck";
 import { appMissing, gapsUnread, keepUnchanged, landingPage, labLabel, operationTarget, reachablePages, type LabGaps, type Page } from "./lab-view";
 import { Icon, desktop, engineError, openLink } from "./ui";
+import { KeyText } from "./components/KeyText";
 import { LABS_PAGE, menuGroup, menuItem } from "./menu";
 import { Sidebar } from "./components/Sidebar";
 import { OperationBanner, StatusPill } from "./components/RunStatus";
@@ -324,34 +325,34 @@ export default function App() {
           {signedIn && <button className="button small ghost" onClick={signOut} disabled={!!operation || !!connecting} title={operation ? t("{operation} is running", { operation: tx(operation.label) }) : undefined}><Icon name="logout" size={13} />{t("Sign out")}</button>}</div>
       </header>
       <main ref={main}>
-        {!desktop && <div className="notice"><Icon name="info" size={17} /><div><strong>{t("Desktop runtime required.")}</strong> <T text="This browser preview cannot reach a tenant. Start the app with {command}." command={<code>npm run desktop</code>} /></div></div>}
-        {updates?.justUpdated && !updateSeen && <div className="notice success" role="status"><Icon name="check" size={17} /><div>
+        {!desktop && <div className="notice"><Icon name="info" size={17} /><KeyText as="div"><strong>{t("Desktop runtime required.")}</strong> <T text="This browser preview cannot reach a tenant. Start the app with {command}." command={<code>npm run desktop</code>} /></KeyText></div>}
+        {updates?.justUpdated && !updateSeen && <div className="notice success" role="status"><Icon name="check" size={17} /><KeyText as="div">
           <strong>{t("Updated to {version}", { version: updates.justUpdated.to })}</strong> {sentences(t("(from {version}).", { version: updates.justUpdated.from }), t("Your labs, sign-ins and logs are as they were."))}
           {updates.justUpdated.notes && <details className="update-notes"><summary>{t("What changed")}</summary><Markdown text={updates.justUpdated.notes} /></details>}
-        </div><button className="dismiss" onClick={() => setUpdateSeen(true)} aria-label={t("Dismiss")}><Icon name="cross" size={15} /></button></div>}
+        </KeyText><button className="dismiss" onClick={() => setUpdateSeen(true)} aria-label={t("Dismiss")}><Icon name="cross" size={15} /></button></div>}
         {notices.filter(notice => !noticesSeen.includes(notice.id)).map(notice => <MaintainerNotice key={notice.id} notice={notice} titles={titles} onDismiss={() => setNoticesSeen([...noticesSeen, notice.id])} />)}
         {operation && (page !== "hydrate" || operation.kind === "update") && <OperationBanner operation={operation} step={step} titles={titles} waits={waits} needYou={operation.kind === "hydrate" && page !== "hydrate" ? needYou : []} onOpen={openOperation} />}
         {!operation && ended && endNotice && <div ref={endedRef} tabIndex={-1} className={`notice ${endNotice.tone === "error" ? "error" : endNotice.tone === "done" ? "success" : "turn"}`} role="status">
           <Icon name={endNotice.tone === "done" ? "check" : endNotice.tone === "turn" ? "hand" : endNotice.tone === "error" ? "warning" : "info"} size={17} />
-          <div>{endNotice.text}
+          <KeyText as="div">{endNotice.text}
             {endNotice.items.length > 0 && <ul>{endNotice.items.map((item, index) => <li key={index}>{item}</li>)}</ul>}
             {(endNotice.tone !== "done" || ended.outside) && labs.some(item => item.labId === ended.labId) && (() => {
               const target: Page = isCleanup(ended.kind) ? "dehydrate" : "hydrate";
               return page !== target && <> <button className="button small ghost" onClick={() => { setLabId(ended.labId); go(target); }}>{target === "dehydrate" ? t("Open Dehydrate") : t("Open Hydrate")}</button></>;
-            })()}</div>
+            })()}</KeyText>
           <button className="dismiss" onClick={() => setEnded(null)} aria-label={t("Dismiss")}><Icon name="cross" size={15} /></button>
         </div>}
         {articleRun && articleRun.labId === lab?.labId && <div className={`notice ${articleRun.look.problem ? "turn" : "success"}`} role="status"><Icon name={articleRun.look.problem ? "warning" : "pulse"} size={17} />
-          <div>{articleRun.look.problem
+          <KeyText as="div">{articleRun.look.problem
             ? sentences(t("The app asked Perception to start Protect against a threat on a new article: {title}", { title: articleRun.look.article.title }), tx(articleRun.look.problem))
-            : <>{t("Perception started Protect against a threat on a new article: {title}", { title: articleRun.look.article.title })} <button className="button small ghost" onClick={() => openLink(sessionPage(articleRun.look.sessionId)).catch(fail)}>{t("Open the run")} <Icon name="external" size={12} /></button></>}</div>
+            : <>{t("Perception started Protect against a threat on a new article: {title}", { title: articleRun.look.article.title })} <button className="button small ghost" onClick={() => openLink(sessionPage(articleRun.look.sessionId)).catch(fail)}>{t("Open the run")} <Icon name="external" size={12} /></button></>}</KeyText>
           <button className="dismiss" onClick={() => setArticleRun(null)} aria-label={t("Dismiss")}><Icon name="cross" size={15} /></button></div>}
         {closing && <div className="notice turn" role="status"><Icon name="hourglass" size={17} /><div><T text="The window closes by itself when {operation} ends." operation={<strong>{tx(closing)}</strong>} /></div></div>}
-        {resuming && !session && <div className="notice" role="status"><Icon name="refresh" size={17} spin /><div>{t("Signing in with the sign-in kept on this computer…")}</div></div>}
+        {resuming && !session && <div className="notice" role="status"><Icon name="refresh" size={17} spin /><KeyText as="div">{t("Signing in with the sign-in kept on this computer…")}</KeyText></div>}
         {signInWait && <SignInDialog key={signInWait.id} waiting={signInWait} />}
-        {error && <div ref={errorRef} tabIndex={-1} className="notice error" role="alert"><Icon name="warning" size={17} /><div>{tx(error)}</div><button className="dismiss" onClick={() => setError(null)} aria-label={t("Dismiss error")}><Icon name="cross" size={15} /></button></div>}
+        {error && <div ref={errorRef} tabIndex={-1} className="notice error" role="alert"><Icon name="warning" size={17} /><KeyText as="div">{tx(error)}</KeyText><button className="dismiss" onClick={() => setError(null)} aria-label={t("Dismiss error")}><Icon name="cross" size={15} /></button></div>}
 
-        {(page === "hydrate" || page === "overview") && signedIn && gaps.map((gap, index) => <div key={index} className="notice turn" role="status"><Icon name="key" size={17} /><div>{tx(gap)} <button className="button small ghost" onClick={() => go("connect")}>{t("Open Connect")}</button></div></div>)}
+        {(page === "hydrate" || page === "overview") && signedIn && gaps.map((gap, index) => <div key={index} className="notice turn" role="status"><Icon name="key" size={17} /><KeyText as="div">{tx(gap)} <button className="button small ghost" onClick={() => go("connect")}>{t("Open Connect")}</button></KeyText></div>)}
 
         <Boundary shows={`${page} ${labId ?? ""}`}>
           {page === "labs" && <LabsPage labs={labs} selected={labId} busyLab={operation?.labId ?? null} onChoose={chooseLab} onCreated={profile => { acceptLab(profile); chooseLab(profile.labId); }} onForget={async id => {
@@ -364,7 +365,7 @@ export default function App() {
           {page === "readiness" && <>
             <Heading kicker={t("Readiness")} title={t("See what is already in place.")} text={t("Two optional checks: what the app needs on this computer, and a read-only look at the tenant's licenses, roles, connectors and pay-as-you-go settings.")} />
             <ComputerPanel items={computer.items} running={!!computer.running} onOpen={() => computer.setOpen(true)} />
-            {!lab ? <div className="notice"><Icon name="info" size={17} /><div>{labs.length ? t("Pick a lab first to check its tenant.") : t("Add your lab tenant first, then the app can check it.")} <button className="button small" onClick={() => go("labs")}>{t("Open Labs")}</button></div></div>
+            {!lab ? <div className="notice"><Icon name="info" size={17} /><KeyText as="div">{labs.length ? t("Pick a lab first to check its tenant.") : t("Add your lab tenant first, then the app can check it.")} <button className="button small" onClick={() => go("labs")}>{t("Open Labs")}</button></KeyText></div>
               : !signedIn ? <NeedSignIn onGo={() => go("connect")} /> : <>
               <ReadinessPanel tenantId={session!.info.tenantId} subscriptionId={lab.subscriptionId} onError={fail} />
               <div className="form-actions end">{lab.subscriptionId

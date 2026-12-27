@@ -1,5 +1,6 @@
 import { mark, t, tx } from "../i18n";
 import { Icon, useCopy } from "../ui";
+import { KeyText } from "./KeyText";
 import type { DnsRecord } from "../types";
 
 /** What each status says, in the same words as the command line's juice-dns (translated where shown). */
@@ -37,11 +38,11 @@ export function RecordRows({ records, unknown }: { records: DnsRecord[]; unknown
               <button type="button" className="button ghost small" onClick={() => copy(`${key}-value`, record.value)} aria-label={t("Copy the value for {name}", { name: record.name })}><Icon name="copy" size={12} />{copied === `${key}-value` ? t("Copied") : t("Copy")}</button></>
               : <em>{record.name.startsWith("_msft-verify.") ? t("Perception's token") : unknown}</em>}
           </span>
-          {record.status !== "found" && record.note && <p className="dns-note" role="cell">{tx(record.note)}</p>}
+          {record.status !== "found" && record.note && <KeyText className="dns-note" role="cell">{tx(record.note)}</KeyText>}
         </div>;
       })}
     </div>
-    {refused && <p className="dns-note" role="status">{t("This computer did not allow copying. Select the text and copy it with Ctrl+C (Cmd+C on a Mac).")}</p>}
+    {refused && <KeyText className="dns-note" role="status">{t("This computer did not allow copying. Select the text and copy it with Ctrl+C (Cmd+C on a Mac).")}</KeyText>}
   </>;
 }
 

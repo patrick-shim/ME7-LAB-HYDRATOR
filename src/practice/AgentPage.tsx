@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { T, t, tx } from "../i18n";
 import { named } from "../naming";
 import { Icon, engineError, openLink } from "../ui";
+import { KeyText } from "../components/KeyText";
 import { FOUNDRY_URL } from "../lab-links";
 import { useLabStatus } from "../lab-reads";
 import { NeedSignIn, ReadProblem } from "../components/PageParts";
@@ -122,12 +123,12 @@ export function AgentPractice({ lab, signedIn, steps, agent = agentName(lab.labI
     </Part>
     <Part name="try" className="try-agent"><Chat lab={lab} signedIn={signedIn} state={state} agent={agent} chat={chat} /></Part>
     <Part name="results">
-      <p className="panel-copy">{t("In Foundry, open the lab's project and the agent to see its instructions, its model and its tools.")}</p>
-      {state.published && <p className="panel-copy">{state.organization
+      <KeyText className="panel-copy">{t("In Foundry, open the lab's project and the agent to see its instructions, its model and its tools.")}</KeyText>
+      {state.published && <KeyText className="panel-copy">{state.organization
         ? state.approved
           ? <T text="Also in Microsoft 365 Copilot and Teams for everyone in your organization, as {name}: Copilot > Agents > Built by your org." name={name} />
           : <T text="Sent to your organization as {name}. It shows for everyone once you approve it in the Microsoft 365 admin center under Agents > Requests." name={name} />
-        : <T text="Also in Microsoft 365 Copilot and Teams, only for you, as {name}: Copilot > Agents, or Teams > Apps. A new agent can take up to an hour to show there." name={name} />}</p>}
+        : <T text="Also in Microsoft 365 Copilot and Teams, only for you, as {name}: Copilot > Agents, or Teams > Apps. A new agent can take up to an hour to show there." name={name} />}</KeyText>}
       <div className="form-actions">
         <button className="button ghost" type="button" onClick={() => openLink(FOUNDRY_URL).catch(onError)}>{t("Open Foundry")}<Icon name="external" size={13} /></button>
         {state.published && <>
@@ -136,7 +137,7 @@ export function AgentPractice({ lab, signedIn, steps, agent = agentName(lab.labI
           {state.organization && !state.approved && <button className="button" type="button" onClick={() => openLink(AGENT_REQUESTS_URL).catch(onError)}>{t("Approve it (Agents > Requests)")}<Icon name="external" size={13} /></button>}
         </>}
       </div>
-      <span className="field-hint">{t("There is nothing to undo: a chat changes nothing in the lab.")}</span>
+      <KeyText as="span" className="field-hint">{t("There is nothing to undo: a chat changes nothing in the lab.")}</KeyText>
     </Part>
   </>;
 }
@@ -157,12 +158,12 @@ function Chat({ lab, signedIn, state, agent, chat }: { lab: LabProfile; signedIn
   }
 
   return <>
-    <p className="panel-copy">{state.weather
+    <KeyText className="panel-copy">{state.weather
       ? t("Ask about the weather to see it call the weather tool through Azure AI Gateway; the tool call shows under its answer.")
-      : lab.options?.mcpGateway ? t("Once Hydrate has given it the weather tool, ask it about the weather.") : t("Ask it about passwords, devices or Microsoft 365.")} {t("Each message uses a fraction of a cent of model tokens, billed to the lab's subscription.")}</p>
+      : lab.options?.mcpGateway ? t("Once Hydrate has given it the weather tool, ask it about the weather.") : t("Ask it about passwords, devices or Microsoft 365.")} {t("Each message uses a fraction of a cent of model tokens, billed to the lab's subscription.")}</KeyText>
     {turns.length > 0 && <div className="chat-log" aria-live="polite">
       {turns.map((turn, index) => <TurnView key={index} turn={turn} />)}
-      {busy && <div className="chat-turn agent waiting"><span className="chat-who">{agent}</span><p><Icon name="refresh" size={13} spin />{t("Thinking… a tool call can take up to half a minute.")}</p></div>}
+      {busy && <div className="chat-turn agent waiting"><span className="chat-who">{agent}</span><p className="working-now"><Icon name="refresh" size={16} spin />{t("Thinking… a tool call can take up to half a minute.")}</p></div>}
     </div>}
     <form className="chat-form" onSubmit={submit}>
       <input value={draft} onChange={event => setDraft(event.target.value)} maxLength={MAX_MESSAGE} placeholder={state.weather ? t("Ask about the weather, or about signing in and devices") : t("Ask about signing in, devices or Microsoft 365")} aria-label={t("Message for the agent")} disabled={!signedIn || !state.built} readOnly={busy} />

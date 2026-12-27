@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { t, tx } from "../i18n";
 import { SIGNAL_NAMES } from "./scenario-states";
 import { Icon, type IconName } from "../ui";
+import { KeyText } from "./KeyText";
 import type { IdentityView, SignalItem } from "../types";
 
 /** The product that answers a signal, by the short name people use for it. */
@@ -23,9 +24,9 @@ function SignalCard({ short, product, name, state, sends, raises, last, children
       {state && <span className={`chip ${state.tone}`}><Icon name={state.icon} size={12} />{state.text}</span>}
     </div>
     <dl>
-      <dt>{t("What is sent")}</dt><dd>{sends}</dd>
-      {raises && <><dt>{t("Alert to look for")}</dt><dd>{raises}</dd></>}
-      {last && <><dt>{t("Last set")}</dt><dd>{last}</dd></>}
+      <dt>{t("What is sent")}</dt><KeyText as="dd">{sends}</KeyText>
+      {raises && <><dt>{t("Alert to look for")}</dt><KeyText as="dd">{raises}</KeyText></>}
+      {last && <><dt>{t("Last set")}</dt><KeyText as="dd">{last}</KeyText></>}
     </dl>
     {children}
   </li>;

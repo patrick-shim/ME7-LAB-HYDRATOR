@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { renderToStaticMarkup } from "react-dom/server";
+import { rendered } from "../test-render";
 import { WebAddressCard, recordsMessage } from "./WebAddresses";
 import type { DnsRecord, RecordGroup, WebAddresses, WebHost } from "../types";
 
@@ -18,7 +18,7 @@ const task = (over: Partial<WebAddresses> = {}): WebAddresses => ({
 });
 
 function shown(found: WebAddresses | null, set: Partial<Parameters<typeof WebAddressCard>[0]> = {}) {
-  return renderToStaticMarkup(<WebAddressCard found={found} problem={null} count={1} reading={false} hydrating canContinue={false} opens={() => false}
+  return rendered(<WebAddressCard found={found} problem={null} count={1} reading={false} hydrating canContinue={false} opens={() => false}
     actions={{ onCode: async () => true, onAnswer: async () => undefined, onSaveFile: async () => null, onCheck: () => undefined, onError: () => undefined }} {...set} />);
 }
 

@@ -5,6 +5,7 @@ import { useEvent } from "../events";
 import { t, tx } from "../i18n";
 import type { SignInNow, WaitingSignIn } from "../types";
 import { Icon, desktop, engineError } from "../ui";
+import { KeyText } from "./KeyText";
 
 /** Still not signed in by then: Windows or the Mac says so too, for a person in another app. */
 const REMIND_AFTER_MS = 30_000;
@@ -90,7 +91,7 @@ export function SignInDialog({ waiting }: { waiting: WaitingSignIn }) {
       : <><strong>{whereItOpened(waiting.profile)}</strong> {seen === "unknown" ? t("If you do not see it, look behind this window or choose Open sign-in again.") : t("Go on in that window.")}</>}</p>
     <p>{whichAccount(purpose)}</p>
     {problem && <p role="alert" className="notice error"><Icon name="warning" size={17} /><span>{tx(problem)}</span></p>}
-    <p className="field-hint">{t("The app goes on by itself once you have signed in. Time left: {time}", { time: timeLeft(waiting.endsAt, now) })}</p>
+    <KeyText className="field-hint">{t("The app goes on by itself once you have signed in. Time left: {time}", { time: timeLeft(waiting.endsAt, now) })}</KeyText>
     <div className="dialog-actions">
       <button className="button" onClick={cancel} disabled={cancelling}>{t("Cancel sign-in")}</button>
       <button ref={again} className={`button${closed ? " primary" : ""}`} onClick={show}><Icon name="external" size={15} />{closed || seen === "unknown" ? t("Open sign-in again") : t("Show the sign-in window")}</button>

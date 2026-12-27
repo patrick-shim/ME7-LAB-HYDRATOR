@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useEvent } from "./events";
 import { LANGUAGES, isLang, setLang, t, tx } from "./i18n";
 import { Icon, desktop, engineError, errorText, openLink } from "./ui";
+import { KeyText } from "./components/KeyText";
 import { Heading } from "./components/PageParts";
 import type { UpdateStatus } from "./types";
 
@@ -24,7 +25,7 @@ export function SettingsPage({ lang, theme, version, updates, busy, onTheme, onU
           setLang(next);
           if (desktop) invoke("set_ui_language", { lang: next }).catch(() => undefined);
         }}>{LANGUAGES.map(item => <option key={item.id} value={item.id} lang={item.id}>{item.name}</option>)}</select>
-        <span className="field-hint">{t("Language of the window. The command line always answers in English.")}</span>
+        <KeyText as="span" className="field-hint">{t("Language of the window. The command line always answers in English.")}</KeyText>
       </label>
       <label className="field setting-field">{t("Theme")}
         <select value={theme} onChange={event => onTheme(event.target.value === "light" ? "light" : "dark")}>
@@ -34,7 +35,7 @@ export function SettingsPage({ lang, theme, version, updates, busy, onTheme, onU
     </section>
     <section className="panel form-panel" aria-label={t("Updates")}>
       <div className="panel-title"><span className="brand-chip"><Icon name="refresh" size={20} /></span><h2>{t("Updates")}</h2></div>
-      <p className="panel-copy">{t("This is version {version}.", { version })}</p>
+      <KeyText className="panel-copy">{t("This is version {version}.", { version })}</KeyText>
       <Updates status={updates} onStatus={onUpdates} busy={busy} />
     </section>
   </>;
@@ -72,9 +73,9 @@ function Updates({ status, onStatus, busy }: { status: UpdateStatus | null; onSt
   const message = tx(status.message);
   return <>
     <label className="check-line"><input type="checkbox" checked={status.auto} onChange={event => toggle(event.target.checked)} />{t("Install updates automatically")}</label>
-    <span className="field-hint">{t("On (the default): when the app starts and no lab run is going on, it installs the newest published version and restarts. While it stays open it looks every 6 hours and says here when a newer version is ready.")}</span>
-    {unsaved && <div className="notice turn" role="alert"><Icon name="warning" size={17} /><div>{tx(unsaved)}</div></div>}
-    {message && <div className={`notice ${failed ? "turn" : ""}`} role="status"><Icon name={failed ? "warning" : "info"} size={17} /><div>{message}</div></div>}
+    <KeyText as="span" className="field-hint">{t("On (the default): when the app starts and no lab run is going on, it installs the newest published version and restarts. While it stays open it looks every 6 hours and says here when a newer version is ready.")}</KeyText>
+    {unsaved && <div className="notice turn" role="alert"><Icon name="warning" size={17} /><KeyText as="div">{tx(unsaved)}</KeyText></div>}
+    {message && <div className={`notice ${failed ? "turn" : ""}`} role="status"><Icon name={failed ? "warning" : "info"} size={17} /><KeyText as="div">{message}</KeyText></div>}
     <div className="form-actions">
       <button className="button" onClick={check} disabled={checking || busy} title={busy ? t("Wait for the running operation to end.") : undefined}><Icon name="refresh" size={14} spin={checking} />{installing ? t("Downloading update, {percent}%", { percent: percent ?? 0 }) : checking ? t("Checking…") : t("Check for updates")}</button>
       {failed && <button className="button ghost" onClick={() => openLink(LATEST_RELEASE_PAGE).catch(error => onStatus({ ...status, message: errorText(error) }))}>{t("Download the newest version")}<Icon name="external" size={13} /></button>}

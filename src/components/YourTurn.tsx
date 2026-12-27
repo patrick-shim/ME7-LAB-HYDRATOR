@@ -1,4 +1,5 @@
 import { useCopy, openLink, Icon } from "../ui";
+import { KeyText } from "./KeyText";
 import { dateLocale, sentences, t, tx } from "../i18n";
 import { checkNote, fillGuide, fillValue } from "../lab-view";
 import type { LabProfile, PlannedStep } from "../types";
@@ -42,19 +43,19 @@ export function TurnBox({ step, lab, message, checkedAt, checkLocked, actions }:
     {step.guide.length > 0 && <>
       {!inApp && <strong>{t("Do this step by step in the Microsoft portal")}</strong>}
       <ol className="guide-steps">{step.guide.map((item, index) => <li key={index}>
-        <div className="guide-action">{fillGuide(item.action, lab)}{item.control && <> <span className="ui-chip">{fillGuide(item.control, lab)}</span></>}</div>
+        <KeyText as="div" className="guide-action">{fillGuide(item.action, lab)}{item.control && <> <span className="ui-chip">{fillGuide(item.control, lab)}</span></>}</KeyText>
         {item.value && <div className="guide-value"><code>{fillValue(item.value, lab)}</code><button className="button ghost small" onClick={() => copy(`${index}`, fillValue(item.value!, lab))}><Icon name="copy" size={13} />{copied === `${index}` ? t("Copied") : t("Copy")}</button></div>}
-        {refused === `${index}` && <p className="guide-note" role="status">{t("This computer did not allow copying. Select the value and copy it with Ctrl+C (Cmd+C on a Mac).")}</p>}
+        {refused === `${index}` && <KeyText className="guide-note" role="status">{t("This computer did not allow copying. Select the value and copy it with Ctrl+C (Cmd+C on a Mac).")}</KeyText>}
         {item.expect && <div className="guide-expect"><Icon name="check" size={13} />{fillGuide(item.expect, lab)}</div>}
         {item.url && <button className="button small" onClick={() => openLink(item.url!).catch(onError)}>{t("Open this page")}<Icon name="external" size={13} /></button>}
       </li>)}</ol>
-      <p className="guide-note">{sentences(t(checkNote({ selfAttested: step.selfAttested, appBuilt, onlyChecks: step.onlyChecks }, hydrating, held)), t("Labels are shown in English; the portal follows your display language."))}</p>
+      <KeyText className="guide-note">{sentences(t(checkNote({ selfAttested: step.selfAttested, appBuilt, onlyChecks: step.onlyChecks }, hydrating, held)), t("Labels are shown in English; the portal follows your display language."))}</KeyText>
     </>}
     <div className="turn-actions">{buttons}</div>
   </div>;
   return <div className="turn-box">
-    {found.length > 0 ? <div className="turn-found"><strong>{t("What the app found")}</strong><ul>{found.map(line => <li key={line}>{tx(line)}</li>)}</ul></div>
-      : message && <p className="turn-why"><Icon name="info" size={15} />{message}</p>}
+    {found.length > 0 ? <div className="turn-found"><strong>{t("What the app found")}</strong><ul>{found.map(line => <KeyText as="li" key={line}>{tx(line)}</KeyText>)}</ul></div>
+      : message && <p className="turn-why"><Icon name="info" size={15} /><KeyText as="span">{message}</KeyText></p>}
     {inApp && <div className="turn-primary">
       <div><strong>{t("The app can do this for you.")}</strong> {sentences(t("It opens Microsoft Defender in its own window; sign in there once and it makes this change and checks it."),
         after === "continue" ? t("Then choose Continue hydrating for the steps that are left.") : after === "finished" ? t("That finishes the lab.") : null)}</div>
@@ -75,7 +76,7 @@ export function YourTurn({ step, count, lab, message, checkedAt, checkLocked, ac
       {count > 1 && <span className="chip turn">{t("1 of {count} for you", { count })}</span>}
     </header>
     <TurnBox key={step.info.id} step={step} lab={lab} message={message} checkedAt={checkedAt} checkLocked={checkLocked} actions={actions} />
-    <p className="turn-reason">{tx(step.info.why)}</p>
+    <KeyText className="turn-reason">{tx(step.info.why)}</KeyText>
     {(step.queries ?? []).length > 0 && <HuntingQueries queries={step.queries!} open onError={actions.onError} />}
   </section>;
 }

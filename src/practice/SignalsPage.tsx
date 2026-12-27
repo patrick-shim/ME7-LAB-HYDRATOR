@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { dateLocale, sentences, t, tx } from "../i18n";
 import { HuntingQueries } from "../components/HuntingQueries";
 import { Icon, engineError, openLink } from "../ui";
+import { KeyText } from "../components/KeyText";
 import type { RunOperation } from "../lab-view";
 import { useScenario } from "../lab-reads";
 import { ALERTS_URL, groupUrl } from "../lab-links";
@@ -37,22 +38,22 @@ export function SignalsPage({ lab, signedIn, operation, locked, why, runOperatio
   return <>
     {heading}
     {!signedIn && <NeedSignIn onGo={onConnect} />}
-    {!view && !problem && <div className="empty-state"><Icon name="refresh" size={24} spin /><span>{t("Reading the lab's record…")}</span></div>}
+    {!view && !problem && <div className="empty-state working-now"><Icon name="refresh" size={30} spin /><span>{t("Reading the lab's record…")}</span></div>}
     {view && <>
       <Part name="ready">
         <Row title={t("Scenario resources")} text={view.resourceGroup}><StateChip state={practiceState("signals", lab, null, view)} /></Row>
         <Row title={t("Last set of signals")} text={view.signalsAt
           ? t("Last sent {time}.", { time: view.signalsAt })
           : t("Not sent yet. Hydrate sends them once the scenario is built.")} />
-        {view.signalProblems && <div className="notice turn" role="status"><Icon name="warning" size={17} /><div>{sentences(t("Not everything in the last set went out."), tx(view.signalProblems))}</div></div>}
-        {view.resetUnfinished && <div className="notice turn" role="status"><Icon name="warning" size={17} /><div>{t("The last reset of the scenario did not finish, so some findings may not be set up again yet. Choose Reset the scenario again, or Continue hydrating on Hydrate, to finish it.")}</div></div>}
-        {view.setUpUnfinished && <div className="notice turn" role="status"><Icon name="warning" size={17} /><div>{t("The scenario is built, but the set-up of its web server did not run through, so the findings on the server are not there yet. Choose Continue hydrating on Hydrate to run the set-up again.")}</div></div>}
+        {view.signalProblems && <div className="notice turn" role="status"><Icon name="warning" size={17} /><KeyText as="div">{sentences(t("Not everything in the last set went out."), tx(view.signalProblems))}</KeyText></div>}
+        {view.resetUnfinished && <div className="notice turn" role="status"><Icon name="warning" size={17} /><KeyText as="div">{t("The last reset of the scenario did not finish, so some findings may not be set up again yet. Choose Reset the scenario again, or Continue hydrating on Hydrate, to finish it.")}</KeyText></div>}
+        {view.setUpUnfinished && <div className="notice turn" role="status"><Icon name="warning" size={17} /><KeyText as="div">{t("The scenario is built, but the set-up of its web server did not run through, so the findings on the server are not there yet. Choose Continue hydrating on Hydrate to run the set-up again.")}</KeyText></div>}
         <MissingPermissions page="signals" labId={lab.labId} signedIn={signedIn} onConnect={onConnect} />
       </Part>
 
       <Part name="try">
         {!built && <NotBuilt text={t("The scenario is not built yet, so there is nothing to send from. Hydrate builds it, and shows the cost first.")} onHydrate={onHydrate} />}
-        <p className="panel-copy">{t("Each signal below is for a different Defender product, and all their alerts come together in the Defender portal. Send a new set before each demo.")}</p>
+        <KeyText className="panel-copy">{t("Each signal below is for a different Defender product, and all their alerts come together in the Defender portal. Send a new set before each demo.")}</KeyText>
         <SignalItems items={view.signalItems} sentAt={view.signalsAt}>
           <IdentityCard identity={view.identity ?? null} onIdentity={onIdentity} onOptions={onOptions} />
         </SignalItems>
@@ -65,7 +66,7 @@ export function SignalsPage({ lab, signedIn, operation, locked, why, runOperatio
       </Part>
 
       <Part name="results">
-        {view.signalsAt ? <AlertsCheck key={view.signalsAt} items={view.signalItems} labId={lab.labId} disabled={locked} why={why} /> : <p className="panel-copy">{t("Once a set was sent, check here which of its alerts Defender shows.")}</p>}
+        {view.signalsAt ? <AlertsCheck key={view.signalsAt} items={view.signalItems} labId={lab.labId} disabled={locked} why={why} /> : <KeyText className="panel-copy">{t("Once a set was sent, check here which of its alerts Defender shows.")}</KeyText>}
         {view.queries.length > 0 && <HuntingQueries queries={view.queries} open={false} onError={onError} />}
         <div className="form-actions">
           <button className="button ghost" onClick={() => openLink(ALERTS_URL).catch(onError)}>{t("Open Defender alerts")}<Icon name="external" size={13} /></button>
@@ -95,7 +96,7 @@ export function AlertsCheck({ items, labId, disabled, why }: { items: SignalItem
     <div className="form-actions">
       <button className="button small" onClick={check} disabled={disabled || busy} title={why ?? t("Asks Defender which alerts the last set raised so far. Changes nothing.")}><Icon name={busy ? "refresh" : "search"} size={13} spin={busy} />{busy ? t("Checking…") : t("Check the alerts")}</button>
     </div>
-    {problem && <div className="notice turn" role="status"><Icon name="warning" size={17} /><div>{tx(problem)}</div></div>}
+    {problem && <div className="notice turn" role="status"><Icon name="warning" size={17} /><KeyText as="div">{tx(problem)}</KeyText></div>}
     {alerts && <ul className="alerts-list" role="status">{alerts.kinds.map(item => <li key={item.kind}>
       <Icon name={item.count > 0 || item.earlier > 0 ? "check" : "hourglass"} size={13} /> {product(item.kind) && <ProductChip {...product(item.kind)!} />} <strong>{t(ALERT_KINDS[item.kind].name)}</strong>{": "}
       {item.count > 0

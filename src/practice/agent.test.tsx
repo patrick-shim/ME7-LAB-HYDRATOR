@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { renderToStaticMarkup } from "react-dom/server";
+import { rendered } from "../test-render";
 import { CostView } from "../components/PerceptionCost";
 import { AgentPractice, TurnView, agentState, suggestions, type AgentChat } from "./AgentPage";
 import type { LabProfile, PerceptionCost, StepRecord } from "../types";
@@ -21,24 +21,24 @@ describe("Agent chat", () => {
   });
 
   it("says the agent is not built yet, and where it is published once it is", () => {
-    const before = renderToStaticMarkup(<AgentPractice chat={chat} onOptions={() => {}} onError={() => {}} lab={lab()} signedIn steps={[]} />);
+    const before = rendered(<AgentPractice chat={chat} onOptions={() => {}} onError={() => {}} lab={lab()} signedIn steps={[]} />);
     expect(before).toContain("not built yet");
-    const mine = renderToStaticMarkup(<AgentPractice chat={chat} onOptions={() => {}} onError={() => {}} lab={lab()} signedIn steps={[step("foundry-agent"), step("agent-publish")]} />);
+    const mine = rendered(<AgentPractice chat={chat} onOptions={() => {}} onError={() => {}} lab={lab()} signedIn steps={[step("foundry-agent"), step("agent-publish")]} />);
     expect(mine).toContain("only for you");
     expect(mine).toContain("E7 Lab helpdesk abc123");
     expect(mine).toContain("Open Microsoft 365 Copilot");
-    const shared = renderToStaticMarkup(<AgentPractice chat={chat} onOptions={() => {}} onError={() => {}} lab={lab({ agentOrgShare: true })} signedIn steps={[step("foundry-agent"), step("agent-publish")]} />);
+    const shared = rendered(<AgentPractice chat={chat} onOptions={() => {}} onError={() => {}} lab={lab({ agentOrgShare: true })} signedIn steps={[step("foundry-agent"), step("agent-publish")]} />);
     expect(shared).toContain("Agents &gt; Requests");
   });
 
   it("names the agent the lab uses, also after Hydrate moved it to a new name", () => {
-    expect(renderToStaticMarkup(<AgentPractice chat={chat} onOptions={() => {}} onError={() => {}} lab={lab()} signedIn steps={[step("foundry-agent")]} />)).toContain("e7lab-abc123-helpdesk");
-    const moved = renderToStaticMarkup(<AgentPractice chat={chat} onOptions={() => {}} onError={() => {}} lab={lab()} signedIn steps={[step("foundry-agent")]} agent="e7lab-abc123-helpdesk-2612182340" />);
+    expect(rendered(<AgentPractice chat={chat} onOptions={() => {}} onError={() => {}} lab={lab()} signedIn steps={[step("foundry-agent")]} />)).toContain("e7lab-abc123-helpdesk");
+    const moved = rendered(<AgentPractice chat={chat} onOptions={() => {}} onError={() => {}} lab={lab()} signedIn steps={[step("foundry-agent")]} agent="e7lab-abc123-helpdesk-2612182340" />);
     expect(moved).toContain("e7lab-abc123-helpdesk-2612182340");
   });
 
   it("shows a chat you come back to, also while the agent still thinks", () => {
-    const html = renderToStaticMarkup(<AgentPractice chat={{ ...chat, turns: [{ who: "you", text: "How do I reset my password?" }], busy: true }} onOptions={() => {}} onError={() => {}} lab={lab()} signedIn steps={[step("foundry-agent")]} />);
+    const html = rendered(<AgentPractice chat={{ ...chat, turns: [{ who: "you", text: "How do I reset my password?" }], busy: true }} onOptions={() => {}} onError={() => {}} lab={lab()} signedIn steps={[step("foundry-agent")]} />);
     expect(html).toContain("How do I reset my password?");
     expect(html).toContain("Thinking…");
   });
@@ -47,11 +47,11 @@ describe("Agent chat", () => {
     const reply = { agent: "e7lab-abc123-helpdesk", conversation: "c1", text: "It is 7 °C in Seoul.", problems: [], tools: [
       { server: "weather", tool: "weather_get_current_weather", arguments: "{\"city\":\"Seoul\"}", output: "{\"temperature\":7}", error: "" },
     ] };
-    const html = renderToStaticMarkup(<TurnView turn={{ who: "agent", text: reply.text, reply }} />);
+    const html = rendered(<TurnView turn={{ who: "agent", text: reply.text, reply }} />);
     expect(html).toContain("Used weather_get_current_weather");
     expect(html).toContain("through Azure AI Gateway");
     expect(html).toContain("It is 7 °C in Seoul.");
-    const failed = renderToStaticMarkup(<TurnView turn={{ who: "agent", text: "", reply: { ...reply, tools: [{ ...reply.tools[0], error: "403 Forbidden" }] } }} />);
+    const failed = rendered(<TurnView turn={{ who: "agent", text: "", reply: { ...reply, tools: [{ ...reply.tools[0], error: "403 Forbidden" }] } }} />);
     expect(failed).toContain("weather_get_current_weather failed");
     expect(failed).toContain("403 Forbidden");
   });
@@ -65,7 +65,7 @@ describe("Perception cost this month", () => {
   };
 
   it("shows Perception's figure apart from the rest of its resource group, and that the data lags", () => {
-    const html = renderToStaticMarkup(<CostView cost={cost} />);
+    const html = rendered(<CostView cost={cost} />);
     expect(html).toContain("12.50 USD");
     expect(html).toContain("40.00 USD");
     expect(html).toContain("perceptionpayasyougo");
@@ -73,7 +73,7 @@ describe("Perception cost this month", () => {
   });
 
   it("says plainly when Perception is off or billed out of view", () => {
-    const html = renderToStaticMarkup(<CostView cost={{ ...cost, state: "off", summary: "Perception pay-as-you-go is not on." }} />);
+    const html = rendered(<CostView cost={{ ...cost, state: "off", summary: "Perception pay-as-you-go is not on." }} />);
     expect(html).toContain("not on");
     expect(html).not.toContain("USD");
   });

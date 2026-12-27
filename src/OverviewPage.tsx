@@ -14,6 +14,7 @@ import { powerFigure } from "./practice/DesktopPage";
 import { practiceState, type PracticeState } from "./practice/states";
 import { recall, remember } from "./remembered";
 import { Icon, openLink, type IconName } from "./ui";
+import { KeyText } from "./components/KeyText";
 import type { LabProfile, LabStatus, Operation } from "./types";
 import type { Page } from "./lab-view";
 
@@ -76,7 +77,7 @@ export function Glance({ lab, status, vmPower, stepCount, running, onGo }: { lab
     ? t("The lab is not built yet. Hydrate shows what it will make and what it costs before it starts.")
     : yours > 0 ? t("Steps of the last run that wait for you or did not finish: {count}. Hydrate says what each one needs.", { count: yours }) : null;
   return <>
-    {next && <div className="notice turn" role="status"><Icon name="hand" size={17} /><div>{next} <button className="button small" onClick={() => onGo("hydrate")}>{t("Open Hydrate")}</button></div></div>}
+    {next && <div className="notice turn" role="status"><Icon name="hand" size={17} /><KeyText as="div">{next} <button className="button small" onClick={() => onGo("hydrate")}>{t("Open Hydrate")}</button></KeyText></div>}
     <div className="summary-strip">
       <div className="summary-stat"><Icon name="rocket" size={18} /><span><strong>{stepCount > 0 ? t("{done} of {total}", { done, total: Math.max(done, stepCount) }) : done}</strong>{t("Steps done")}</span></div>
       <div className="summary-stat"><Icon name={yours > 0 || unbuilt ? "hand" : "check"} size={18} /><span><strong>{unbuilt ? t("Build the lab") : yours === 1 ? t("1 step") : yours > 0 ? t("{count} steps", { count: yours }) : t("Nothing")}</strong>{t("Waits for you")}</span></div>
@@ -93,13 +94,13 @@ export function RebuildAdvice({ lab, status, onGo }: { lab: LabProfile; status: 
   const seen = `rebuildSeen.${lab.labId}` as const;
   const [hidden, setHidden] = useState(() => recall(seen) !== null);
   if (hidden || !hasEarlierNames(lab.labId) || !status.steps.some(step => step.state === "done")) return null;
-  return <div className="notice" role="status"><Icon name="info" size={17} /><div>
+  return <div className="notice" role="status"><Icon name="info" size={17} /><KeyText as="div">
     {t("This lab was built with an earlier version. It keeps working, so you do not have to do anything. If you want the ME7 names and the newest setup, remove the lab with Dehydrate and then build it again with Hydrate. That takes a few hours, and Hydrate may ask you again for approvals and DNS records.")}
     <div className="form-actions">
       <button className="button small" onClick={() => onGo("dehydrate")}>{t("Open Dehydrate")}</button>
       <button className="button small" onClick={() => { remember(seen, "yes"); setHidden(true); }}>{t("Hide")}</button>
     </div>
-  </div></div>;
+  </KeyText></div>;
 }
 
 /** One card for each practice page, with whether it can be tried now. */

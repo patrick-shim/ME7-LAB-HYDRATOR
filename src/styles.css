@@ -329,7 +329,7 @@ button.jn-hit:hover .jn-node { transform: translateY(-2px); }
 .chip.ok { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 35%, var(--line)); }
 .chip.turn { color: var(--turn); border-color: color-mix(in srgb, var(--turn) 35%, var(--line)); }
 .chip.bad { color: var(--bad); border-color: color-mix(in srgb, var(--bad) 35%, var(--line)); }
-.deck-clock { margin-left: auto; display: flex; gap: 12px; align-items: center; font-size: 12px; color: var(--faint); font-variant-numeric: tabular-nums; }
+.deck-clock { margin-left: auto; display: flex; gap: 12px; align-items: center; font-size: 12px; color: var(--text); font-variant-numeric: tabular-nums; }
 
 /* cost dialog */
 .cost-dialog { border: 1px solid var(--line); border-radius: 18px; background: var(--panel); color: var(--text); padding: 24px; max-width: 520px; width: calc(100% - 40px); box-shadow: 0 40px 80px -30px rgba(0, 0, 0, 0.7); }
@@ -936,6 +936,12 @@ button.jn-hit:hover .jn-node { transform: translateY(-2px); }
 /* Perception scenarios: the tree of what the lab gives Perception (Hydrate's
    scenario step and the Perception playbooks page). */
 .playbook-run { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); font-size: 12.5px; color: var(--muted); }
+.playbook-run .chip.run { padding: 5px 13px; font-size: 13px; }
+.playbook:has(.playbook-run.run) { border-color: var(--accent); }
+.playbook-run.run { position: relative; border-top-color: transparent; }
+.playbook-run.run::before { content: ""; position: absolute; top: -2px; left: 0; right: 0; height: 3px; border-radius: 2px; background: linear-gradient(90deg, var(--line) 0%, var(--accent) 50%, var(--line) 100%) 0 0 / 200% 100%; animation: flow 1.4s linear infinite; }
+.playbook-run li.run, .playbook-run li.run .faint { color: var(--accent-text); font-weight: 600; }
+.playbook-run li.ok .glyph { color: var(--ok); }
 .playbook-run p { flex-basis: 100%; margin: 0; }
 .playbook-run ul { flex-basis: 100%; list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 4px 16px; }
 .playbook-run li { display: flex; align-items: center; gap: 6px; }
@@ -1025,13 +1031,13 @@ button.tree-playbook:hover { text-decoration: underline; }
 .exposure-row .chip { cursor: default; }
 .exposure-run { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); }
 .exposure-run.ok { color: var(--ok); }
-.exposure-run.run { color: var(--info); }
 .exposure-waf { color: var(--muted); }
 .faint { color: var(--faint); }
 .exposure-actions { display: flex; justify-content: flex-end; gap: 6px; flex-wrap: wrap; }
 .exposure-confirm { grid-column: 1 / -1; margin: 4px 0 0; }
 .exposure-host code { background: none; border: 0; padding: 0; }
 .exposure-row .chip { white-space: nowrap; }
+.exposure-row .chip.run { justify-self: start; white-space: normal; border-radius: 13px; line-height: 1.35; }
 .exposure-run.bad { color: var(--turn); }
 .owner-steps { margin: 4px 0 14px; padding: 16px 18px; border: 1px solid var(--line); border-radius: 12px; background: var(--input); font-size: 13px; }
 .owner-steps h3 { margin: 0; font-size: 15px; overflow-wrap: anywhere; }
@@ -1044,3 +1050,15 @@ button.tree-playbook:hover { text-decoration: underline; }
 .owner-steps .now .step-number { border-color: var(--accent); color: var(--accent-text); }
 .owner-steps .form-actions { margin-top: 8px; }
 @media (max-width: 960px) { .exposure-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); } .exposure-row { grid-template-columns: 1fr 1fr; } .exposure-row.head { display: none; } .exposure-actions { justify-content: flex-start; grid-column: 1 / -1; } }
+
+/* What to look for in a longer text, in both themes. */
+.key { font-weight: 600; color: var(--text-strong); }
+
+/* Something runs: filled, with a turning glyph and a pulse, so it shows at a glance, also where motion is off. */
+.chip.run { color: var(--on-button); background: var(--button-a); border-color: transparent; animation: run-pulse 1.4s ease-out infinite; }
+@keyframes run-pulse { 0% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--accent) 75%, transparent); } 100% { box-shadow: 0 0 0 9px transparent; } }
+
+/* A line that says the app is reading or waiting: the glyph in colour, the text bright. */
+.field-hint.working-now, .empty-state.working-now, .chat-turn .working-now, .deck-clock .working-now { color: var(--text); font-weight: 600; }
+.working-now .spinner { color: var(--accent-text); flex: none; }
+.empty-state.working-now small { font-weight: 400; color: var(--muted); }

@@ -3,6 +3,7 @@ import { useConfirmFocus } from "./confirm-focus";
 import { invoke } from "@tauri-apps/api/core";
 import { labLabel } from "./lab-view";
 import { Icon, desktop, engineError } from "./ui";
+import { KeyText } from "./components/KeyText";
 import { JourneyRail } from "./components/JourneyRail";
 import { areaProgress } from "./journey";
 import { HOW_IT_WORKS, PRODUCT_SUBLINE, PRODUCT_TAGLINE } from "./copy/taglines";
@@ -64,7 +65,7 @@ export function LabsPage({ labs, selected, busyLab, onChoose, onCreated, onForge
       <JourneyRail areas={areaProgress(null, {}, null)} mode="showcase" />
     </section>
 
-    {forgetResult && !forgetResult.failed && !labs.some(item => item.labId === forgetResult.labId) && <div className="notice success" role="status"><Icon name="check" size={17} /><div>{tx(forgetResult.text)}</div>
+    {forgetResult && !forgetResult.failed && !labs.some(item => item.labId === forgetResult.labId) && <div className="notice success" role="status"><Icon name="check" size={17} /><KeyText as="div">{tx(forgetResult.text)}</KeyText>
       <button className="dismiss" onClick={() => setForgetResult(null)} aria-label={t("Dismiss")}><Icon name="cross" size={15} /></button></div>}
     {labs.length > 0 && <>
       <h2 className="section-title">{t("Your labs")}</h2>
@@ -79,23 +80,23 @@ export function LabsPage({ labs, selected, busyLab, onChoose, onCreated, onForge
         </dl>
         <div className="form-actions"><button className="button primary small" onClick={() => onChoose(item.labId)}>{t("Open lab")}<Icon name="arrow" size={13} /></button>
           {forgetting?.labId === item.labId
-            ? <span ref={forgetQuestion} tabIndex={-1} className="inline-confirm" role="alertdialog" aria-label={t("Forget")}><span className="field-hint">{forgetting.unread
+            ? <span ref={forgetQuestion} tabIndex={-1} className="inline-confirm" role="alertdialog" aria-label={t("Forget")}><KeyText as="span" className="field-hint">{forgetting.unread
                 ? t("Forget it on this computer? Nothing in the tenant changes. The app could not read what the lab made there, so something may stay and cost money: Dehydrate first to remove it, or add the tenant again later to continue the lab.")
                 : forgetting.left === 0
                 ? t("Forget it on this computer? Nothing in the tenant changes.")
                 : forgetting.usd > 0
                   ? t("Forget it on this computer? Nothing in the tenant changes: what the lab made ({count} changes on record) stays there, about US${amount} a month. Dehydrate first to remove it, or add the tenant again later to continue the lab.", { count: forgetting.left, amount: forgetting.usd })
-                  : t("Forget it on this computer? Nothing in the tenant changes: what the lab made ({count} changes on record) stays there. Dehydrate first to remove it, or add the tenant again later to continue the lab.", { count: forgetting.left })}</span>
+                  : t("Forget it on this computer? Nothing in the tenant changes: what the lab made ({count} changes on record) stays there. Dehydrate first to remove it, or add the tenant again later to continue the lab.", { count: forgetting.left })}</KeyText>
               <button className="button small danger" onClick={() => forget(item.labId)}>{forgetting.left === 0 && !forgetting.unread ? t("Forget") : t("Forget anyway")}</button><button className="button ghost small" onClick={() => setForgetting(null)}>{t("Keep")}</button></span>
             : <button ref={element => { forgetButtons.current[item.labId] = element; }} className="button ghost small" onClick={() => askForget(item.labId)} disabled={busyLab === item.labId || reading === item.labId} title={busyLab === item.labId ? t("The lab is running. Stop it or wait for it to finish first.") : t("Removes this lab from the list on this computer only. Nothing in the tenant changes.")}>{t("Forget")}</button>}
         </div>
-        {forgetResult?.labId === item.labId && <div className={`notice ${forgetResult.failed ? "error" : ""}`} role="status"><Icon name={forgetResult.failed ? "warning" : "info"} size={17} /><div>{tx(forgetResult.text)}</div></div>}
+        {forgetResult?.labId === item.labId && <div className={`notice ${forgetResult.failed ? "error" : ""}`} role="status"><Icon name={forgetResult.failed ? "warning" : "info"} size={17} /><KeyText as="div">{tx(forgetResult.text)}</KeyText></div>}
       </article>)}</div>
     </>}
     <form className="panel form-panel add-lab" onSubmit={create}>
       <div className="panel-title"><Icon name="plus" size={19} /><h2>{labs.length ? t("Add another lab tenant") : t("Add your lab tenant")}</h2></div>
       <label className="field">{t("Tenant ID or verified domain")}<input value={tenant} onChange={event => setTenant(event.target.value)} placeholder="contoso-lab.onmicrosoft.com" autoComplete="off" autoCapitalize="none" spellCheck={false} required disabled={busy} />
-        <span className="field-hint">{t("The Microsoft 365 test tenant you were given for demos (a CDX or diamond tenant), for example contoso-lab.onmicrosoft.com. Not the tenant of your everyday work account. You must be a Global Administrator (the top admin role) there.")}</span></label>
+        <KeyText as="span" className="field-hint">{t("The Microsoft 365 test tenant you were given for demos (a CDX or diamond tenant), for example contoso-lab.onmicrosoft.com. Not the tenant of your everyday work account. You must be a Global Administrator (the top admin role) there.")}</KeyText></label>
       <div className="form-actions"><button className="button primary" type="submit" disabled={!desktop || busy || !tenant.trim()}><Icon name={busy ? "refresh" : "arrow"} size={15} spin={busy} />{t("Add lab")}</button></div>
     </form>
   </>;

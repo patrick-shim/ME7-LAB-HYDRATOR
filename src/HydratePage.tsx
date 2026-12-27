@@ -16,6 +16,7 @@ import { RecordRows } from "./components/DnsRecords";
 import { WEB_ADDRESS_STEPS, WebAddressCard } from "./components/WebAddresses";
 import { TurnBox, YourTurn, type TurnActions } from "./components/YourTurn";
 import { Icon, engineError, openLink, useCopy, type IconName } from "./ui";
+import { KeyText } from "./components/KeyText";
 import { and, mark, sentences, t, tx } from "./i18n";
 import { useConfirmFocus } from "./confirm-focus";
 import { juiceHostName } from "./lab-options";
@@ -386,7 +387,7 @@ export function HydratePage({ lab, operation, log, stepStarted, cached, onPlan, 
     {plan && !running && !busy && <ChangeSummary plan={plan} states={states} lab={lab} cost={cost} minutes={run.remaining} readAt={readAt} now={now} onJump={jump} />}
     {askTenant && question && <TenantDialog question={question} plan={plan ?? []} states={states} locked={locked} onCancel={() => setAskTenant(false)} onConfirm={goOnInTenant} onError={value => { setAskTenant(false); onError(value); }} />}
     {confirmCost && <CostDialog cost={cost} locked={locked} onCancel={() => setConfirmCost(false)} onConfirm={confirmHydrate} />}
-    {note && <div className="notice success" role="status"><Icon name="check" size={17} /><div>{note.file ? t("Diagnostics saved: {file}", { file: note.file }) : tx(note.text)}</div></div>}
+    {note && <div className="notice success" role="status"><Icon name="check" size={17} /><KeyText as="div">{note.file ? t("Diagnostics saved: {file}", { file: note.file }) : tx(note.text)}</KeyText></div>}
     <ActivityLog lines={log} live={!!running} />
     {plan && <Timeline plan={plan} states={states} live={live} lab={lab} run={run} rows={rows} areas={areas} stepStarted={stepStarted} now={now} checks={checks}
       busy={busy} locked={locked} checkLocked={checkLocked} actions={actions} atTop={run.kind === "cleanup" ? [] : [...(webOpen ? WEB_ADDRESS_STEPS : []), ...(turn && !showWeb ? [turn.info.id] : [])]} onShowTurn={showTurn} reading={reading} journey={journey} onHydrate={startHydrate} onRecheck={loadPlan} onError={onError} onDiagnostics={saveDiagnostics} onDehydrate={onDehydrate} onSaveLenders={saveLenders} onPlaybook={onPlaybook} />}
@@ -598,7 +599,7 @@ export function RunDeck(props: {
           {step && usual[1] > 1 && <span>{t("Usually {time}", { time: minutesText(usual) })}</span>}
         </>}
         {!operation && run.kind === "ready" && <span><Icon name="clock" size={13} />{t("Usually {time} in all", { time: minutesText(run.remaining) })}</span>}
-        {!operation && props.reading && plan && <span><Icon name="refresh" size={13} spin />{progress ? t("Reading the tenant again: {checked} of {total} steps checked", { checked: progress.checked, total: progress.total }) : t("Reading the tenant again…")}</span>}
+        {!operation && props.reading && plan && <span className="working-now"><Icon name="refresh" size={16} spin />{progress ? t("Reading the tenant again: {checked} of {total} steps checked", { checked: progress.checked, total: progress.total }) : t("Reading the tenant again…")}</span>}
         {!operation && !props.reading && props.readAt > 0 && <button className="link-button" onClick={props.onRecheck} disabled={locked}>{ago < 1 ? t("Checked just now, re-check") : t("Checked {minutes} min ago, re-check", { minutes: ago })}</button>}
       </span>
     </div>
@@ -702,7 +703,7 @@ export function Timeline(props: {
         <Icon name="chevron" size={14} />
       </button>
       {open && <div className="area-steps">
-        <p className="area-covers">{t(group.area.covers)}</p>
+        <KeyText className="area-covers">{t(group.area.covers)}</KeyText>
         {group.steps.map(step => {
           const status = stepStatus(step, states);
           const isActive = step.info.id === activeId && (run.kind === "running" || run.kind === "microsoft");
@@ -731,25 +732,25 @@ export function Timeline(props: {
               <span className={`tl-state ${left ? "left" : shown}`}>{shown === "running" && seconds > 0 ? t("Working {time}", { time: clock(seconds) }) : left ? t(LEFT_TEXT) : t(STATUS_TEXT[shown])}</span>
             </button>
             {expanded && <div className="tl-body">
-              {shown === "failed" && <div className="callout bad"><Icon name="warning" size={16} /><div><strong>{t("Why it stopped")}</strong><p>{message}</p>
-                {(step.previews ?? []).length > 0 && step.info.portalUrl && <p>{t("If it keeps failing after an update, Microsoft may have changed a preview feature this step uses. You can also do the step in the portal; the link is below.")}</p>}
-                <p>{t(DIAGNOSTICS_HINT)}</p>
+              {shown === "failed" && <div className="callout bad"><Icon name="warning" size={16} /><KeyText as="div"><strong>{t("Why it stopped")}</strong><KeyText>{message}</KeyText>
+                {(step.previews ?? []).length > 0 && step.info.portalUrl && <KeyText>{t("If it keeps failing after an update, Microsoft may have changed a preview feature this step uses. You can also do the step in the portal; the link is below.")}</KeyText>}
+                <KeyText>{t(DIAGNOSTICS_HINT)}</KeyText>
                 <button className="button primary small" onClick={props.onHydrate} disabled={locked}><Icon name="play" size={13} />{t("Continue hydrating")}</button>
-                <button className="button small" onClick={props.onDiagnostics} disabled={!!busy}><Icon name="zip" size={13} />{t("Save diagnostics")}</button></div></div>}
-              {shown === "blocked" && <div className="callout bad"><Icon name="info" size={16} /><div><strong>{t("Why it is blocked")}</strong><p>{message}</p>
+                <button className="button small" onClick={props.onDiagnostics} disabled={!!busy}><Icon name="zip" size={13} />{t("Save diagnostics")}</button></KeyText></div>}
+              {shown === "blocked" && <div className="callout bad"><Icon name="info" size={16} /><div><strong>{t("Why it is blocked")}</strong><KeyText>{message}</KeyText>
                 <button className="button primary small" onClick={props.onRecheck} disabled={locked}><Icon name="refresh" size={13} spin={props.reading} />{props.reading ? t("Reading…") : t("Re-check")}</button></div></div>}
-              {left && <div className="callout turn"><Icon name="warning" size={16} /><div><strong>{t("Off in Lab options, but still in the lab")}</strong><p>{message}</p>
-                <p>{t("Turning an option off removes nothing that is already built, so a run leaves this as it is.")}</p>
+              {left && <div className="callout turn"><Icon name="warning" size={16} /><div><strong>{t("Off in Lab options, but still in the lab")}</strong><KeyText>{message}</KeyText>
+                <KeyText>{t("Turning an option off removes nothing that is already built, so a run leaves this as it is.")}</KeyText>
                 {/* Only opens a page, as the sidebar does: never held back by a run or a plan read. */}
                 <button className="button small" onClick={props.onDehydrate}><Icon name="arrow" size={13} />{t("Open Dehydrate")}</button></div></div>}
-              {tenantQuestion([step]) && <div className="callout turn"><Icon name="info" size={16} /><div><strong>{t("The app asks first")}</strong><p>{message}</p></div></div>}
+              {tenantQuestion([step]) && <div className="callout turn"><Icon name="info" size={16} /><div><strong>{t("The app asks first")}</strong><KeyText>{message}</KeyText></div></div>}
               {shown === "blocked" && step.info.id === "licenses" && lab.options && <BorrowLicenses labId={lab.labId} options={lab.options} mode="step" locked={locked} onLenders={props.onSaveLenders} onError={props.onError} />}
               {atTop && <button className="button small" onClick={() => props.onShowTurn?.(step.info.id)}><Icon name="hand" size={13} />{t("Show me what to do")}</button>}
               {shown === "waiting" && !atTop && <TurnBox step={step} lab={lab} message={message} checkedAt={props.checks[step.info.id] ?? 0} checkLocked={checkLocked} actions={props.actions} />}
               {web && shown !== "done" && !atTop && (step.records ?? []).some(record => record.value) && <RecordRows records={step.records!} unknown={t("Known once Azure has it")} />}
               {(step.queries ?? []).length > 0 && !atTop && <HuntingQueries queries={step.queries!} open={shown === "waiting"} onError={props.onError} />}
-              <p className="tl-why">{tx(step.info.why)}</p>
-              {(step.previews ?? []).length > 0 && <p className="tl-preview"><Icon name="info" size={14} />{t("Uses a Microsoft preview feature: {features}. Microsoft can change it without notice.", { features: and(step.previews!.map(tx)) })}</p>}
+              <KeyText className="tl-why">{tx(step.info.why)}</KeyText>
+              {(step.previews ?? []).length > 0 && <p className="tl-preview"><Icon name="info" size={14} /><KeyText as="span">{t("Uses a Microsoft preview feature: {features}. Microsoft can change it without notice.", { features: and(step.previews!.map(tx)) })}</KeyText></p>}
               {inspection.status === "needed" && inspection.changes.length > 0 && shown !== "done" && shown !== "waiting" && <ul className="change-list">{inspection.changes.map(change => <li key={change}>{tx(change)}</li>)}</ul>}
               {tree && <ScenarioTreeLoader labId={lab.labId} stamp={stamp} onPlaybook={props.onPlaybook} />}
               {shown === "done" && !left && inspection.status === "done" && (tree
@@ -785,7 +786,7 @@ function StopButton({ labId }: { labId: string }) {
     setState("stopping");
     invoke<string>("stop_operation", { labId }).catch(e => { setError(engineError(e)); setState("idle"); });
   }, [labId]);
-  if (state === "stopping") return <span className="chip"><Icon name="clock" size={13} />{t("Stopping after the change under way…")}</span>;
+  if (state === "stopping") return <span className="chip run"><Icon name="clock" size={13} />{t("Stopping after the change under way…")}</span>;
   if (state === "asking") return <span ref={question} tabIndex={-1} className="chip turn" role="alertdialog" aria-label={t("Stop")}>
     {t("Stop after the change under way? Continue hydrating picks up later.")}
     <button className="link-button" onClick={stop}>{t("Stop")}</button>

@@ -1,6 +1,7 @@
 import { Fragment, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Icon, desktop, openLink, useCopy } from "../ui";
+import { KeyText } from "../components/KeyText";
 import { T, mark, t, tx } from "../i18n";
 import { named } from "../naming";
 import { useLabStatus, useLabVm } from "../lab-reads";
@@ -91,7 +92,7 @@ export function DesktopPage({ lab, signedIn, operator, operation, locked, why, o
   const held = locked || !!busy;
   // Every persona is in the lab group, which may sign in to the desktop.
   const users = status?.personas.filter(persona => persona.created) ?? [];
-  const said = (action: "start" | "deallocate") => note?.action === action && <div className="field-hint" role="status">{tx(note.text)}</div>;
+  const said = (action: "start" | "deallocate") => note?.action === action && <KeyText as="div" className="field-hint" role="status">{tx(note.text)}</KeyText>;
 
   return <>
     <PracticeHeading practice="desktop" text={t("Start the lab VM, connect to it, and sign in as a persona with a Temporary Access Pass.")} />
@@ -101,9 +102,9 @@ export function DesktopPage({ lab, signedIn, operator, operation, locked, why, o
     <Part name="ready" className={shown ? `desktop-card ${facts.available ? "ok" : facts.stopped ? "stopped" : facts.halted ? "halted" : "wait"}` : ""}>
       {vmOff && !facts.leftOver && <OptionOff text={t("The lab VM is off for this lab. The personas below work without it, in any browser.")} onOptions={onOptions} />}
       {!vmOff && facts.missing && <NotBuilt text={t("The lab VM is not built. Hydrate builds it, and shows the cost first.")} onHydrate={onHydrate} />}
-      {facts.leftOver && <p className="guide-note" role="note">{facts.deallocated
+      {facts.leftOver && <KeyText className="guide-note" role="note">{facts.deallocated
         ? t("The VM option is off in Lab options, but the VM from an earlier run is still in the lab. Its disk costs money, and so does its compute until it is deallocated: it is deallocated now; remove it with Save cost or Dehydrate.")
-        : t("The VM option is off in Lab options, but the VM from an earlier run is still in the lab. Its disk costs money, and so does its compute until it is deallocated: choose Stop the VM below, or remove it with Save cost or Dehydrate.")}</p>}
+        : t("The VM option is off in Lab options, but the VM from an earlier run is still in the lab. Its disk costs money, and so does its compute until it is deallocated: choose Stop the VM below, or remove it with Save cost or Dehydrate.")}</KeyText>}
       {shown && !facts.missing && <>
         <div className="desktop-status" role="status"><i className="status-dot" /><div><VmState vm={vm} vmOff={vmOff} signedIn={signedIn} unread={!!vmProblem} /></div></div>
         {vmProblem && <ReadProblem text={vm === undefined ? t("Could not check the desktop: {error}", { error: tx(vmProblem) })
@@ -131,14 +132,14 @@ export function DesktopPage({ lab, signedIn, operator, operation, locked, why, o
     </Part>
 
     <Part name="results">
-      <p className="panel-copy">{t("The VM shows in Intune under Devices, with its scripts and policies. A persona's sign-ins show in Entra under Users > the persona > Sign-in logs, a few minutes later.")}</p>
+      <KeyText className="panel-copy">{t("The VM shows in Intune under Devices, with its scripts and policies. A persona's sign-ins show in Entra under Users > the persona > Sign-in logs, a few minutes later.")}</KeyText>
       <div className="form-actions">
         <button className="button ghost" onClick={() => openLink(INTUNE_URL).catch(onError)}>{t("Open Intune")}<Icon name="external" size={13} /></button>
         <button className="button ghost" onClick={() => openLink(ENTRA_URL).catch(onError)}>{t("Open Entra")}<Icon name="external" size={13} /></button>
         {shown && <button className="button" onClick={() => power("deallocate")} disabled={held || !facts.canStop} title={why}><Icon name={busy === "deallocate" ? "refresh" : "power"} size={14} spin={busy === "deallocate"} />{t("Stop the VM (stops compute charges)")}</button>}
       </div>
       {said("deallocate")}
-      {shown && <p className="field-hint">{t("Shutting down from inside Windows does not stop the charges; use Stop the VM. The VM also switches itself off every day at {time} ({zone}).", { time: (lab.options?.shutdownTime ?? "1900").replace(/^(\d\d)(\d\d)$/, "$1:$2"), zone: lab.options?.timeZone ?? "" })}</p>}
+      {shown && <KeyText className="field-hint">{t("Shutting down from inside Windows does not stop the charges; use Stop the VM. The VM also switches itself off every day at {time} ({zone}).", { time: (lab.options?.shutdownTime ?? "1900").replace(/^(\d\d)(\d\d)$/, "$1:$2"), zone: lab.options?.timeZone ?? "" })}</KeyText>}
     </Part>
   </>;
 }
@@ -154,15 +155,15 @@ function Personas({ lab, personas, operator, signedIn, onError }: { lab: LabProf
   }
   return <>
     <h3 className="subhead">{t("Lab users (personas)")}</h3>
-    <p className="panel-copy">{t("A Temporary Access Pass lets you sign in as a persona without a password, for up to 8 hours, or less (and for one sign-in) when the tenant's Temporary Access Pass policy says so. It is shown once here and never stored; a copied pass is cleared from the clipboard after a minute.")}</p>
+    <KeyText className="panel-copy">{t("A Temporary Access Pass lets you sign in as a persona without a password, for up to 8 hours, or less (and for one sign-in) when the tenant's Temporary Access Pass policy says so. It is shown once here and never stored; a copied pass is cleared from the clipboard after a minute.")}</KeyText>
     {pass && <div className="tap-box" role="status"><div><span>{t("Access pass for {user}", { user: pass.alias })}</span><code>{pass.value}</code></div>
       <button className="button small" onClick={() => copy(pass.alias, pass.value)}><Icon name={copied === pass.alias ? "check" : "copy"} size={13} />{copied === pass.alias ? t("Copied") : t("Copy")}</button><button className="button ghost small" onClick={() => setPass(null)}>{t("Hide")}</button>
-      {refused === pass.alias && <p className="field-hint" role="status">{t("This computer did not allow copying. Select the value and copy it with Ctrl+C (Cmd+C on a Mac).")}</p>}</div>}
+      {refused === pass.alias && <KeyText className="field-hint" role="status">{t("This computer did not allow copying. Select the value and copy it with Ctrl+C (Cmd+C on a Mac).")}</KeyText>}</div>}
     <div className="persona-cards">
       {operator && <div className="persona-card you"><div className="persona-avatar">{operator.slice(0, 1).toUpperCase()}</div><div><strong>{t("You (lab operator)")}</strong><code>{operator}</code><span>{t("Global Admin plus Security, Billing, AI and Agent ID Administrator; VM admin and Sentinel Contributor on the lab.")}</span></div></div>}
       {personas.map(persona => <div key={persona.alias} className="persona-card"><div className="persona-avatar">{persona.displayName.slice(0, 1).toUpperCase()}</div>
         <div><strong>{tx(persona.displayName)}</strong><code>{persona.upn}</code><span>{tx(persona.purpose)}</span></div>
-        {persona.created ? <button className="button small" onClick={() => issue(persona.alias)} disabled={!signedIn || !!busy}><Icon name={busy === persona.alias ? "refresh" : "key"} size={13} spin={busy === persona.alias} />{t("Access pass")}</button> : <span className="field-hint">{t("Not created yet")}</span>}
+        {persona.created ? <button className="button small" onClick={() => issue(persona.alias)} disabled={!signedIn || !!busy}><Icon name={busy === persona.alias ? "refresh" : "key"} size={13} spin={busy === persona.alias} />{t("Access pass")}</button> : <KeyText as="span" className="field-hint">{t("Not created yet")}</KeyText>}
       </div>)}
     </div>
   </>;

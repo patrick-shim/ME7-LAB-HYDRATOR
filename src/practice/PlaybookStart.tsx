@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { dateLocale, sentences, t, tx } from "../i18n";
 import { Icon, engineError, openLink } from "../ui";
+import { KeyText } from "../components/KeyText";
 import { Confirm } from "../components/Practice";
 import { goesOn, type PlaybookRuns } from "../playbook-runs";
 import { sessionPage } from "../threat-articles";
@@ -43,12 +44,12 @@ export function LastRun({ run, onError }: { run: PlaybookRun; onError: (value: u
   const state = run.noReport ? { text: t("No test report"), tone: "bad" as const, icon: "warning" as const } : runState(run.status, run.statusDetail);
   const on = goesOn(run);
   return <div className={`playbook-run ${state.tone}`}>
-    <span role="status" className={`chip ${state.tone === "bad" ? "turn" : state.tone === "run" ? "" : state.tone}`}><Icon name={state.icon} size={12} spin={state.icon === "refresh"} />{state.text}</span>
-    <span>{on ? t("Started {time}, {minutes} min so far", { time: when(run.created), minutes: minutes(run) }) : t("Last run {time}, {minutes} min", { time: when(run.created), minutes: minutes(run) })}</span>
+    <span role="status" className={`chip ${state.tone === "bad" ? "turn" : state.tone}`}><Icon name={state.icon} size={state.tone === "run" ? 14 : 12} spin={state.icon === "refresh"} />{state.text}</span>
+    <KeyText as="span">{on ? t("Started {time}, {minutes} min so far", { time: when(run.created), minutes: minutes(run) }) : t("Last run {time}, {minutes} min", { time: when(run.created), minutes: minutes(run) })}</KeyText>
     <button className="link-button" onClick={() => openLink(sessionPage(run.id)).catch(onError)}>{run.statusDetail === "waitingForInput" ? t("Answer it in Perception") : on ? t("Follow it in Perception") : run.noReport ? t("See why in Perception") : t("See the result in Perception")}<Icon name="external" size={13} /></button>
     {run.agents.length > 0 && <ul>{run.agents.map((agent, index) => {
       const its = runState(agent.status);
-      return <li key={index}><Icon name={its.icon} size={12} spin={its.icon === "refresh"} /><span lang="en">{agent.name}</span><span className="faint">{its.text}</span></li>;
+      return <li key={index} className={its.tone}><Icon name={its.icon} size={12} spin={its.icon === "refresh"} /><span lang="en">{agent.name}</span><span className="faint">{its.text}</span></li>;
     })}</ul>}
     {run.noReport && <p>{t("Perception finished this run without a report, so it did not test. Open it in the Defender portal to see why, then start it again.")}</p>}
   </div>;
@@ -106,7 +107,7 @@ export function PlaybookStart({ item, starting, onError }: { item: Playbook; sta
 
   return <>
     {run && <LastRun run={run} onError={onError} />}
-    {problem && <div className="notice turn" role="status"><Icon name="warning" size={17} /><div>{problem}</div></div>}
+    {problem && <div className="notice turn" role="status"><Icon name="warning" size={17} /><KeyText as="div">{problem}</KeyText></div>}
     {ready && !item.startable && <p>{t("This one starts in the Defender portal only.")}</p>}
     {ready && item.startable && !run?.holds && <div className="form-actions">
       <button className="button small" onClick={() => void ask()} disabled={locked || !!busy || !!offer} title={why}>

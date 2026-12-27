@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { renderToStaticMarkup } from "react-dom/server";
+import { rendered } from "./test-render";
 import { groupUrl } from "./lab-links";
 import { PlaybookList } from "./practice/PlaybooksPage";
 import type { Starting } from "./practice/PlaybookStart";
@@ -71,7 +71,7 @@ describe("Perception playbooks page", () => {
   });
 
   it("shows each playbook with what it asks for, its agents, how to run it, and a Copy button only for a value", () => {
-    const html = renderToStaticMarkup(<PlaybookList view={view} starting={starting} onError={() => undefined} />);
+    const html = rendered(<PlaybookList view={view} starting={starting} onError={() => undefined} />);
     expect(html).toContain("Perception &gt; Playbooks");
     expect(html).toContain("<strong lang=\"en\">Assess identity risks</strong>");
     expect(html).toContain(`id="${playbookId("Assess identity risks")}"`);
@@ -83,7 +83,7 @@ describe("Perception playbooks page", () => {
   });
 
   it("draws each agent on its Perception team's tile with its own glyph, as the Defender portal does", () => {
-    const html = renderToStaticMarkup(<AgentChips item={{ agents: ["Recon Agent", "Triage Agent", "Web App Risk Reduction Agent", "Someone Else Agent"], teams: ["red", "blue", "green", ""] }} />);
+    const html = rendered(<AgentChips item={{ agents: ["Recon Agent", "Triage Agent", "Web App Risk Reduction Agent", "Someone Else Agent"], teams: ["red", "blue", "green", ""] }} />);
     expect(html).toContain('class="tree-agent team-red" title="Recon Agent: Red team"');
     expect(html).toContain('class="tree-agent team-blue" title="Triage Agent: Blue team"');
     expect(html).toContain('class="tree-agent team-green" title="Web App Risk Reduction Agent: Green team"');
@@ -93,7 +93,7 @@ describe("Perception playbooks page", () => {
     expect(Object.keys(TEAM_OF).filter(agent => !AGENT_GLYPHS[agent])).toEqual([]);
     // The two preview agents, which no playbook here names yet. The Threat Hunting Agent's glyph is
     // drawn in the app (Fluent has none): it takes the tile's size like the others.
-    const preview = renderToStaticMarkup(<AgentChips item={{ agents: ["Threat Hunting Agent", "Incident Remediation Agent", "Someone Else Agent"], teams: ["blue", "green", ""] }} />);
+    const preview = rendered(<AgentChips item={{ agents: ["Threat Hunting Agent", "Incident Remediation Agent", "Someone Else Agent"], teams: ["blue", "green", ""] }} />);
     expect(preview).toContain('class="tree-agent team-blue" title="Threat Hunting Agent: Blue team"');
     expect(preview).toContain('class="tree-agent team-green" title="Incident Remediation Agent: Green team"');
     const [hunting, remediation, unknown] = preview.match(/<svg.*?<\/svg>/g) ?? [];
@@ -104,11 +104,11 @@ describe("Perception playbooks page", () => {
     expect(unknown).toBeDefined();
     expect([hunting, remediation]).not.toContain(unknown);
     // The two views and the playbook list name the teams' colours.
-    const list = renderToStaticMarkup(<PlaybookList view={view} starting={starting} onError={() => undefined} />);
+    const list = rendered(<PlaybookList view={view} starting={starting} onError={() => undefined} />);
     expect(list).toContain("Agents, by Perception team:");
     expect(list).toContain("Red team: attacks the way an attacker would");
     expect(list).toContain('class="tree-agent team-green" title="Posture Prioritization Agent: Green team"');
-    const tree = renderToStaticMarkup(<ByPlaybook view={view} />);
+    const tree = rendered(<ByPlaybook view={view} />);
     expect(tree).toContain('class="tree-agent team-red" title="Web App Pen Test Agent: Red team"');
   });
 
@@ -118,7 +118,7 @@ describe("Perception playbooks page", () => {
 
   it("shows Juice Shop behind WAF with the policy the agent changes and Reset WAF", () => {
     const lab = { labId: "abc123", tenantId: "t-1", tenant: "contoso.onmicrosoft.com", subscriptionId: "sub-1" } as LabProfile;
-    const html = renderToStaticMarkup(<Results lab={lab} exposure={null} waf={{ host: "juice-waf.contoso.com", policy: "e7labjuicewaf", resourceGroup: "rg-e7lab-juice-waf", tier: "Standard" }} locked={false} runOperation={async () => ({ ok: true, value: null })} onDone={() => {}} onError={() => {}} />);
+    const html = rendered(<Results lab={lab} exposure={null} waf={{ host: "juice-waf.contoso.com", policy: "e7labjuicewaf", resourceGroup: "rg-e7lab-juice-waf", tier: "Standard" }} locked={false} runOperation={async () => ({ ok: true, value: null })} onDone={() => {}} onError={() => {}} />);
     expect(html).toContain("https://juice-waf.contoso.com reaches the second Juice Shop through Azure Front Door Standard and its WAF policy e7labjuicewaf");
     expect(html).toContain("Reset WAF");
     expect(html).toContain("Open Front Door and the WAF policy");
@@ -131,7 +131,7 @@ describe("Perception playbooks page", () => {
 });
 
 describe("Perception scenario tree", () => {
-  const html = renderToStaticMarkup(<ScenarioTree view={view} onPlaybook={() => undefined} />);
+  const html = rendered(<ScenarioTree view={view} onPlaybook={() => undefined} />);
 
   it("sums up what the lab gives Perception", () => {
     expect(html).toContain("What this lab gives Perception");
@@ -178,7 +178,7 @@ describe("Perception scenario tree", () => {
   });
 
   it("lists by playbook: each with its agents and what in the lab it works on", () => {
-    const byPlaybook = renderToStaticMarkup(<ByPlaybook view={view} onPlaybook={() => undefined} />);
+    const byPlaybook = rendered(<ByPlaybook view={view} onPlaybook={() => undefined} />);
     const assess = byPlaybook.slice(byPlaybook.indexOf(">Assess identity risks<"), byPlaybook.indexOf(">Plan for posture remediation<"));
     expect(assess).toContain("Recon Agent");
     expect(assess).toContain("Contributor on the scenario&#x27;s resource group.");
@@ -193,7 +193,7 @@ describe("Perception scenario tree", () => {
   });
 
   it("shows plain names, not buttons, where no page can open a playbook", () => {
-    const still = renderToStaticMarkup(<ScenarioTree view={view} />);
+    const still = rendered(<ScenarioTree view={view} />);
     expect(still).toContain("disabled");
     expect(still).not.toContain("Choose a playbook to see how to run it.");
   });
@@ -201,7 +201,7 @@ describe("Perception scenario tree", () => {
 
 describe("What a set of signals sends", () => {
   it("names each signal's product, and says which went out in the last set", () => {
-    const html = renderToStaticMarkup(<SignalItems items={view.signalItems} sentAt={view.signalsAt} />);
+    const html = rendered(<SignalItems items={view.signalItems} sentAt={view.signalsAt} />);
     expect(html).toContain('title="Microsoft Defender for Endpoint">MDE<');
     expect(html).toContain("Endpoint detection test");
     expect(html).toContain("on e7lab-abc123-0.");
@@ -210,13 +210,13 @@ describe("What a set of signals sends", () => {
   });
 
   it("claims nothing about a set before the first one", () => {
-    const html = renderToStaticMarkup(<SignalItems items={view.signalItems.map(item => ({ ...item, last: null }))} sentAt={null} />);
+    const html = rendered(<SignalItems items={view.signalItems.map(item => ({ ...item, last: null }))} sentAt={null} />);
     expect(html).not.toContain("Not in the last set");
   });
 
   it("shows Defender for Identity as a card like the others, with the way to the page that sends its signals", () => {
     const item = (id: string, last: string | null) => ({ id, product: "Microsoft Defender for Identity", short: "MDI", sends: "Sends it.", raises: "", last });
-    const card = (identity: Partial<IdentityView> | null) => renderToStaticMarkup(<IdentityCard identity={identity as IdentityView | null} onIdentity={() => {}} onOptions={() => {}} />);
+    const card = (identity: Partial<IdentityView> | null) => rendered(<IdentityCard identity={identity as IdentityView | null} onIdentity={() => {}} onOptions={() => {}} />);
     const sent = card({ watched: true, signalsAt: "2026-12-26 01:12", signalItems: [item("samr", "Did it."), item("ldap", "Did it.")] });
     for (const text of ['title="Microsoft Defender for Identity">MDI<', "What is sent", "Alert to look for", "All 2 activities ran on 2026-12-26 01:12.", "The button below does not send these.", "Send them on Active Directory"]) expect(sent).toContain(text);
     const partly = card({ watched: true, signalsAt: "2026-12-26 01:12", signalItems: [item("samr", "Did it."), item("ldap", null)] });
@@ -244,7 +244,7 @@ describe("Active Directory page", () => {
     tagsUrl: "https://security.microsoft.com/settings/identities?tabid=entityTags",
     honeytoken: "e7lab-honeytoken", queries: [],
   };
-  const panel = (view: IdentityView) => renderToStaticMarkup(<IdentityPractice lab={lab} view={{ identity: view } as ScenarioView} identity={view} locked={false} runOperation={async () => ({ ok: true, value: null })} onDone={() => {}} onError={() => {}} />);
+  const panel = (view: IdentityView) => rendered(<IdentityPractice lab={lab} view={{ identity: view } as ScenarioView} identity={view} locked={false} runOperation={async () => ({ ok: true, value: null })} onDone={() => {}} onError={() => {}} />);
 
   it("says what it waits for and keeps the signals for once the sensor runs", () => {
     const html = panel(identity);

@@ -47,4 +47,15 @@ describe.each(Object.entries(themes))("the %s theme", (_, theme) => {
     }
     for (const name of ["--button-a", "--button-b"]) expect(contrast(rgb(theme["--on-button"]), rgb(theme[name])), name).toBeGreaterThanOrEqual(READABLE);
   });
+
+  it("makes the key pieces of a text and what runs stand out from the text around them", () => {
+    for (const ground of ["--panel", "--panel-raised", "--input"]) {
+      const at = (name: string) => contrast(rgb(theme[name]), rgb(theme[ground]));
+      expect(at("--text-strong"), ground).toBeGreaterThanOrEqual(12);
+      expect(at("--text-strong") / at("--muted"), ground).toBeGreaterThanOrEqual(1.8);
+      expect(at("--accent-text"), ground).toBeGreaterThanOrEqual(READABLE);
+      // The filled chip's edge against what it lies on.
+      expect(at("--button-a"), ground).toBeGreaterThanOrEqual(3);
+    }
+  });
 });

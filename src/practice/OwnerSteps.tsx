@@ -4,6 +4,7 @@ import { t } from "../i18n";
 import { DEFENDER_URL } from "../lab-links";
 import type { ExposureHost } from "../types";
 import { Icon, openLink, useCopy } from "../ui";
+import { KeyText } from "../components/KeyText";
 
 /** DVWA and WebGoat: the app keeps their DNS records in the lab's own zone. */
 const appKeepsDns = (row: ExposureHost) => row.origin === "dvwa" || row.origin === "webgoat";
@@ -42,24 +43,24 @@ export function OwnerSteps({ row, held, saving, reading, verified, onSave, onRea
   </li>;
   return <section id="owner-steps" tabIndex={-1} className="owner-steps" aria-label={t("Get {host} ready for its first pen test", { host })}>
     <h3>{t("Get {host} ready for its first pen test", { host })}</h3>
-    <p>{t("Perception attacks only web apps it knows are yours. You show it once for each host; it takes a few minutes.")}{" "}
-      {done < 2 && <button type="button" className="link-button" onClick={onVerified}>{t("Approved targets already says Verified")}</button>}</p>
+    <KeyText>{t("Perception attacks only web apps it knows are yours. You show it once for each host; it takes a few minutes.")}{" "}
+      {done < 2 && <button type="button" className="link-button" onClick={onVerified}>{t("Approved targets already says Verified")}</button>}</KeyText>
     <ol>
       {step(1, t("Add the host to Perception"), done < 2 && <>
-        <p>{t("In the Defender portal, open Perception > Agents > Web App Pen Test Agent > Approved targets. Choose Add, enter {host}, choose No subdomains, then Save.", { host })}</p>
+        <KeyText>{t("In the Defender portal, open Perception > Agents > Web App Pen Test Agent > Approved targets. Choose Add, enter {host}, choose No subdomains, then Save.", { host })}</KeyText>
         <div className="form-actions">{portal}
           <button type="button" className="button small ghost" onClick={() => copy("host", host)}><Icon name="copy" size={12} />{copied === "host" ? t("Copied") : t("Copy the host name")}</button>
           {refused === "host" && <span className="faint" role="status">{t("This computer did not allow copying. Select the text and copy it yourself.")}</span>}
         </div></>)}
       {step(2, row.origin === "found" ? t("Add its TXT record") : t("Paste its token here"), done < 2 && <>
-        <p>{t("The host now has a row in Approved targets. Copy its token with the copy button under Verification token.")}{" "}
+        <KeyText>{t("The host now has a row in Approved targets. Copy its token with the copy button under Verification token.")}{" "}
           {written ? t("Paste it here: the app writes the DNS record itself, and you add nothing to your DNS.")
             : row.origin === "found" ? t("Then add this record at your DNS provider, with the token as its value.")
-            : t("Paste it here, then add this record at your DNS provider.")}</p>
+            : t("Paste it here, then add this record at your DNS provider.")}</KeyText>
         {row.origin !== "found" && <form className="dns-token" onSubmit={save}>
           <label className="field">{t("Perception token")}
             <input value={token} onChange={event => setToken(event.target.value)} placeholder={t("Paste the token for this host name")} spellCheck={false} autoComplete="off" disabled={saving} />
-            {problem && <span className="field-hint">{problem}</span>}</label>
+            {problem && <KeyText as="span" className="field-hint">{problem}</KeyText>}</label>
           <button className={`button small${done === 1 ? " primary" : ""}`} type="submit" disabled={held || !token.trim() || !!problem}><Icon name={saving ? "refresh" : "check"} size={13} spin={saving} />{written ? t("Save and write the record") : t("Save token")}</button>
         </form>}
         {saving && written && <p role="status" className="faint">{t("Writing the record, then waiting until the internet sees it. This can take half a minute.")}</p>}
@@ -68,11 +69,11 @@ export function OwnerSteps({ row, held, saving, reading, verified, onSave, onRea
         {!saving && !!row.record?.value && <p className="faint">{t("The internet does not see the record yet. This page looks again every minute.")}</p>}
       </>)}
       {step(3, t("Verify it in Perception"), done < 3 && <>
-        <p>{t("In Approved targets, select {host} and choose Verify. Its status changes to Verified. If it says Failed verification, wait five minutes and choose Verify again: DNS servers can remember for that long that the record was not there.", { host })}</p>
+        <KeyText>{t("In Approved targets, select {host} and choose Verify. Its status changes to Verified. If it says Failed verification, wait five minutes and choose Verify again: DNS servers can remember for that long that the record was not there.", { host })}</KeyText>
         {done === 2 && <div className="form-actions">{portal}<button type="button" className="button small primary" onClick={onVerified}><Icon name="check" size={13} />{t("It says Verified")}</button></div>}
       </>)}
       {step(4, t("Start the pen test"), <>
-        <p>{t("A few minutes later Perception shows its test plan and waits for your approval. This page tells you when.")}</p>
+        <KeyText>{t("A few minutes later Perception shows its test plan and waits for your approval. This page tells you when.")}</KeyText>
         {done === 3 && <div className="form-actions"><button type="button" className="button primary" onClick={onStart} disabled={held}><Icon name="play" size={14} />{t("Start the pen test")}</button></div>}
       </>)}
     </ol>

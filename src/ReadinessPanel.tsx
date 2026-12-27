@@ -4,6 +4,7 @@ import { T, mark, t, tx } from "./i18n";
 import { checksForScenario, countsForChecks, filterChecks, isUnverified, type StatusFilter } from "./readiness-view";
 import type { CheckCategory, CheckStatus, ReadinessCheck, ScanReport, ScenarioId } from "./types";
 import { Icon, openLink, readableDate, type IconName } from "./ui";
+import { KeyText } from "./components/KeyText";
 
 const scenarios: { id: ScenarioId; name: string; products: string; icon: IconName }[] = [
   { id: "managed_endpoint", name: mark("Managed Windows"), products: mark("Entra, Intune and Defender for Endpoint"), icon: "device" },
@@ -32,7 +33,7 @@ function CheckRow({ check, openLink }: { check: ReadinessCheck; openLink: (url: 
   return <details className="check-row">
     <summary>
       <span className={`status-icon ${check.status}`}><Icon name={status.icon} size={18} /></span>
-      <div><div className="check-title">{tx(check.title)}</div><div className="check-description">{tx(check.summary)}</div></div>
+      <div><div className="check-title">{tx(check.title)}</div><KeyText as="div" className="check-description">{tx(check.summary)}</KeyText></div>
       <span className={`status-label ${check.status}`}>{t(status.label)}</span>
       <span className="chevron"><Icon name="chevron" size={13} /></span>
     </summary>
@@ -77,7 +78,7 @@ export function ReadinessPanel({ tenantId, subscriptionId, onError }: { tenantId
   return <>
     <section className="panel form-panel">
       <div className="panel-title"><span className="brand-chip"><Icon name="layers" size={20} /></span><h2>{t("This tenant")}</h2></div>
-      <p className="panel-copy">{t("Reads which licenses, roles, connectors and pay-as-you-go settings the tenant already has. Nothing is changed.")}</p>
+      <KeyText className="panel-copy">{t("Reads which licenses, roles, connectors and pay-as-you-go settings the tenant already has. Nothing is changed.")}</KeyText>
       <div className="form-actions"><button className="button" onClick={scan} disabled={busy}><Icon name="refresh" size={16} spin={busy} />{busy ? t("Scanning tenant…") : report ? t("Run scan again") : t("Run readiness scan")}</button></div>
     </section>
     {report && <>
@@ -89,14 +90,14 @@ export function ReadinessPanel({ tenantId, subscriptionId, onError }: { tenantId
       return <button key={item.id} className={`scenario-card ${scenario === item.id ? "active" : ""}`} onClick={() => setScenario(previous => previous === item.id ? "all" : item.id)} aria-pressed={scenario === item.id}><div className="scenario-card-top"><span className="scenario-icon"><Icon name={item.icon} size={20} /></span><span className="count-tag">{!report ? t("In scope") : checks.length === 1 ? t("1 check") : t("{count} checks", { count: checks.length })}</span></div><h3>{t(item.name)}</h3><p className="scenario-products">{t(item.products)}</p><div className="scenario-foot">{report ? <><span><T text="{count} missing" count={<strong>{missing}</strong>} /></span><span><T text="{count} need verification" count={<strong>{unverified}</strong>} /></span></> : <span className="not-scanned">{t("Waiting for the first scan")}</span>}</div></button>;
     })}</div>
     <section aria-labelledby="findings-heading" aria-busy={busy}>
-        {report.warnings.map((warning, index) => <div className="notice" key={index}><Icon name="info" size={17} /><div>{tx(warning)}</div></div>)}
+        {report.warnings.map((warning, index) => <div className="notice" key={index}><Icon name="info" size={17} /><KeyText as="div">{tx(warning)}</KeyText></div>)}
         <div className="summary-strip"><div className="summary-stat"><span className="status-icon ready"><Icon name="check" size={15} /></span><T text="{count} detected" count={<strong>{counts.ready}</strong>} /></div><div className="summary-stat"><span className="status-icon missing"><Icon name="cross" size={15} /></span><T text="{count} missing" count={<strong>{counts.missing}</strong>} /></div><div className="summary-stat"><Icon name="help" size={15} /><T text="{count} need verification" count={<strong>{counts.unverified}</strong>} /></div><div className="summary-stat"><T text="{count} checks in view" count={<strong>{counts.all}</strong>} /></div></div>
         <div className="filter-row"><div className="filter-tabs" aria-label={t("Filter findings")}>{filters.map(([id, label]) => <button key={id} className={`filter-tab ${filter === id ? "active" : ""}`} aria-pressed={filter === id} onClick={() => setFilter(id)}>{label}<span className="filter-count">{counts[id]}</span></button>)}</div></div>
         {categories.map(category => {
           const checks = visibleChecks.filter(check => check.category === category.id);
           return checks.length ? <section className="check-group" key={category.id} aria-label={t(category.name)}><div className="check-group-title"><Icon name={category.icon} size={15} /><h3>{t(category.name)}</h3><span>{checks.length === 1 ? t("1 check") : t("{count} checks", { count: checks.length })}</span></div>{checks.map(check => <CheckRow key={check.id} check={check} openLink={open} />)}</section> : null;
         })}
-        <p className="scan-note">{t("“Detected” confirms a prerequisite visible to this scan. Missing items that the lab can fix appear in the hydration plan; licenses and pay-as-you-go billing are yours to provide.")}</p>
+        <KeyText className="scan-note">{t("“Detected” confirms a prerequisite visible to this scan. Missing items that the lab can fix appear in the hydration plan; licenses and pay-as-you-go billing are yours to provide.")}</KeyText>
     </section>
     </>}
   </>;

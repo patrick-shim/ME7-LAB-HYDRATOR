@@ -4,6 +4,7 @@ import { changeFollowUp, changeHeadline, optionFacts, summarizeChanges, type Cha
 import { T, mark, t, useLang } from "../i18n";
 import { minutesText, monthlyUsdText } from "../lab-view";
 import { Icon } from "../ui";
+import { KeyText } from "./KeyText";
 import type { LabProfile, PlannedStep, StepEffect, StepState } from "../types";
 import { StepIcon } from "./StepIcon";
 
@@ -76,9 +77,9 @@ export function ChangeSummary({ plan, states, lab, cost, minutes, readAt, now, o
     </div>}
 
     <ul className="cs-promises">
-      <li><Icon name="shield" size={15} /><span>{t("Nothing that was there before the lab is deleted. What is already set up is used as it is.")}</span></li>
-      <li><Icon name="undo" size={15} /><span>{t("Every change is recorded. Dehydrate removes what the lab made and asks before it undoes a tenant setting.")}</span></li>
-      <li><Icon name="history" size={15} /><span>{t("Stop at any time. Continue hydrating checks each step first, so nothing is made twice.")}</span></li>
+      <li><Icon name="shield" size={15} /><KeyText as="span">{t("Nothing that was there before the lab is deleted. What is already set up is used as it is.")}</KeyText></li>
+      <li><Icon name="undo" size={15} /><KeyText as="span">{t("Every change is recorded. Dehydrate removes what the lab made and asks before it undoes a tenant setting.")}</KeyText></li>
+      <li><Icon name="history" size={15} /><KeyText as="span">{t("Stop at any time. Continue hydrating checks each step first, so nothing is made twice.")}</KeyText></li>
     </ul>
   </section>;
 }
@@ -105,7 +106,7 @@ function Place({ title, brand, who, data, open, after, onJump }: {
       <Icon name="arrow" size={13} />
       <span><T text="After {count} of {total}" count={<b>{data.after}</b>} total={data.total} /></span>
     </div>
-    <p className="cs-after">{after}</p>
+    <KeyText className="cs-after">{after}</KeyText>
     {open && <>
       {data.changes.length > 0 && <ol className="cs-ledger">{shown.map(line => <Line key={line.id} line={line} onJump={onJump} />)}</ol>}
       {data.changes.length > FIRST_LINES && <button className="link-button cs-more" onClick={() => setAll(value => !value)}>{all ? t("Show fewer") : t("Show all {count} changes", { count: data.changes.length })}</button>}
