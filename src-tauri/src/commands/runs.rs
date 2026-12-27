@@ -172,7 +172,7 @@ pub(super) async fn run_steps(lab_id: &str, selected: &[String], app: &tauri::Ap
     super::web_addresses::after_run(state, &lab).await;
     mark.end().await;
     if let Err(e) = &result {
-        activitylog::write(&lab_id, "error", "", e);
+        activitylog::write(&lab_id, engine::stop::log_kind(e), "", e);
     }
     let steps = state.journal.steps(&lab_id)?;
     result.map(|_| steps)

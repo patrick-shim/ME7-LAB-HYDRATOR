@@ -251,12 +251,14 @@ struct Group {
 }
 
 /// The groups the lab should have now. The one for DVWA and WebGoat waits
-/// until every chosen app answers, or its run would find nothing and EASM
-/// would take no other for 12 hours.
+/// until every chosen app is up and public DNS has its name, or its run would
+/// find nothing and EASM would take no other for 12 hours. Juice Shop's
+/// waits by the steps the discovery step needs.
 async fn groups(api: &dyn Api, lab: &LabContext) -> Vec<Group> {
     let mut groups = vec![Group { name: group_name(&lab.lab_id), seeds: juice_seeds(&lab.options) }];
     if let Some(seed) = targets_seed(&lab.options) {
-        if super::targets::all_up(api, lab).await {
+        let hosts: Vec<String> = super::targets::hosts(&lab.options).into_iter().map(|(_, host)| host).collect();
+        if super::targets::all_up(api, lab).await && super::dns::without_address(&hosts).await.is_empty() {
             groups.push(Group { name: targets_group_name(&lab.lab_id), seeds: vec![seed] });
         }
     }
@@ -354,7 +356,8 @@ impl Step for EasmDiscovery {
             mode: StepMode::Auto, reversibility: Reversibility::Reversible,
             learn_url: LEARN_URL,
             portal_url: None,
-            depends_on: &[WORKSPACE_STEP], est_monthly_usd: 0,
+            // A run before the names open finds nothing, and EASM takes no other for 12 hours.
+            depends_on: &[WORKSPACE_STEP, "juice-dns", "juice-domain", super::juice_waf::DOMAIN_STEP], est_monthly_usd: 0,
         }
     }
 
@@ -433,6 +436,10 @@ impl Step for EasmDiscovery {
 
 /// Asks EASM to run the lab's discovery now (Run discovery again).
 pub async fn run(api: &dyn Api, lab: &LabContext, endpoint: &str) -> Result<(), String> {
+    let missing = super::dns::without_address(&juice_seeds(&lab.options)).await;
+    if !missing.is_empty() {
+        return Err(format!("Public DNS does not have {} yet, so Defender EASM would find nothing and take no other run for 12 hours. Add the DNS records first: Hydrate shows them under Connect your web apps to your domain.", missing.join(" and ")));
+    }
     let base = data_base(lab, endpoint);
     let mut wait = None;
     let mut started = false;
@@ -460,8 +467,13 @@ pub(super) async fn find_targets(ctx: &StepCtx<'_>, app: &str) {
     let asked = async {
         let Some(endpoint) = endpoint(ctx.api, ctx.lab, ctx.output(ENDPOINT_KEY)?).await? else { return Ok::<_, String>(None) };
         let base = data_base(ctx.lab, &endpoint);
-        let ours = targets_group_name(&ctx.lab.lab_id);
-        let Some(group) = groups(ctx.api, ctx.lab).await.into_iter().find(|g| g.name == ours) else { return Ok(None) };
+        // The app's page just opened, so its name is there: public DNS may
+        // still remember for minutes that it was not.
+        let Some(seed) = targets_seed(&ctx.lab.options) else { return Ok(None) };
+        if !super::targets::all_up(ctx.api, ctx.lab).await {
+            return Ok(None);
+        }
+        let group = Group { name: targets_group_name(&ctx.lab.lab_id), seeds: vec![seed] };
         if !group.is_set(ctx.api, &base).await? {
             group.write(ctx.api, ctx.lab, &base).await?;
         }

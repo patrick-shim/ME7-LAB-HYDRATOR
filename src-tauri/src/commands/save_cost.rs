@@ -82,7 +82,7 @@ pub(crate) async fn remove_billable(lab_id: String, remove_licenses: bool, app: 
     })
     .await;
     mark.end().await;
-    let mut report = report.inspect_err(|e| activitylog::write(&lab_id, "error", "", &format!("Stopped: {e}")))?;
+    let mut report = report.inspect_err(|e| activitylog::write(&lab_id, engine::stop::log_kind(e), "", &format!("Stopped: {e}")))?;
     report.residuals.extend(adopted.residuals(engine::unchecked_billing, "Choose Save cost again."));
     nothing_billable_left(&lab, &api, &state.journal, &mut report, !remove_licenses).await;
     Ok(report)
@@ -158,5 +158,5 @@ pub(crate) async fn remove_identity(lab_id: String, app: tauri::AppHandle, state
     })
     .await;
     mark.end().await;
-    report.inspect_err(|e| activitylog::write(&lab_id, "error", "", &format!("Stopped: {e}")))
+    report.inspect_err(|e| activitylog::write(&lab_id, engine::stop::log_kind(e), "", &format!("Stopped: {e}")))
 }

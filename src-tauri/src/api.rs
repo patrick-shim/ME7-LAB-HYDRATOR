@@ -79,6 +79,17 @@ pub(crate) fn unknown_address(code: &str, message: &str) -> bool {
         || ["UnsupportedApiVersionValue", "InvalidApiVersionParameter", "InvalidResourceType"].iter().any(|c| c.eq_ignore_ascii_case(code))
 }
 
+/// The items of a page. Microsoft's services write a list with nothing in it
+/// as `[]` or as `null` (EASM's runs of a group that never ran). `None` when
+/// the answer holds no list, or a `null` beside a count of items.
+pub(crate) fn items_of(page: &Value) -> Option<&[Value]> {
+    match page.get("value")? {
+        Value::Array(items) => Some(items),
+        Value::Null if ["totalElements", "@odata.count", "count"].iter().all(|n| page.get(*n).and_then(Value::as_u64).unwrap_or(0) == 0) => Some(&[]),
+        _ => None,
+    }
+}
+
 /// Said of a list whose answer holds none.
 pub(crate) const UNREADABLE_LIST: &str = "Microsoft sent a list in a form this version of the app does not know, so nothing was read from it. On App settings, choose Check for updates, then try again.";
 
@@ -251,7 +262,7 @@ pub trait Api: Send + Sync {
             let page = self.get(&current).await?;
             // An answer without its list is no empty list: what is not in a
             // list is taken as gone.
-            let values = page.get("value").and_then(Value::as_array).ok_or_else(|| ApiError::failed(UNREADABLE_LIST))?;
+            let values = items_of(&page).ok_or_else(|| ApiError::failed(UNREADABLE_LIST))?;
             items.extend(values.iter().cloned());
             next = page.get("@odata.nextLink").or_else(|| page.get("nextLink")).and_then(Value::as_str).filter(|link| !link.is_empty()).map(str::to_owned);
             if next.as_deref().is_some_and(|link| origin_of(link) != origin) {
@@ -1120,6 +1131,11 @@ mod tests {
         assert_eq!(api.list("https://graph.microsoft.com/v1.0/groups").await.unwrap().len(), 2);
         // An answer without its list is not an empty one.
         api.expect(Method::Get, "/v1.0/groups", 200, json!({"groups": []}));
+        assert_eq!(api.list("https://graph.microsoft.com/v1.0/groups").await.unwrap_err().to_string(), UNREADABLE_LIST);
+        // A list with nothing in it, as EASM writes it. With a count it is no empty list.
+        api.expect(Method::Get, "/v1.0/groups", 200, json!({"totalElements": 0, "value": null}));
+        assert!(api.list("https://graph.microsoft.com/v1.0/groups").await.unwrap().is_empty());
+        api.expect(Method::Get, "/v1.0/groups", 200, json!({"totalElements": 3, "value": null}));
         assert_eq!(api.list("https://graph.microsoft.com/v1.0/groups").await.unwrap_err().to_string(), UNREADABLE_LIST);
         // Nothing is asked of the other address: it would get the token.
         api.expect(Method::Get, "/v1.0/groups", 200, json!({"value": [{"id": "1"}], "@odata.nextLink": "https://elsewhere.example/more"}));

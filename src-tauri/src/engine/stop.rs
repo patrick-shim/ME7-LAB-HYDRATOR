@@ -15,6 +15,11 @@ pub const TAKEN: &str = "Stopped because another computer ran this lab";
 /// A stop request that carries its reason holds it after this prefix.
 const REASON: &str = "reason:";
 
+/// The kind of a run's end in the activity log: a stop asked for is no error.
+pub fn log_kind(end: &str) -> &'static str {
+    if is_stopped(end) { "note" } else { "error" }
+}
+
 fn file(lab_id: &str) -> PathBuf {
     crate::profiles::data_dir().join("locks").join(format!("{lab_id}.stop"))
 }

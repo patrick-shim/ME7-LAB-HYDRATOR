@@ -101,7 +101,7 @@ fn array<'a>(value: &'a Value, key: &str) -> &'a [Value] {
 /// The first of a list. An answer without its list is an error: taken for an
 /// empty one, setup would make a second object.
 fn first(page: Value) -> Result<Option<Value>, ApiError> {
-    let list = page.get("value").and_then(Value::as_array).ok_or_else(|| ApiError::failed(crate::api::UNREADABLE_LIST))?;
+    let list = crate::api::items_of(&page).ok_or_else(|| ApiError::failed(crate::api::UNREADABLE_LIST))?;
     Ok(list.first().cloned())
 }
 

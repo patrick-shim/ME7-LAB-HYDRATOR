@@ -184,6 +184,17 @@ pub async fn look_up(records: &mut [DnsRecord]) {
     }
 }
 
+/// The hosts public DNS says it has no address for. One that could not be
+/// asked about is not among them.
+pub async fn without_address(hosts: &[String]) -> Vec<String> {
+    let answers = futures_util::future::join_all(hosts.iter().map(|host| resolve(host, "A"))).await;
+    unanswered(hosts, &answers)
+}
+
+pub fn unanswered(hosts: &[String], answers: &[Option<Answer>]) -> Vec<String> {
+    hosts.iter().zip(answers).filter(|(_, answer)| answer.as_ref().is_some_and(|a| a.addresses.is_empty())).map(|(host, _)| host.clone()).collect()
+}
+
 /// Certificate authority names in CAA records that let DigiCert issue.
 /// Azure's free certificate comes from DigiCert.
 const DIGICERT_CAA: &[&str] = &["digicert.com", "www.digicert.com", "digicert.ne.jp", "cybertrust.ne.jp", "geotrust.com", "rapidssl.com", "thawte.com", "symantec.com"];

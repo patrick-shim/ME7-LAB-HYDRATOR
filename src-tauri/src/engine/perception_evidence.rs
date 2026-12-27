@@ -268,6 +268,22 @@ pub fn parse_sign_ins(answer: &Value) -> Option<Vec<SignIns>> {
     )
 }
 
+/// The names an answer holds, two levels deep and without any value.
+pub fn outline(answer: &Value) -> String {
+    let keys = |value: &Value| value.as_object().map(|o| o.keys().take(20).cloned().collect::<Vec<_>>().join(", ")).unwrap_or_default();
+    let Some(top) = answer.as_object() else { return "no object".into() };
+    top.iter()
+        .take(20)
+        .map(|(name, value)| match value {
+            Value::Array(items) => format!("{name} ({} items: {})", items.len(), items.first().map(keys).unwrap_or_default()),
+            Value::Object(_) => format!("{name} ({})", keys(value)),
+            Value::Null => format!("{name} (null)"),
+            _ => name.clone(),
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
 /// Whether an account's last sign-in to a resource failed: it has a failure
 /// and no success, or its last failure is later than its last success. A
 /// failure that a later success followed is over.
@@ -533,6 +549,14 @@ mod tests {
 
     fn account(agent: &'static str, holder: Holder, id: &str) -> Account {
         Account { agent, holder, id: id.to_owned() }
+    }
+
+    #[test]
+    fn an_answer_is_outlined_without_its_values() {
+        let answer = json!({ "error": { "code": "secret-1", "message": "secret-2" }, "Tables": [{ "Rows": ["secret-3"] }], "next": null, "id": "secret-4" });
+        let said = outline(&answer);
+        assert_eq!(said, "Tables (1 items: Rows); error (code, message); id; next (null)");
+        assert_eq!(outline(&json!("secret")), "no object");
     }
 
     /// The answer of Azure Resource Manager's query endpoint (PascalCase).

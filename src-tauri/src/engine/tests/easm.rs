@@ -112,7 +112,8 @@ async fn a_new_group_is_written_with_host_seeds_and_run() {
     ctx.set_output(easm::ENDPOINT_KEY, "https://eastus.easm.defender.microsoft.com").unwrap();
     api.expect(Method::Get, "/discoGroups/e7lab-abc123?", 404, json!({ "error": { "code": "NotFound" } }))
         .expect(Method::Put, "/discoGroups/e7lab-abc123?", 200, json!({}))
-        .expect(Method::Get, "/discoGroups/e7lab-abc123/runs", 200, json!({ "value": [] }))
+        // As EASM answers for a group that never ran.
+        .expect(Method::Get, "/discoGroups/e7lab-abc123/runs", 200, json!({ "totalElements": 0, "value": null }))
         .expect(Method::Post, "/discoGroups/e7lab-abc123:run", 204, serde_json::Value::Null);
     let said = EasmDiscovery.apply(&ctx).await.unwrap();
     assert!(said.contains("can take a few hours"), "{said}");
@@ -120,6 +121,40 @@ async fn a_new_group_is_written_with_host_seeds_and_run() {
     assert_eq!(body["seeds"], json!([{ "kind": "host", "name": "juice.contoso.com" }, { "kind": "host", "name": "juice-waf.contoso.com" }]));
     assert_eq!(body["frequencyMilliseconds"], 604800000u64);
     assert_eq!(api.calls_matching(Method::Post, ":run").len(), 1);
+}
+
+/// A Hydrate that stopped between writing the group and starting it.
+#[tokio::test]
+async fn a_group_that_never_ran_is_started() {
+    let lab = easm_lab();
+    let api = FakeApi::lenient();
+    let journal = Journal::in_memory().unwrap();
+    let ctx = StepCtx { lab: &lab, api: &api, journal: &journal, step_id: "easm-discovery" };
+    ctx.set_output(easm::ENDPOINT_KEY, "https://eastus.easm.defender.microsoft.com").unwrap();
+    for _ in 0..2 {
+        api.expect(Method::Get, "/discoGroups/e7lab-abc123?", 200, json!({ "name": "e7lab-abc123", "latestRun": null, "seeds": [{ "kind": "host", "name": "juice.contoso.com" }] }))
+            .expect(Method::Get, "/discoGroups/e7lab-abc123/runs", 200, json!({ "totalElements": 0, "value": null }));
+    }
+    api.expect(Method::Post, "/discoGroups/e7lab-abc123:run", 204, serde_json::Value::Null);
+    let Inspection::Needed { .. } = EasmDiscovery.inspect(&ctx).await.unwrap() else { panic!("needed") };
+    EasmDiscovery.apply(&ctx).await.unwrap();
+    assert_eq!(api.calls_matching(Method::Post, ":run").len(), 1);
+    assert!(api.calls_matching(Method::Put, "/discoGroups/").is_empty(), "the group is there already");
+}
+
+/// Seen 2026-12-27: a rebuilt lab reached this step while the DNS records
+/// were still to be added.
+#[test]
+fn the_discovery_waits_for_the_names_it_starts_from() {
+    let needs = EasmDiscovery.info().depends_on;
+    for step in ["juice-dns", "juice-domain", "juice-waf-domain"] {
+        assert!(needs.contains(&step), "{step}");
+    }
+    let hosts = ["juice.contoso.com".to_owned(), "dvwa.lab.contoso.com".to_owned(), "webgoat.lab.contoso.com".to_owned()];
+    let there = dns::parse_answer(&json!({ "Status": 0, "Answer": [{ "type": 5, "data": "x.azurecontainerapps.io." }, { "type": 1, "data": "20.1.2.3" }] }));
+    let missing = dns::parse_answer(&json!({ "Status": 3 }));
+    // One that could not be asked about does not hold it up.
+    assert_eq!(dns::unanswered(&hosts, &[Some(there), Some(missing), None]), ["dvwa.lab.contoso.com"]);
 }
 
 /// EASM accepts the request and does the work later: a task that failed is

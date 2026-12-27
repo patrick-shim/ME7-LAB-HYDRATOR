@@ -1048,9 +1048,9 @@ impl Step for RunTarget {
             evidence: if stopped(&app) {
                 format!("{} is stopped and costs nothing now. Start it again on the Web app attack and defense page.", target.name)
             } else if target.token(&ctx.lab.options).is_empty() {
-                format!("https://{host} serves {}. For a pen test by Perception, add {host} in Perception > Approved targets and paste its token on Web app attack and defense: the app writes the record.", target.name)
+                format!("In Azure, {host} is connected to {} with its free certificate. For a pen test by Perception, add {host} in Perception > Approved targets and paste its token on Web app attack and defense: the app writes the record.", target.name)
             } else {
-                format!("https://{host} serves {}, with Perception's record in DNS. Before its first pen test, use the Verify button on {host} in Perception > Approved targets.", target.name)
+                format!("In Azure, {host} is connected to {} with its free certificate, and Perception's record is in the lab's DNS zone. Before its first pen test, use the Verify button on {host} in Perception > Approved targets.", target.name)
             },
         })
     }

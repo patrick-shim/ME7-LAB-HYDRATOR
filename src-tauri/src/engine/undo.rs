@@ -595,11 +595,11 @@ async fn role_is_gone(api: &dyn Api, principal: &str, role: &str) -> Result<(), 
 /// value), and deletes it.
 async fn delete_interrupted(api: &dyn Api, owner: Option<&str>, label: &str, find_url: &str, named: Option<(&str, &str)>, delete_url: &str, purge_url: Option<&str>) -> Result<UndoOutcome, String> {
     let Some(found) = api.get_opt(find_url).await? else { return Ok(UndoOutcome::Removed) };
-    let items: Vec<Value> = match found.get("value").and_then(Value::as_array) {
+    let items: Vec<Value> = match crate::api::items_of(&found) {
         Some(page) => {
             // A name is looked for in the whole list, not only its first page.
             let more = ["@odata.nextLink", "nextLink"].iter().any(|link| found.get(*link).is_some_and(|l| !l.is_null()));
-            let all = if more { api.list(find_url).await? } else { page.clone() };
+            let all = if more { api.list(find_url).await? } else { page.to_vec() };
             all.into_iter().filter(|item| named.is_none_or(|(field, name)| item.get(field).and_then(Value::as_str) == Some(name))).collect()
         }
         None => vec![found],

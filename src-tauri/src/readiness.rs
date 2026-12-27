@@ -95,7 +95,7 @@ async fn collection(client: &Client, token: &str, raw: &str, audience: &str) -> 
     for _ in 0..MAX_PAGES {
         if !seen.insert(next.clone()) { return Err(ProbeError::unknown("The API repeated a continuation page; this inventory is incomplete.")); }
         let body = get(client, token, &next, audience).await?;
-        let values = body.get("value").and_then(Value::as_array)
+        let values = crate::api::items_of(&body)
             .ok_or_else(|| ProbeError::unknown("Microsoft's answer was not a list, so this could not be checked. Run the scan again."))?;
         result.extend(values.iter().cloned());
         match body.get("@odata.nextLink").or_else(|| body.get("nextLink")) {

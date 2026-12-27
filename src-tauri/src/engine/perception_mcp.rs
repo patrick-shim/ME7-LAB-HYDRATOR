@@ -64,14 +64,14 @@ impl<'a> Perception<'a> {
     /// The playbook with this unique name; `title` is what people call it.
     pub async fn playbook(&mut self, unique: &str, title: &str) -> Result<Value, String> {
         let playbooks = self.tool("list_playbooks", json!({})).await?;
-        let found = playbooks.get("value").and_then(Value::as_array).ok_or(crate::api::UNREADABLE_LIST)?.iter().find(|p| text(p, "/uniqueName") == unique).cloned();
+        let found = crate::api::items_of(&playbooks).ok_or(crate::api::UNREADABLE_LIST)?.iter().find(|p| text(p, "/uniqueName") == unique).cloned();
         found.ok_or_else(|| format!("Perception does not offer the playbook {title} in this tenant. Check Perception > Playbooks in the Defender portal."))
     }
 
     /// The tenant's newest sessions, up to [`SESSIONS_AT_ONCE`].
     pub async fn sessions(&mut self) -> Result<Vec<Value>, ApiError> {
         let page = self.tool("list_sessions", json!({ "pageSize": SESSIONS_AT_ONCE })).await?;
-        page.get("value").and_then(Value::as_array).cloned().ok_or_else(|| ApiError::Failed("Perception's answer held no list of sessions.".into()))
+        crate::api::items_of(&page).map(<[Value]>::to_vec).ok_or_else(|| ApiError::Failed("Perception's answer held no list of sessions.".into()))
     }
 
     /// The agents' runs in one session.
@@ -85,7 +85,7 @@ impl<'a> Perception<'a> {
                 ask["continuationToken"] = next.clone().into();
             }
             let page = self.tool("list_agent_runs", ask).await?;
-            let more = page.get("value").and_then(Value::as_array).ok_or_else(|| ApiError::Failed("Perception's answer held no list of agent runs.".into()))?;
+            let more = crate::api::items_of(&page).ok_or_else(|| ApiError::Failed("Perception's answer held no list of agent runs.".into()))?;
             runs.extend(more.iter().cloned());
             let token = text(&page, "/continuationToken");
             if token.is_empty() {

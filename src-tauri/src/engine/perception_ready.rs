@@ -246,7 +246,11 @@ async fn sign_in_checks(ctx: &StepCtx<'_>, agents: &[Agent], now: DateTime<Utc>)
     let url = format!("{ARM}{workspace}/api/query?api-version=2020-08-01");
     let not_read = "Could not read the agents' sign-in records in the lab's workspace.";
     let rows = match ctx.api.call(Method::Post, &url, Some(json!({ "query": evidence::sign_in_query(&ids) }))).await {
-        Ok(answer) => evidence::parse_sign_ins(&answer).ok_or_else(|| [not_read, "The workspace's answer was not in the form the app reads."].join(" ")),
+        Ok(answer) => evidence::parse_sign_ins(&answer).ok_or_else(|| {
+            // What it was, without its values, for the next look at this.
+            crate::activitylog::write(&ctx.lab.lab_id, "note", ctx.step_id, &format!("The workspace's answer had: {}", evidence::outline(&answer)));
+            [not_read, "The workspace's answer was not in the form the app reads."].join(" ")
+        }),
         Err(e) => Err(unread(not_read, &e)),
     };
     let rows = match rows {

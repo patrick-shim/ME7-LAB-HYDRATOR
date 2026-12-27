@@ -197,7 +197,7 @@ async fn the_apps_are_built_behind_their_rules_and_connected() {
     let at = |step_id| StepCtx { lab: &lab, api: &api, journal: &journal, step_id };
     assert!(done(&TargetsNetwork, &at(targets::NETWORK_STEP)).await.contains("rg-me7lab-261226-0930-targets blocks connections out"));
     for target in Target::all() {
-        assert!(done(&RunTarget(target), &at(target.id)).await.starts_with(&format!("https://{}.lab.contoso.com serves", target.id)));
+        assert!(done(&RunTarget(target), &at(target.id)).await.starts_with(&format!("In Azure, {}.lab.contoso.com is connected to", target.id)));
         let app = api.find(&target.app_name(&lab.lab_id)).unwrap();
         assert_eq!(app["properties"]["configuration"]["ingress"]["customDomains"][0]["bindingType"], "SniEnabled");
     }

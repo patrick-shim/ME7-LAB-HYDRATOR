@@ -156,7 +156,7 @@ pub(crate) async fn dehydrate_lab(lab_id: String, undo: Option<Vec<String>>, sho
     }
     let report = dehydrate_everything(&lab, &api, &state.journal, &keep, unread_before(&adopted), progress).await;
     mark.end().await;
-    let report = report.inspect_err(|e| activitylog::write(&lab_id, "error", "", &format!("Stopped: {e}")))?;
+    let report = report.inspect_err(|e| activitylog::write(&lab_id, engine::stop::log_kind(e), "", &format!("Stopped: {e}")))?;
     after_dehydrate(&lab, &api, &state.journal, report).await
 }
 
