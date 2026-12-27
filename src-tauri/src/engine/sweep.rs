@@ -185,12 +185,22 @@ async fn search(lab: &LabContext, api: &dyn Api, journal: &Journal, skip_known: 
     // running lab's, whatever URL they were recorded under.
     if !search.known.live_device {
         search.devices().await;
-        // The Active Directory servers' too, once their group is off the
-        // record. One Dehydrate could not delete stays on it: they may run.
-        let group = key(&super::identity::group_url(&lab.subscription_id, &lab.lab_id));
-        let recorded = journal.open_entries(&lab.lab_id)?.iter().any(|entry| matches!(&entry.change, Change::Created { delete_url, .. } | Change::Pending { delete_url, .. } if key(delete_url) == group));
-        if !recorded {
-            search.server_devices().await;
+        // The servers' too, each once its resource group is off the record.
+        // One Dehydrate could not delete stays on it: they may run.
+        let entries = journal.open_entries(&lab.lab_id)?;
+        let gone = |group: String| {
+            let group = key(&group);
+            !entries.iter().any(|entry| matches!(&entry.change, Change::Created { delete_url, .. } | Change::Pending { delete_url, .. } if key(delete_url) == group))
+        };
+        let mut servers = vec![];
+        if gone(super::identity::group_url(&lab.subscription_id, &lab.lab_id)) {
+            servers.extend([super::identity::Role::Dc, super::identity::Role::Ws].map(|role| super::identity::computer_name(&lab.lab_id, role)));
+        }
+        if gone(super::scenarios::group_url(&lab.subscription_id, &lab.lab_id)) {
+            servers.push(super::scenarios::computer_name(&lab.lab_id));
+        }
+        if !servers.is_empty() {
+            search.server_devices(&servers).await;
         }
     }
     Ok(Findings { leftovers: search.found, unchecked: search.unchecked, notes: vec![] })
@@ -486,9 +496,9 @@ impl Search<'_> {
         }
     }
 
-    /// The Entra records Defender for Endpoint gives the Active Directory servers.
-    async fn server_devices(&mut self) {
-        let names = [super::identity::Role::Dc, super::identity::Role::Ws].map(|role| super::identity::computer_name(&self.lab.lab_id, role));
+    /// The Entra records Defender for Endpoint gives the lab's servers: the
+    /// Active Directory servers and the scenario's web server.
+    async fn server_devices(&mut self, names: &[String]) {
         let filter = names.iter().map(|name| format!("displayName eq '{}'", quote(name))).collect::<Vec<_>>().join(" or ");
         let found = self.read(self.api.list(&format!("{GRAPH}/v1.0/devices?$filter={filter}&$select=id,displayName")).await, "Entra devices");
         for d in found.iter().filter(|d| names.iter().any(|name| name.eq_ignore_ascii_case(&field(d, "displayName")))) {

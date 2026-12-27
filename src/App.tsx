@@ -15,6 +15,7 @@ import { Sidebar } from "./components/Sidebar";
 import { OperationBanner, StatusPill } from "./components/RunStatus";
 import { useLabRun } from "./lab-run";
 import { askToNotify, notify } from "./notify";
+import { operationWords } from "./operation-words";
 import { CLOSING_LINE, PRODUCT_NAME } from "./copy/taglines";
 import { recall, remember } from "./remembered";
 import { T, sentences, t, tx, useLang } from "./i18n";
@@ -348,7 +349,7 @@ export default function App() {
             ? sentences(t("The app asked Perception to start Protect against a threat on a new article: {title}", { title: articleRun.look.article.title }), tx(articleRun.look.problem))
             : <>{t("Perception started Protect against a threat on a new article: {title}", { title: articleRun.look.article.title })} <button className="button small ghost" onClick={() => openLink(sessionPage(articleRun.look.sessionId)).catch(fail)}>{t("Open the run")} <Icon name="external" size={12} /></button></>}</KeyText>
           <button className="dismiss" onClick={() => setArticleRun(null)} aria-label={t("Dismiss")}><Icon name="cross" size={15} /></button></div>}
-        {closing && <div className="notice turn" role="status"><Icon name="hourglass" size={17} /><div><T text="The window closes by itself when {operation} ends." operation={<strong>{tx(closing)}</strong>} /></div></div>}
+        {closing && <div className="notice turn" role="status"><Icon name="hourglass" size={17} /><div>{t("The window closes by itself when {operation} ends.", { operation: operationWords(closing).name })}</div></div>}
         {resuming && !session && <div className="notice" role="status"><Icon name="refresh" size={17} spin /><KeyText as="div">{t("Signing in with the sign-in kept on this computer…")}</KeyText></div>}
         {signInWait && <SignInDialog key={signInWait.id} waiting={signInWait} />}
         {error && <div ref={errorRef} tabIndex={-1} className="notice error" role="alert"><Icon name="warning" size={17} /><KeyText as="div">{tx(error)}</KeyText><button className="dismiss" onClick={() => setError(null)} aria-label={t("Dismiss error")}><Icon name="cross" size={15} /></button></div>}

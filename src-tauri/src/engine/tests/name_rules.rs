@@ -189,6 +189,7 @@ fn names(lab_id: &str, tenant_id: &str) -> Vec<(String, Rule)> {
         (targets::certificate_name(lab_id, "dvwa.lab.contoso.com"), MANAGED_CERTIFICATE),
         (easm::group_name(lab_id), EASM_GROUP),
         (easm::targets_group_name(lab_id), EASM_GROUP),
+        (scenarios::computer_name(lab_id), LINUX_COMPUTER),
         (lab.group_name(), DISPLAY_TEXT),
         (lab.group_name().to_lowercase(), GROUP_MAIL_NICKNAME),
         // Built in place: steps/azure.rs and secops.rs (workspace, budget,

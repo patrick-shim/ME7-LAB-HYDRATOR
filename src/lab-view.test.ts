@@ -235,7 +235,7 @@ describe("operation outcome", () => {
     expect(notice.text).toContain("as you asked");
     expect(notice.text).toContain("Continue hydrating picks up");
     const dehydrate = operationOutcome("Dehydrating lab x", [], { ok: false, error: "Stopped at your request while the browser sign-in for Azure was open, so nothing was started and nothing in the tenant was changed. Choose Dehydrate lab again and sign in when the browser opens." });
-    expect(dehydrate.text).toBe("Dehydrating lab x stopped, as you asked. Nothing in the tenant was changed.");
+    expect(dehydrate.text).toBe("Dehydrate of lab x stopped, as you asked. Nothing in the tenant was changed.");
   });
 
   it("reads what happened from the engine's English in every language of the window", () => {
@@ -417,7 +417,7 @@ describe("operation outcome", () => {
   it("shows a portal action the step did not confirm as your turn", () => {
     const notice = operationOutcome("Working in the Microsoft Defender portal", [], { ok: false, error: "Not confirmed yet: Turn on the switch in Defender." });
     expect(notice.tone).toBe("turn");
-    expect(notice.text).toBe("Working in the Microsoft Defender portal: not confirmed yet. Turn on the switch in Defender.");
+    expect(notice.text).toBe("Work in the Microsoft Defender portal: not confirmed yet. Turn on the switch in Defender.");
   });
 
   it("says another computer ran the lab, with what to do", () => {

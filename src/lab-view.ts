@@ -1,6 +1,7 @@
 import { isCleanup } from "./cleanup";
 import { mark, t, tx } from "./i18n";
 import { named } from "./naming";
+import { operationWords } from "./operation-words";
 import type { DehydrateReport, LabProfile, Operation, PlannedStep, StepState, StepUpdate } from "./types";
 
 export type Page = "labs" | "overview" | "options" | "hydrate" | "dehydrate" | "desktop" | "agent" | "signals" | "hunting" | "webapp" | "identity" | "playbooks" | "connect" | "readiness" | "settings";
@@ -411,7 +412,7 @@ function isReport(value: unknown): value is DehydrateReport {
  * The engine's words (the label, step names, messages) are shown in the window's language.
  */
 export function operationOutcome(english: string, steps: StepUpdate[], result: CommandResult | null, englishName: (stepId: string) => string = id => id, own = true): EndNotice {
-  const label = tx(english);
+  const label = operationWords(english).name;
   const name = (stepId: string) => tx(englishName(stepId));
   // The user's own Stop is not a failure.
   if (result && !result.ok && /^Stopped at your request/.test(result.error)) {

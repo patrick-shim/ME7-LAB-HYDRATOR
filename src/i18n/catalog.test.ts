@@ -164,6 +164,7 @@ describe("translations", () => {
     { text: "Hydrating lab 20261221-2100 is running and has not left this step to you yet. When it shows Your turn, try again.", gone: ["is running"] },
     { text: "Hydrating lab 20261221-2100 (started 10:24) is already running on lab 20261221-2100 in another app window or command. Wait for it to finish, then try again.", gone: ["started", "already running"] },
     { text: "Dehydrating lab 20261221-2100 (started 10:24) is still running in another app window or on the command line. The update installs when it ends.", gone: ["started", "still running"] },
+    { text: "Hydrating lab 20261221-2100 is running. Wait until it ends, then set up the tenant, or choose Stop first.", gone: ["is running", "Wait until"] },
     // A value written straight after a sentence's end is nothing here.
     { text: "Microsoft could not be reached (could not connect) at https://graph.microsoft.com. Check the network connection (Wi-Fi, VPN or proxy), then run it again.", gone: ["could not be reached", "could not connect", "Check the network"] },
     { text: "Microsoft could not be reached (could not connect) at https://graph.microsoft.com. Check the network connection (Wi-Fi, VPN or proxy), then run it again. This computer gets its proxy from an auto-configuration script (PAC), which the app cannot use: set the HTTPS_PROXY environment variable to the proxy's address (IT can tell you which), then restart the app.", gone: ["could not be reached", "Check the network", "gets its proxy"] },

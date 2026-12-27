@@ -136,6 +136,11 @@ pub fn group_url(subscription_id: &str, lab_id: &str) -> String {
     format!("{ARM}/subscriptions/{subscription_id}/resourceGroups/{}?{GROUP_API}", rg_name(lab_id))
 }
 
+/// The web server's own name, as the scenario's template gives it.
+pub fn computer_name(lab_id: &str) -> String {
+    format!("web-{lab_id}")
+}
+
 /// The scenario's resource group's name on the lab's record.
 pub fn group_label(lab_id: &str) -> String {
     format!("Perception scenario resource group {}", rg_name(lab_id))

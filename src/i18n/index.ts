@@ -74,10 +74,23 @@ function catalog(lang: Lang = current): Catalog | null {
   return lang === "en" ? null : CATALOGS[lang];
 }
 
-/** {name} in text, filled from values; a missing value leaves the placeholder. */
+/**
+ * {name} in text, filled from values; a missing value leaves the placeholder.
+ * A Korean particle written both ways after it ("{name}을(를)") follows the
+ * value's last syllable; after a value that ends in no Korean syllable it stays.
+ */
 function fill(text: string, values?: Record<string, string | number>): string {
   if (!values) return text;
-  return text.replace(/\{(\w+)\}/g, (whole, name: string) => (name in values ? String(values[name]) : whole));
+  return text.replace(/\{(\w+)\}(을\(를\)|이\(가\)|은\(는\)|과\(와\)|\(으\)로)?/g, (whole, name: string, particle = "") => (name in values ? withParticle(String(values[name]), particle) : whole));
+}
+
+function withParticle(value: string, particle: string): string {
+  const last = value.charCodeAt(value.length - 1) - 0xac00;
+  if (!particle || !(last >= 0 && last < 11172)) return value + particle;
+  // The syllable's closing consonant: 0 is none, 8 is ㄹ, after which it is 로.
+  const closing = last % 28;
+  if (particle === "(으)로") return value + (closing === 0 || closing === 8 ? "로" : "으로");
+  return value + (closing === 0 ? particle[2] : particle[0]);
 }
 
 /** Text kept in a constant: listed for translation here, translated with t(constant) where shown. */

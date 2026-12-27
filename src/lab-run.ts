@@ -5,6 +5,7 @@ import { useEvent } from "./events";
 import { english, t, tx } from "./i18n";
 import { blockedReason, notificationTitle, operationOutcome, stepsUnderWay, type CommandResult, type EndNotice, type RunOperation, type RunningStep } from "./lab-view";
 import { askToNotify, notify, notifyAway } from "./notify";
+import { operationWords } from "./operation-words";
 import { ownRuns } from "./own-run";
 import { desktop, engineError } from "./ui";
 import { yourTurn } from "./your-turn";
@@ -114,14 +115,13 @@ export function useLabRun({ onAsk, onError, onRefused }: {
     // A Hydrate that builds the lab anew goes on under the lab's new id.
     if (last && next && last.kind === next.kind && last.startedAt === next.startedAt) return;
     if (last) {
-      addLog("info", english("{0} ended.", last.label));
+      addLog("info", operationWords(last.label).over);
       runs.ended(last);
       setSettled(count => count + 1);
     }
     setUnderWay([]); setNeedYou([]); turn.reset();
-    if (next?.kind === "update") addLog("info", english("{0}. The app restarts by itself.", next.label));
-    else if (next) {
-      addLog("info", english("{0} started.", next.label));
+    if (next) addLog("info", operationWords(next.label).began);
+    if (next && next.kind !== "update") {
       setStepStarted({}); setEnded(null);
       outcomes.current = {};
       runs.began(next);

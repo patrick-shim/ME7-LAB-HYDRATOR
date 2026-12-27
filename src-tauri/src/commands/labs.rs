@@ -92,8 +92,8 @@ pub(crate) async fn setup_tenant(lab_id: String, app: tauri::AppHandle, state: S
         match slot.as_ref() {
             Some(update) if update.kind == Work::Update => return Err(format!("{} is running, and the app restarts when it is done: set up the tenant after that.", update.label)),
             // Only a Hydrate stops part-way.
-            Some(running) if running.kind.stoppable() => return Err(format!("Wait until {} ends, then set up the tenant, or choose Stop first.", running.label)),
-            Some(running) => return Err(format!("Wait until {} ends, then set up the tenant.", running.label)),
+            Some(running) if running.kind.stoppable() => return Err(format!("{} is running. Wait until it ends, then set up the tenant, or choose Stop first.", running.label)),
+            Some(running) => return Err(format!("{} is running. Wait until it ends, then set up the tenant.", running.label)),
             None => SettingUp::start(),
         }
     };

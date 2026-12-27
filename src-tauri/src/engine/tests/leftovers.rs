@@ -367,26 +367,37 @@ async fn the_sweep_finds_the_devices_of_a_rebuilt_vm_with_another_name() {
     assert!(!names.iter().any(|(_, n)| *n == "e7lab-abc123-old"), "a name the app never gives is not the lab's: {names:?}");
 }
 
-/// Seen after a full Dehydrate with 1.0.61: Defender for Endpoint had given
-/// the Active Directory servers Entra records, and the sweep found nothing.
+/// Seen after a full Dehydrate: Defender for Endpoint had given the Active
+/// Directory servers (1.0.61) and the scenario's web server (1.0.75) Entra
+/// records, and the sweep found nothing.
 #[tokio::test]
-async fn the_sweep_finds_the_entra_records_of_the_active_directory_servers() {
-    let servers = json!({"value": [{"id": "d1", "displayName": "e7dc-abc123"}, {"id": "d2", "displayName": "E7WS-abc123"}, {"id": "d3", "displayName": "other"}]});
-    let api = FakeApi::lenient();
-    api.expect(Method::Get, "displayName eq 'e7dc-abc123' or displayName eq 'e7ws-abc123'", 200, servers.clone());
-    let journal = Journal::in_memory().unwrap();
-    let found = super::sweep::find(&lab(), &api, &journal).await.unwrap().leftovers;
-    let devices: Vec<&str> = found.iter().filter(|l| l.kind == "Entra device").map(|l| l.name.as_str()).collect();
-    assert_eq!(devices, ["e7dc-abc123", "E7WS-abc123"]);
-    // While their group is recorded, they are the running servers'.
-    let group = crate::engine::identity::group_url(&lab().subscription_id, &lab().lab_id);
-    let entry = journal.record(&lab().lab_id, "identity-servers", &Change::Created { label: "Resource group".into(), delete_url: group, purge_url: None }).unwrap();
-    // Also when a Dehydrate could not delete it.
-    journal.set_output(&lab().lab_id, &crate::engine::sweep::undo_failed_key(entry), "locked").unwrap();
-    let api = FakeApi::lenient();
-    api.expect(Method::Get, "displayName eq 'e7dc-abc123' or displayName eq 'e7ws-abc123'", 200, servers);
-    let found = super::sweep::find(&lab(), &api, &journal).await.unwrap().leftovers;
-    assert!(!found.iter().any(|l| l.kind == "Entra device"), "{found:?}");
+async fn the_sweep_finds_the_entra_records_of_the_labs_servers() {
+    // The name the template gives the web server.
+    assert!(include_str!("../../../templates/perception-scenario.json").contains("\"computerName\": \"[format('web-{0}', parameters('labId'))]\""));
+    let lab = lab();
+    let device = |id: &str, name: &str| json!({"id": id, "displayName": name});
+    let answer = json!({"value": [device("d1", "e7dc-abc123"), device("d2", "E7WS-abc123"), device("d3", "web-abc123"), device("d4", "other")]});
+    let (ad, web) = ("displayName eq 'e7dc-abc123' or displayName eq 'e7ws-abc123'", "displayName eq 'web-abc123'");
+    let (ad_group, web_group) = (crate::engine::identity::group_url(&lab.subscription_id, &lab.lab_id), crate::engine::scenarios::group_url(&lab.subscription_id, &lab.lab_id));
+    // While a server's group is recorded, its record is the running server's.
+    for (recorded, asked, expected) in [
+        (vec![], format!("{ad} or {web}&"), vec!["e7dc-abc123", "E7WS-abc123", "web-abc123"]),
+        (vec![("identity-servers", &ad_group)], format!("$filter={web}&"), vec!["web-abc123"]),
+        (vec![("scenario-cloud", &web_group)], format!("$filter={ad}&"), vec!["e7dc-abc123", "E7WS-abc123"]),
+        (vec![("identity-servers", &ad_group), ("scenario-cloud", &web_group)], format!("{ad} or {web}&"), vec![]),
+    ] {
+        let journal = Journal::in_memory().unwrap();
+        for (step, group) in recorded {
+            let entry = journal.record(&lab.lab_id, step, &Change::Created { label: "Resource group".into(), delete_url: group.clone(), purge_url: None }).unwrap();
+            // Also when a Dehydrate could not delete it.
+            journal.set_output(&lab.lab_id, &crate::engine::sweep::undo_failed_key(entry), "locked").unwrap();
+        }
+        let api = FakeApi::lenient();
+        api.expect(Method::Get, &asked, 200, answer.clone());
+        let found = super::sweep::find(&lab, &api, &journal).await.unwrap().leftovers;
+        let devices: Vec<&str> = found.iter().filter(|l| l.kind == "Entra device").map(|l| l.name.as_str()).collect();
+        assert_eq!(devices, expected, "{asked}");
+    }
 }
 
 #[tokio::test]
