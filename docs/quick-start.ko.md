@@ -76,6 +76,7 @@
    - **VM과 사용자**(VM and users): VM을 시작하거나 중지하고(중지된 VM에는 컴퓨팅 비용이 들지 않습니다), 임시 액세스 패스를 받아 랩 페르소나로 로그인합니다.
    - **에이전트 대화**(Agent chat): 랩의 샘플 에이전트와 대화합니다.
    - **위협 신호**(Threat signals): 테스트 경고를 보내고 Defender에서 확인합니다.
+   - **Defender 헌팅**(Defender hunting): 랩이 보낸 신호를 KQL 쿼리로 쫓으며 SOC 분석가의 일을 실습합니다.
    - **웹 앱 공격과 방어**(Web app attack and defense): Juice Shop을 WAF가 있을 때와 없을 때 테스트해 비교합니다.
    - **Active Directory**: 도메인의 약점과 ID 공격을 조사합니다.
    - **Perception 플레이북**(Perception playbooks): 실행할 플레이북과 플레이북마다 입력할 값을 보여 줍니다.

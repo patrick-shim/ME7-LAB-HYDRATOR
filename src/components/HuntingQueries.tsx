@@ -4,7 +4,7 @@ import { Icon, openLink, useCopy } from "../ui";
 import { KeyText } from "./KeyText";
 
 /** Where the ready-made queries are pasted. */
-const ADVANCED_HUNTING = "https://security.microsoft.com/v2/advanced-hunting";
+export const ADVANCED_HUNTING = "https://security.microsoft.com/v2/advanced-hunting";
 
 /** Ready-made queries for Defender advanced hunting, each with a Copy button. */
 export function HuntingQueries({ queries, open, onError }: { queries: HuntingQuery[]; open: boolean; onError: (value: unknown) => void }) {

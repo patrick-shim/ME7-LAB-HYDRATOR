@@ -66,6 +66,13 @@ function playbooksState(view: ScenarioView): PracticeState {
   return ready > 0 ? ok(text) : turn(text);
 }
 
+function huntingState(view: ScenarioView): PracticeState {
+  const cases = view.hunting ?? [];
+  const ready = cases.filter(item => item.ready).length;
+  const text = t("{ready} of {total} ready", { ready, total: cases.length });
+  return ready > 0 ? ok(text) : turn(t("Signals not sent yet"));
+}
+
 /** The state of one practice, from what was read so far. */
 export function practiceState(practice: Practice, lab: LabProfile, status: LabStatus | null, view: ScenarioView | null, vm?: DesktopAccess): PracticeState {
   switch (practice) {
@@ -73,6 +80,7 @@ export function practiceState(practice: Practice, lab: LabProfile, status: LabSt
     case "agent": return status ? stepDone(status.steps, "foundry-agent") ? ok() : turn(t(NOT_BUILT)) : unread;
     case "webapp": return status ? webAppState(lab, status) : unread;
     case "signals": return view ? signalsState(lab, view) : unread;
+    case "hunting": return view ? huntingState(view) : unread;
     case "identity": return view ? identityState(view) : unread;
     case "playbooks": return view ? playbooksState(view) : unread;
   }

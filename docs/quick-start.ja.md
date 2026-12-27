@@ -76,6 +76,7 @@
    - **VM とユーザー (VM and users)**: VM を起動、停止し (停止中の VM にはコンピューティングのコストがかかりません)、一時アクセス パスを取得してラボのペルソナとしてサインインします。
    - **エージェントとの会話 (Agent chat)**: ラボのサンプル エージェントと会話します。
    - **脅威シグナル (Threat signals)**: テスト アラートを送信し、Defender で確認します。
+   - **Defender ハンティング (Defender hunting)**: ラボが送信したシグナルを KQL クエリで追い、SOC アナリストの仕事を練習します。
    - **Web アプリの攻撃と防御 (Web app attack and defense)**: Juice Shop を WAF ありとなしでテストして比較します。
    - **Active Directory**: ドメインの弱点と ID 攻撃を調査します。
    - **Perception プレイブック (Perception playbooks)**: 実行するプレイブックと、それぞれに入力する値が表示されます。

@@ -50,6 +50,7 @@ pub(super) fn app_command(args: &Args) -> Option<&'static str> {
         "agent-chat" => "agent-chat",
         "perception-cost" => "perception-cost",
         "scenario-alerts" => "scenario-alerts",
+        "hunting-records" => "hunting-records",
         "exposure" => "exposure",
         "threat-article" => "threat-article",
         "playbook" => "playbook",
@@ -312,6 +313,7 @@ fn say(command: &str, args: &Args, lab: Option<&str>, value: Value) -> Result<()
             (Some(_), false) => print_lines(engine::playbooks::offer_lines(&answer(value)?)),
             (Some(_), true) => println!("{}", engine::playbooks::run_line(&answer(value)?)),
         },
+        "hunting-records" => print_lines(engine::hunting_cases::record_lines(&answer::<Vec<engine::hunting_cases::CaseRecords>>(value)?)),
         "scenario-alerts" => print_lines(engine::scenario_alerts::lines(&answer(value)?)),
         "perception-cost" => print_lines(engine::perception_cost::cost_lines(&answer(value)?)),
         _ => {

@@ -219,6 +219,25 @@ pub(super) async fn scenario_alerts(state: &AppState, id: String) -> Result<(), 
     Ok(())
 }
 
+/// `cli hunting`: Defender hunting's cases, with their queries and answers.
+pub(super) fn hunting(state: &AppState, id: String) -> Result<(), String> {
+    for line in engine::hunting_cases::lines(&crate::hunting_cases_for(state, &id)?) {
+        println!("{line}");
+    }
+    Ok(())
+}
+
+/// `cli hunting-records`: how many rows each case's queries find; --name
+/// <case> prints that case's first rows.
+pub(super) async fn hunting_records(state: &AppState, args: &Args, id: String) -> Result<(), String> {
+    let records = crate::hunting_records_for(state, &id, args.value("name")).await;
+    save_rotated(state, &id).await?;
+    for line in engine::hunting_cases::record_lines(&records?) {
+        println!("{line}");
+    }
+    Ok(())
+}
+
 /// `cli perception-cost`.
 pub(super) async fn perception_cost(state: &AppState, id: String) -> Result<(), String> {
     let cost = crate::perception_cost_for(state, &id).await;

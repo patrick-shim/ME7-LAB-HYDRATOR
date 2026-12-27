@@ -13,6 +13,7 @@ pub(crate) const PARITY: &[(&str, &str)] = &[
     ("scenario_view", "scenarios"),
     ("scenario_run", "scenario-signals (or scenario-reset, waf-reset, identity-signals, identity-reset)"),
     ("scenario_alerts", "scenario-alerts"),
+    ("hunting_records", "hunting-records [--name <case>] (hunting lists the cases)"),
     ("web_addresses", "web-addresses"),
     ("save_web_address_code", "web-addresses --host <host> --token <Perception's code>"),
     ("answer_web_addresses", "web-addresses --answer skip|verified"),

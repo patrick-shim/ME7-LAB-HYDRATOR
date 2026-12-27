@@ -116,6 +116,8 @@ pub(super) async fn run(mut args: Args) -> Result<(), String> {
         "exposure" => pages::exposure(&state, &args, lab_id()?).await?,
         "threat-article" => pages::threat_article(&state, &args, lab_id()?).await?,
         "playbook" => pages::playbook(&state, &args, lab_id()?).await?,
+        "hunting" => pages::hunting(&state, lab_id()?)?,
+        "hunting-records" => pages::hunting_records(&state, &args, lab_id()?).await?,
         "scenario-alerts" => pages::scenario_alerts(&state, lab_id()?).await?,
         "perception-cost" => pages::perception_cost(&state, lab_id()?).await?,
         "licenses" if args.flag("lenders") => options::lenders(&state, lab_id()?).await?,
@@ -192,7 +194,7 @@ pub(super) fn as_engine_command(args: &mut Args) -> Result<Option<&'static str>,
 /// Every command name `run` answers, aliases included.
 pub(crate) const COMMANDS: &[&str] = &[
     "access-pass", "add-lab", "agent-chat", "billable", "browser-profile", "check", "check-edr-api", "confirm", "cost", "dehydrate", "dehydrate-preview",
-    "diagnostics", "forget-lab", "forget-sign-in", "forget-sign-ins", "get", "grants-checked", "hydrate", "juice-dns", "web-addresses", "labs", "language", "licenses", "log",
+    "diagnostics", "forget-lab", "forget-sign-in", "forget-sign-ins", "get", "grants-checked", "hunting", "hunting-records", "hydrate", "juice-dns", "web-addresses", "labs", "language", "licenses", "log",
     "open", "operation", "options", "other-labs", "perception-cost", "permissions", "personas", "plan", "playbook", "portal", "prereqs", "queries", "readiness",
     "exposure", "scenario-alerts", "scenario-reset", "scenario-signals", "scenarios", "waf-reset", "identity", "identity-signals", "identity-reset", "identity-remove",
     "remove-billable", "remove-setup", "restore-record", "retry", "save-cost", "session", "setup", "sign-in", "status", "steps", "stop", "subscription",
@@ -203,6 +205,6 @@ pub(crate) const COMMANDS: &[&str] = &[
 pub(super) fn needs_session(command: &str) -> bool {
     !matches!(
         command,
-        "labs" | "language" | "add-lab" | "setup" | "sign-in" | "browser-profile" | "forget-sign-in" | "forget-sign-ins" | "options" | "status" | "log" | "diagnostics" | "steps" | "queries" | "personas" | "time-zones" | "open" | "remove-setup" | "grants-checked" | "billable" | "tenant-wide" | "dehydrate-preview" | "operation" | "forget-lab" | "stop" | "scenarios" | "identity" | "identity-remove"
+        "labs" | "language" | "add-lab" | "setup" | "sign-in" | "browser-profile" | "forget-sign-in" | "forget-sign-ins" | "options" | "status" | "log" | "diagnostics" | "steps" | "queries" | "hunting" | "personas" | "time-zones" | "open" | "remove-setup" | "grants-checked" | "billable" | "tenant-wide" | "dehydrate-preview" | "operation" | "forget-lab" | "stop" | "scenarios" | "identity" | "identity-remove"
     )
 }

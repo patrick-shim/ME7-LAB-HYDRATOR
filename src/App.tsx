@@ -31,6 +31,7 @@ import { BuildRecord } from "./components/BuildRecord";
 import { DesktopPage } from "./practice/DesktopPage";
 import { AgentPage, useAgentChats } from "./practice/AgentPage";
 import { SignalsPage } from "./practice/SignalsPage";
+import { HuntingPage } from "./practice/HuntingPage";
 import { WebAppPage } from "./practice/WebAppPage";
 import { IdentityPage } from "./practice/IdentityPage";
 import { PlaybooksPage } from "./practice/PlaybooksPage";
@@ -50,7 +51,7 @@ export default function App() {
   const [labId, setLabIdState] = useState<string | null>(null);
   const [session, setSession] = useState<ActiveSession | null>(null);
   const [page, setPage] = useState<Page>("labs");
-  // A playbook chosen in Hydrate's scenario tree, shown when Perception playbooks opens.
+  // A playbook chosen in Hydrate's scenario tree or on Defender hunting, shown when Perception playbooks opens.
   const [playbookFocus, setPlaybookFocus] = useState<string | null>(null);
   const clearPlaybookFocus = useCallback(() => setPlaybookFocus(null), []);
   const [error, setError] = useState<string | null>(null);
@@ -382,6 +383,7 @@ export default function App() {
           {page === "desktop" && lab && <DesktopPage {...practice} key={lab.labId} lab={lab} operator={signedIn ? session!.info.userPrincipalName : null} />}
           {page === "agent" && lab && <AgentPage {...practice} key={lab.labId} lab={lab} chat={agentChat(lab.labId)} />}
           {page === "signals" && lab && <SignalsPage {...practice} key={lab.labId} lab={lab} runOperation={runOperation} onIdentity={() => go("identity")} />}
+          {page === "hunting" && lab && <HuntingPage {...practice} key={lab.labId} lab={lab} onSignals={() => go("signals")} onIdentity={() => go("identity")} onPlaybook={name => { setPlaybookFocus(name); go("playbooks"); }} />}
           {page === "webapp" && lab && <WebAppPage {...practice} key={lab.labId} lab={lab} runOperation={runOperation} onLab={acceptLab} />}
           {page === "identity" && lab && <IdentityPage {...practice} key={lab.labId} lab={lab} runOperation={runOperation} />}
           {page === "playbooks" && lab && <PlaybooksPage {...practice} key={lab.labId} lab={lab} runs={{ ...playbookRuns, started: run => { void askToNotify(); playbookRuns.started(run); } }} focus={playbookFocus} onFocused={clearPlaybookFocus} />}

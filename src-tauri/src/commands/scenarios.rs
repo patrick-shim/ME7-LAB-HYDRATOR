@@ -183,6 +183,24 @@ pub(crate) async fn scenario_alerts_for(state: &AppState, lab_id: &str) -> Resul
     engine::scenario_alerts::read(&api, &state.journal, lab_id).await
 }
 
+/// Defender hunting > Check the records: how many rows each case's queries
+/// find, and one case's first rows when `case` names it. Read only.
+#[tauri::command]
+pub(crate) async fn hunting_records(lab_id: String, case: Option<String>, state: State<'_, AppState>) -> Result<Vec<engine::hunting_cases::CaseRecords>, String> {
+    hunting_records_for(&state, &lab_id, case.as_deref()).await
+}
+
+pub(crate) async fn hunting_records_for(state: &AppState, lab_id: &str, case: Option<&str>) -> Result<Vec<engine::hunting_cases::CaseRecords>, String> {
+    signed_in(state, lab_id).await?;
+    let api = page_api(state, lab_id);
+    engine::hunting_cases::records(&api, &hunting_cases_for(state, lab_id)?, case).await
+}
+
+pub(crate) fn hunting_cases_for(state: &AppState, lab_id: &str) -> Result<Vec<engine::hunting_cases::HuntingCase>, String> {
+    let options = state.profiles.get(lab_id)?.options.unwrap_or_else(initial_options);
+    engine::scenario_view::hunting_cases(&state.journal, lab_id, &options)
+}
+
 /// Perception's cost this month, from Cost Management where it bills. Read only.
 #[tauri::command]
 pub(crate) async fn perception_cost(lab_id: String, state: State<'_, AppState>) -> Result<engine::perception_cost::PerceptionCost, String> {

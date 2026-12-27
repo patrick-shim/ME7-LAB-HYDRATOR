@@ -173,12 +173,18 @@ pub async fn on_the_lab(api: &dyn Api, lab_id: &str) -> Result<Vec<Target>, Stri
 
 /// Runs a query in Defender advanced hunting.
 async fn hunt(api: &dyn Api, query: String) -> Result<Value, String> {
+    try_hunt(api, &query).await?
+}
+
+/// The same, with a query Defender did not answer kept apart (the inner
+/// error) from a permission no query runs without (the outer one).
+pub(super) async fn try_hunt(api: &dyn Api, query: &str) -> Result<Result<Value, String>, String> {
     match api.call(Method::Post, &format!("{GRAPH}/v1.0/security/runHuntingQuery"), Some(json!({ "Query": query }))).await {
-        Ok(result) => Ok(result),
+        Ok(result) => Ok(Ok(result)),
         Err(ApiError::Permission(_)) => {
             Err("The lab app needs Defender hunting read (ThreatHunting.Read.All) to see the alerts. On Connect, choose Set up this tenant again and sign in as a Global Administrator.".into())
         }
-        Err(e) => Err(format!("Defender advanced hunting did not answer: {e}")),
+        Err(e) => Ok(Err(format!("Defender advanced hunting did not answer: {e}"))),
     }
 }
 

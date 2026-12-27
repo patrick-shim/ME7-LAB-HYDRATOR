@@ -21,10 +21,13 @@ pub const ALERT: &str = "Email reported by user as malware or phish";
 const SEND_MAIL: &str = "https://graph.microsoft.com/v1.0/me/sendMail";
 const LINK: &str = "https://www.example.com/payroll/confirm";
 
+/// How the lure's subject starts, on every set.
+pub const SUBJECT: &str = r"Action needed: confirm your payroll details";
+
 /// The lure's subject, with the time it was sent so each demo's message is
 /// easy to find.
 pub fn subject(at: &str) -> String {
-    format!("Action needed: confirm your payroll details before Friday (ref {at})")
+    format!("{SUBJECT} before Friday (ref {at})")
 }
 
 /// The lure: the usual pressure, a link that looks like a sign-in page, and a

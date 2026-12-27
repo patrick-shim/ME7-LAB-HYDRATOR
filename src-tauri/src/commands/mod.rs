@@ -23,7 +23,7 @@ use leftovers::sweep_lab;
 use options::{license_plan, list_license_skus, scan_readiness};
 use runs::{hydrate_lab, hydrate_only, plan_lab, run_in_portal, verify_guided};
 use save_cost::{billable_preview, remove_billable, remove_identity};
-use scenarios::{agent_chat, exposure_action, exposure_view, perception_cost, playbook_offer, playbook_runs, playbook_start, prove_owner, scenario_alerts, scenario_run, threat_article_for};
+use scenarios::{agent_chat, exposure_action, exposure_view, hunting_records, perception_cost, playbook_offer, playbook_runs, playbook_start, prove_owner, scenario_alerts, scenario_run, threat_article_for};
 use session::{get_session, lab_app_permission_gaps, sign_in, sign_out, stop_operation};
 use status::{issue_access_pass, lab_status, vm_access, vm_power};
 use crate::{control, engine, secretclip};
@@ -153,6 +153,7 @@ pub(crate) async fn control_command(app: tauri::AppHandle, command: String, args
         }
         "agent-chat" => value(agent_chat(lab()?, text("conversation"), text("message").ok_or("Missing --message.")?, state()).await),
         "perception-cost" => value(perception_cost(lab()?, state()).await),
+        "hunting-records" => value(hunting_records(lab()?, text("playbook"), state()).await),
         "scenario-alerts" => value(scenario_alerts(lab()?, state()).await),
         // Web app attack and defense: what the page shows, or one of its buttons (--action).
         "exposure" => match text("action") {

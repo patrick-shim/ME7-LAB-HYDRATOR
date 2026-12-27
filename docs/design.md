@@ -28,7 +28,7 @@ The left menu (`src/menu.ts`, `src/components/Sidebar.tsx`) has the lab picker a
 |---|---|
 | (none) | Overview |
 | Build the lab | Lab options, Hydrate, Dehydrate |
-| Try the lab | VM and users, Agent chat, Threat signals, Web app attack and defense, Active Directory, Perception playbooks |
+| Try the lab | VM and users, Agent chat, Threat signals, Defender hunting, Web app attack and defense, Active Directory, Perception playbooks |
 | Settings | Connect, Readiness, App settings |
 
 The lab picker switches labs; its last entry opens the Labs page, which has no menu item of its own. A page that cannot open yet is greyed out, and its tooltip says what it needs. A dot marks a page with something to look at: Readiness when this computer lacks something the app needs, App settings when an update is ready or failed.

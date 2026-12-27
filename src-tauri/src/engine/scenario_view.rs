@@ -146,6 +146,8 @@ pub struct ScenarioView {
     /// The lab's Active Directory and Defender for Identity; None when that
     /// Lab option is off.
     pub identity: Option<super::identity::IdentityView>,
+    /// Defender hunting's practice cases.
+    pub hunting: Vec<super::hunting_cases::HuntingCase>,
 }
 
 /// What the app recorded that the playbooks' texts depend on.
@@ -521,7 +523,28 @@ pub fn view(journal: &Journal, lab_id: &str, subscription_id: &str, options: &La
         signals_at: facts.signals_at,
         findings: facts.findings,
         identity: facts.identity,
+        hunting: hunting_cases(journal, lab_id, options)?,
     })
+}
+
+/// Defender hunting's practice cases, with this lab's names.
+pub fn hunting_cases(journal: &Journal, lab_id: &str, options: &LabOptions) -> Result<Vec<super::hunting_cases::HuntingCase>, String> {
+    use super::identity::{self, computer_name, honeytoken, Role};
+    let sent = if options.perception_scenarios && journal.output(lab_id, SIGNALS_AT)?.is_some() {
+        // A set sent before 1.0.29 named no kinds.
+        journal.output(lab_id, SIGNAL_KINDS)?.unwrap_or_else(|| KINDS_BEFORE_1029.into())
+    } else {
+        String::new()
+    };
+    Ok(super::hunting_cases::cases(&super::hunting_cases::Lab {
+        since: super::hunting::LabVms::of(journal, lab_id)?.since,
+        vm: options.include_vm.then(|| super::hunting::vm_prefix(lab_id)),
+        domain_controller: computer_name(lab_id, Role::Dc),
+        member_server: computer_name(lab_id, Role::Ws),
+        honeytoken: honeytoken(lab_id),
+        sent: sent.split(',').filter(|kind| !kind.is_empty()).map(str::to_owned).collect(),
+        domain_signals: options.identity && journal.output(lab_id, identity::SIGNALS_AT)?.is_some(),
+    }))
 }
 
 /// The scenario's lines for the command line.

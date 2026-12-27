@@ -3,10 +3,10 @@ import { mark, t, tx } from "./i18n";
 import { named } from "./naming";
 import type { DehydrateReport, LabProfile, Operation, PlannedStep, StepState, StepUpdate } from "./types";
 
-export type Page = "labs" | "overview" | "options" | "hydrate" | "dehydrate" | "desktop" | "agent" | "signals" | "webapp" | "identity" | "playbooks" | "connect" | "readiness" | "settings";
+export type Page = "labs" | "overview" | "options" | "hydrate" | "dehydrate" | "desktop" | "agent" | "signals" | "hunting" | "webapp" | "identity" | "playbooks" | "connect" | "readiness" | "settings";
 
 /** The pages that need the lab's options saved: what they show is the lab. */
-const LAB_PAGES: Page[] = ["overview", "hydrate", "dehydrate", "desktop", "agent", "signals", "webapp", "identity", "playbooks"];
+const LAB_PAGES: Page[] = ["overview", "hydrate", "dehydrate", "desktop", "agent", "signals", "hunting", "webapp", "identity", "playbooks"];
 
 /** The pages a lab can reach, based on how far its setup has come. */
 export function reachablePages(lab: LabProfile | null, signedIn: boolean): Set<Page> {

@@ -64,6 +64,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("remove-setup", "Dehydrate > Remove tenant setup and forget this lab (a Global Administrator signs in in the browser)"),
     ("agent-chat", "Agent chat: send a message (--message, optional --conversation)"),
     ("perception-cost", "Perception's cost this month"),
+    ("hunting-records", "Defender hunting > Check the records: how many rows each case's queries find"),
     ("scenario-alerts", "Threat signals > Check the alerts: what the last set of signals raised so far"),
     ("exposure", "Web app attack and defense (--action discover|set-aside|pen-test|protect|session|stop|start, --host, --session, --yes)"),
     ("threat-article", "The newest threat article (--yes starts Protect against a threat on it, billed)"),

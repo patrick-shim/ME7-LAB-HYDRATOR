@@ -1,5 +1,5 @@
 /** What the window itself remembers on this computer. A private window keeps nothing, which is fine. */
-type Remembered = "theme" | "lastLab" | `rebuildSeen.${string}`;
+type Remembered = "theme" | "lastLab" | `rebuildSeen.${string}` | `huntingDone.${string}`;
 
 /** The saved value; up to 1.0.61 it was saved under the app's earlier name. */
 export function recall(what: Remembered): string | null {

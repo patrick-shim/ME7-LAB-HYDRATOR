@@ -458,6 +458,30 @@ button.jn-hit:hover .jn-node { transform: translateY(-2px); }
 .hunt-title { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 13px; }
 .hunt-purpose { margin: 4px 0 6px; font-size: 12.5px; color: var(--muted); }
 .hunt-text { margin: 0; padding: 10px 12px; max-height: 260px; overflow: auto; white-space: pre; font-family: var(--font-mono); font-size: 12px; line-height: 1.5; background: var(--hover); border: 1px solid var(--line-soft); border-radius: 8px; }
+/* Defender hunting: the cases, one open at a time. */
+.cases { list-style: none; margin: 14px 0 0; padding: 0; display: grid; gap: 10px; }
+.case { border: 1px solid var(--line); border-radius: 12px; background: var(--panel-raised); }
+.case.open { border-color: var(--accent); }
+.case-head { display: flex; align-items: center; gap: 14px; width: 100%; padding: 14px 16px; border: 0; border-radius: 12px; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.case-head:hover { background: var(--hover); }
+.case-head:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.case-head .chip { cursor: inherit; }
+.case-head > .glyph { flex: none; color: var(--muted); transition: transform 0.15s; }
+.case.open .case-head > .glyph { transform: rotate(90deg); }
+.case-number { flex: none; display: grid; place-items: center; width: 28px; height: 28px; border: 1px solid var(--line); border-radius: 50%; font: 600 14px var(--font-display); color: var(--text-strong); }
+.case.done .case-number { color: var(--ok); border-color: color-mix(in srgb, var(--ok) 45%, var(--line)); }
+.case-name { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; font-size: 13px; color: var(--muted); }
+.case-name strong { font-size: 14.5px; color: var(--text-strong); }
+.case-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; padding: 2px 16px 18px 58px; }
+.case-body h3 { margin: 0 0 5px; font-size: 13.5px; color: var(--text-strong); }
+.case-body p { margin: 0; max-width: 80ch; font-size: 13.5px; line-height: 1.65; color: var(--muted); }
+.case-query { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.case-query .hunt-title h3 { flex: 1; min-width: 0; margin: 0; }
+.case-query .chip { cursor: default; }
+.case-questions { margin: 0; padding-left: 20px; display: grid; gap: 8px; font-size: 13.5px; line-height: 1.65; color: var(--text); }
+.case-questions .case-answer { margin: 6px 0 4px; padding: 8px 12px; border-left: 3px solid var(--ok); border-radius: 0 8px 8px 0; background: var(--panel); }
+.case-body .form-actions { margin-top: 10px; }
+@media (max-width: 760px) { .case-body { padding-left: 16px; } .case-head { flex-wrap: wrap; } .hunt-how, .case-query .hunt-title { flex-wrap: wrap; } }
 .hunt-text code { background: none; border: 0; padding: 0; font-size: inherit; overflow-wrap: normal; }
 /* Juice Shop's DNS records: one row per record, Copy beside each name and value. */
 .dns-rows { margin-top: 10px; display: flex; flex-direction: column; gap: 6px; }

@@ -5,7 +5,7 @@ import type { Page } from "./lab-view";
 import type { IconName } from "./ui";
 
 /** The practice pages. */
-export type Practice = "desktop" | "agent" | "signals" | "webapp" | "identity" | "playbooks";
+export type Practice = "desktop" | "agent" | "signals" | "hunting" | "webapp" | "identity" | "playbooks";
 
 export interface MenuItem { id: Page; name: string; icon: IconName; caption: string }
 export interface MenuGroup { name: string | null; items: MenuItem[] }
@@ -15,6 +15,7 @@ export const PRACTICES: (MenuItem & { id: Practice })[] = [
   { id: "desktop", name: mark("VM and users"), icon: "people", caption: mark("Connect to the lab VM and sign in as a persona") },
   { id: "agent", name: mark("Agent chat"), icon: "agents", caption: mark("Ask the sample agent and see it use a tool") },
   { id: "signals", name: mark("Threat signals"), icon: "pulse", caption: mark("Send test alerts and find them in Defender") },
+  { id: "hunting", name: mark("Defender hunting"), icon: "hunt", caption: mark("Work on cases with KQL, as a security analyst does") },
   { id: "webapp", name: mark("Web app attack and defense"), icon: "globe", caption: mark("Pen test the lab's web apps, with and without a WAF") },
   { id: "identity", name: mark("Active Directory"), icon: "shield", caption: mark("Investigate weak spots and identity attacks") },
   { id: "playbooks", name: mark("Perception playbooks"), icon: "sparkle", caption: mark("What to run, and what to give each playbook") },

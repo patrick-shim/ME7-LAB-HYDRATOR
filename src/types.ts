@@ -207,6 +207,8 @@ export interface ScenarioView {
   waf?: WafView | null;
   /** The lab's Active Directory and Defender for Identity; null when that Lab option is off. Missing before 1.0.40. */
   identity?: IdentityView | null;
+  /** Defender hunting's practice cases. Missing before 1.0.75. */
+  hunting?: HuntingCase[];
 }
 
 /** The lab's Active Directory, watched by Defender for Identity (engine/identity.rs IdentityView). */
@@ -473,6 +475,28 @@ export interface HuntingQuery {
   /** The query, ready to paste. */
   text: string;
 }
+
+/** A practice case of Defender hunting. */
+export interface HuntingCase {
+  id: string;
+  name: string;
+  brief: string;
+  products: { short: string; name: string }[];
+  /** The pages that send its signals. */
+  signals: ("signals" | "identity")[];
+  /** Whether those signals were sent. */
+  ready: boolean;
+  story: string;
+  queries: HuntingQuery[];
+  questions: { ask: string; answer: string }[];
+  /** What an analyst does next in a real incident. */
+  next: string;
+  /** The Perception playbook that works on the same signals. */
+  playbook: string;
+}
+
+/** What Defender holds for a case, query by query. */
+export interface CaseRecords { id: string; queries: { title: string; rows: number; problem?: string | null }[] }
 
 /** One line of the live activity log. */
 export interface LogLine {

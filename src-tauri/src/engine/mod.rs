@@ -3,6 +3,7 @@
 
 pub mod guides;
 pub mod hunting;
+pub mod hunting_cases;
 
 /// Human log lines from inside long steps (each poll, each wait), shown in
 /// the app's live log. The app or the CLI installs the sink at startup.

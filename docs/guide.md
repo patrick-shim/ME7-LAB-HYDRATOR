@@ -9,7 +9,7 @@ The left menu holds the app's pages:
 | Lab picker, at the top | The lab you work on. Choose another one to switch; the last entry, **Add or manage labs…**, opens the **Labs** page |
 | **Overview** | How the lab is doing, and where to go next |
 | **Build the lab** | **Lab options**, **Hydrate**, **Dehydrate** |
-| **Try the lab** | **VM and users**, **Agent chat**, **Threat signals**, **Web app attack and defense**, **Active Directory**, **Perception playbooks** |
+| **Try the lab** | **VM and users**, **Agent chat**, **Threat signals**, **Defender hunting**, **Web app attack and defense**, **Active Directory**, **Perception playbooks** |
 | **Settings** | **Connect**, **Readiness**, **App settings** |
 
 A first lab goes **Labs → Connect → Lab options → Hydrate**, then **Overview** and **Try the lab**, and **Dehydrate** when you are done. A page opens once what it needs is there: Lab options after you sign in and choose a subscription, the pages that work on the lab after you save its options. A dot beside a page's name means something there needs you.
@@ -134,6 +134,15 @@ Needs the Perception scenarios option ([details](perception.md#perception-scenar
 - **Send the signals again** sends all but the last one. Send a new set before each demo.
 - **Check the alerts** says which alerts of the last set Defender shows so far. Hunting queries to paste into advanced hunting show them arriving.
 - **Reset the scenario** sets the scenario's resources wrong again after you or Perception fixed them.
+
+### Defender hunting
+
+Six cases to work on as an analyst in a security operations center (SOC), over the signals the lab sent. Cases 1 to 3 use the signals of **Threat signals**, cases 4 and 5 those of **Active Directory**, and case 6 both.
+
+- **A case** tells what happened, gives the KQL queries, asks questions and says what an analyst does next. **Show the answers** when you have your own.
+- **Copy query** and **Open advanced hunting**: paste the query into the editor in the Defender portal and choose **Run query**. The queries only read, and they start at the time the lab's VM was built, so signals of an earlier lab stay out. Defender keeps records for 30 days.
+- **Check the records in Defender** runs the queries for you and counts what each one finds. New signals can take up to an hour to show.
+- **Compare with Perception** opens the playbook that works on the same signals, so you can compare its report with your result.
 
 ### Web app attack and defense
 
