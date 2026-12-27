@@ -145,7 +145,7 @@ impl Step for FoundryAccount {
             id: "foundry-account", stage: "Microsoft Foundry", title: "Create the Foundry resource",
             why: "Microsoft Foundry is where the lab builds AI agents. Agents published here get an Entra Agent ID, show up in Agent 365, and are covered by Defender and Purview, so the lab has a real agent to govern and protect.",
             mode: StepMode::Auto, reversibility: Reversibility::Reversible,
-            learn_url: "https://learn.microsoft.com/en-us/azure/ai-foundry/how-to/create-resource-template",
+            learn_url: "https://learn.microsoft.com/en-us/azure/foundry/how-to/create-resource-template",
             portal_url: Some(FOUNDRY_PORTAL),
             depends_on: &["resource-group"], est_monthly_usd: 0,
         }
@@ -201,7 +201,7 @@ impl Step for FoundryProject {
             id: "foundry-project", stage: "Microsoft Foundry", title: "Create the lab's Foundry project",
             why: "A project is the workspace for agents, their threads and evaluations. Lab users get access to this project only.",
             mode: StepMode::Auto, reversibility: Reversibility::Reversible,
-            learn_url: "https://learn.microsoft.com/en-us/azure/ai-foundry/how-to/create-projects",
+            learn_url: "https://learn.microsoft.com/en-us/azure/foundry/how-to/create-projects",
             portal_url: Some(FOUNDRY_PORTAL),
             depends_on: &["foundry-account"], est_monthly_usd: 0,
         }
@@ -238,7 +238,7 @@ impl Step for FoundryModel {
             id: "foundry-model", stage: "Microsoft Foundry", title: "Deploy a small model for agents",
             why: "Agents need a model. A Global Standard deployment of a small model is billed per token only, with no standing charge, so an idle lab costs nothing.",
             mode: StepMode::Auto, reversibility: Reversibility::Reversible,
-            learn_url: "https://learn.microsoft.com/en-us/azure/ai-foundry/foundry-models/concepts/deployment-types",
+            learn_url: "https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/deployment-types",
             portal_url: Some(FOUNDRY_PORTAL),
             depends_on: &["foundry-account"], est_monthly_usd: 1,
         }
@@ -329,7 +329,7 @@ impl Step for FoundryAccess {
             id: "foundry-access", stage: "Microsoft Foundry", title: "Give the lab access to the Foundry project",
             why: "Foundry User on the project lets lab users and you build and run agents there; Reader on the Foundry resource lets lab users find the project. You also get Foundry User on the lab's Foundry resource, so the app can create the sample agent and publish it to Teams and Microsoft 365 Copilot through Foundry's API. The Publish button in the Foundry portal asks for Foundry Project Manager, which the lab does not grant.",
             mode: StepMode::Auto, reversibility: Reversibility::Reversible,
-            learn_url: "https://learn.microsoft.com/en-us/azure/ai-foundry/concepts/rbac-azure-ai-foundry",
+            learn_url: "https://learn.microsoft.com/en-us/azure/foundry/concepts/rbac-foundry",
             portal_url: None,
             depends_on: &["foundry-project", "lab-group"], est_monthly_usd: 0,
         }
@@ -619,7 +619,7 @@ impl Step for FoundryAgent {
             id: "foundry-agent", stage: "Microsoft Foundry", title: "Create a sample agent with its own Entra Agent ID",
             why: "A Foundry agent gets its own Entra agent identity, so you can see, govern and protect it like a user: in Entra Agent ID, and in Agent 365, Defender and Purview once Agent 365 is activated in the tenant.",
             mode: StepMode::Auto, reversibility: Reversibility::Reversible,
-            learn_url: "https://learn.microsoft.com/en-us/azure/ai-foundry/agents/concepts/agent-identity",
+            learn_url: "https://learn.microsoft.com/en-us/azure/foundry/agents/concepts/agent-identity",
             portal_url: Some(FOUNDRY_PORTAL),
             depends_on: &["foundry-model", "foundry-access"], est_monthly_usd: 0,
         }

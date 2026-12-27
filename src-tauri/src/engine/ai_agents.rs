@@ -65,7 +65,7 @@ impl Step for DefenderAiProtection {
             id: "defender-ai-protection", stage: "AI agents", title: "Turn on Defender protection for AI agents",
             why: "Defender scans the prompts and network traffic of AI agents on the lab devices (OpenClaw, coding agents) and keeps prompt evidence for investigations. Audit mode logs detections without blocking, so you can see what it would stop. Prompt evidence holds the prompts and what the agents send to their tools as they are, with nothing blacked out: use no real secrets or personal data with the agents on lab devices.",
             mode: StepMode::Auto, reversibility: Reversibility::Reversible,
-            learn_url: "https://learn.microsoft.com/en-us/defender-endpoint/ai-agent-protection",
+            learn_url: "https://learn.microsoft.com/en-us/defender-endpoint/ai-agent-runtime-protection-overview",
             portal_url: Some("https://intune.microsoft.com/#view/Microsoft_Intune_Workflows/SecurityManagementMenu/~/antivirus"),
             depends_on: &["lab-group", "defender-intune"], est_monthly_usd: 0,
         }
@@ -538,7 +538,7 @@ impl Step for LocalAgents {
             why: "Defender for Endpoint discovers AI agents running on onboarded devices, such as OpenClaw, and lists them under Assets > AI agents. That inventory feeds Agent 365 and Purview. Installing an agent does not register it anywhere; discovery does.",
             // Your turn: the app installs no agent, so someone has to run one.
             mode: StepMode::Guided, reversibility: Reversibility::Reversible,
-            learn_url: "https://learn.microsoft.com/en-us/defender-endpoint/ai-agent-discovery",
+            learn_url: "https://learn.microsoft.com/en-us/defender-endpoint/local-agent-discovery-overview",
             portal_url: Some("https://security.microsoft.com/v2/advanced-hunting"),
             depends_on: &["mde-onboarding", "vm-agents"], est_monthly_usd: 0,
         }

@@ -71,7 +71,7 @@ The Rust tests run every step against a scripted fake of the Microsoft APIs, so 
 `.github/workflows/release.yml` first runs the tests and lints on the tagged commit and checks that the tag matches the version, then builds the Windows x64 and ARM64 installers, the universal Windows installer and the Mac `.dmg`, tries them on clean machines (below), and attaches them to a **draft** GitHub Release named after the version in `package.json`:
 
 1. Bump the version in `package.json` and `package-lock.json` (`npm version <version> --no-git-tag-version` changes both), `src-tauri/tauri.conf.json` and `src-tauri/Cargo.toml`, then run `cargo update -p me7-lab-hydrator` in `src-tauri` so `Cargo.lock` matches (the release build uses `--locked` and fails on a stale lock).
-2. Commit, push it to `main`, then tag that same commit and push the tag: `git tag v0.3.9 && git push origin v0.3.9` (or run the workflow by hand from the Actions tab). Push nothing that changes `.github/workflows` until the release job has finished (see "When the draft release is refused").
+2. Commit, push it to `main`, then tag that same commit and push the tag: `git tag v<version> && git push origin v<version>` (or run the workflow by hand from the Actions tab). Push nothing that changes `.github/workflows` until the release job has finished (see "When the draft release is refused").
 
    To try the installers of a branch without a release, run the workflow by hand with **build_only** ticked (`gh workflow run release.yml --ref <branch> -f build_only=true`); the installers are then the run's artifacts `windows-x64`, `windows-arm64` and `macos-apple-silicon` (`gh run download <run id> -n windows-arm64`).
 3. Check the draft release, then publish it. Publishing is what ships it: installed apps read `releases/latest/download/latest.json` when they start and update themselves.
@@ -97,7 +97,7 @@ Assets are named `ME7-Lab-Hydrator-<version>-windows-setup.exe` (one installer f
 - `tauri build` itself, locally and in the release, makes no update signature and needs no key.
 - Debug builds (`npm run desktop`) never check for updates.
 
-**Changes at Microsoft.** `src-tauri/src/engine/previews.json` lists every preview feature the app uses: Microsoft Graph beta addresses and Azure preview API versions, each with the steps and source files that use it. A test fails when the code uses one that is not on the list. Every Monday `.github/workflows/microsoft.yml` runs `scripts/check-microsoft.mjs`, which compares the list with Microsoft's public metadata and fails when something is gone, renamed or has an end date; it also says when a feature has reached a stable version.
+**Changes at Microsoft.** `src-tauri/src/engine/previews.json` lists every preview feature the app uses: Microsoft Graph and Exchange Online beta addresses and Azure preview API versions, each with the steps and source files that use it. The window marks those steps **beta api**. A test fails when the code uses one that is not on the list. Every Monday `.github/workflows/microsoft.yml` runs `scripts/check-microsoft.mjs`, which compares the list with Microsoft's public metadata and fails when something is gone, renamed or has an end date; it also says when a feature has reached a stable version.
 
 **Notices.** When Microsoft changes something before a fixed version is out, a notice can tell everyone who has the app, and can have the steps it names wait. It can do nothing else, and it ends on its own date, at most 90 days ahead. Write it in `notices/notices.json` on `main` and raise `serial`:
 

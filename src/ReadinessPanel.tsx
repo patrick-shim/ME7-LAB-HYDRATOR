@@ -5,6 +5,7 @@ import { checksForScenario, countsForChecks, filterChecks, isUnverified, type St
 import type { CheckCategory, CheckStatus, ReadinessCheck, ScanReport, ScenarioId } from "./types";
 import { Icon, openLink, readableDate, type IconName } from "./ui";
 import { KeyText } from "./components/KeyText";
+import { BetaTag } from "./components/PageParts";
 
 const scenarios: { id: ScenarioId; name: string; products: string; icon: IconName }[] = [
   { id: "managed_endpoint", name: mark("Managed Windows"), products: mark("Entra, Intune and Defender for Endpoint"), icon: "device" },
@@ -28,12 +29,18 @@ const statuses: Record<CheckStatus, { label: string; icon: IconName }> = {
   not_applicable: { label: mark("Not applicable"), icon: "info" },
 };
 
-function CheckRow({ check, openLink }: { check: ReadinessCheck; openLink: (url: string) => void }) {
+/** The checks that read a Microsoft Graph beta address, and which preview feature it is. */
+const BETA_CHECKS: Record<string, string[]> = {
+  "connector-gsa": ["Global Secure Access settings"],
+  "connector-mdm": ["Intune automatic enrollment settings"],
+};
+
+export function CheckRow({ check, openLink }: { check: ReadinessCheck; openLink: (url: string) => void }) {
   const status = statuses[check.status] ?? statuses.unknown;
   return <details className="check-row">
     <summary>
       <span className={`status-icon ${check.status}`}><Icon name={status.icon} size={18} /></span>
-      <div><div className="check-title">{tx(check.title)}</div><KeyText as="div" className="check-description">{tx(check.summary)}</KeyText></div>
+      <div><div className="check-title">{tx(check.title)}<BetaTag names={BETA_CHECKS[check.id] ?? []} /></div><KeyText as="div" className="check-description">{tx(check.summary)}</KeyText></div>
       <span className={`status-label ${check.status}`}>{t(status.label)}</span>
       <span className="chevron"><Icon name="chevron" size={13} /></span>
     </summary>

@@ -27,6 +27,11 @@ export function ReadProblem({ text, reading = false, onAgain }: { text: string; 
     <button className="button small" onClick={onAgain} disabled={reading}><Icon name="refresh" size={13} spin={reading} />{t("Read again")}</button></KeyText></div>;
 }
 
+/** Marks what runs on an API that Microsoft still calls beta or preview: `names` as in engine/previews.json. */
+export function BetaTag({ names }: { names: string[] }) {
+  return names.length > 0 && <span className="beta-tag" lang="en" title={t("Uses a Microsoft preview feature: {features}. Microsoft can change it without notice.", { features: and(names.map(tx)) })}>beta api</span>;
+}
+
 export function BrandChip({ brand, icon }: { brand: BrandName | null | undefined; icon: IconName }) {
   return <span className="brand-chip">{brand ? <BrandIcon name={brand} size={22} /> : <Icon name={icon} size={20} />}</span>;
 }

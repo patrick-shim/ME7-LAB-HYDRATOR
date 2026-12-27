@@ -89,7 +89,7 @@ The full walkthrough is in the [guide](docs/guide.md).
 - **Everything carries the lab id.** Each object is named, tagged or marked for its lab, so it is easy to find in each portal, and Dehydrate removes only the lab's own ([names and markers](docs/lab-reference.md#names-and-markers)).
 - **You always see what happens.** A live log shows every action, wait and Microsoft error. Diagnostics are one zip, without passwords or tokens.
 - **Everything also runs from a terminal.** Every window action has a command ([command line](docs/cli.md)).
-- **It runs on your computer.** It talks only to Microsoft and, for its updates, GitHub ([architecture](docs/architecture.md)).
+- **It runs on your computer.** It works with Microsoft, and with GitHub for its updates; every host is [listed below](#safety-and-privacy) ([architecture](docs/architecture.md)).
 
 ## What it costs, and how it comes down
 
@@ -114,7 +114,7 @@ Details are in the [lab reference](docs/lab-reference.md#what-the-lab-costs).
 | [Command line](docs/cli.md) | Every command, its options and output |
 | [Getting help](docs/support.md) | Diagnostics, common problems, what has been tested |
 | [Architecture](docs/architecture.md), [window design](docs/design.md), [authentication](docs/authentication.md), [build](docs/build.md) | How the app is built, and how to build it yourself |
-| [Release notes](docs/releases/1.0.75.md) | What changed in this version |
+| [Release notes](docs/releases/1.0.76.md) | What changed in this version |
 
 This overview is also available as [Word](docs/ME7-Lab-Overview.docx) and [PDF](docs/ME7-Lab-Overview.pdf).
 

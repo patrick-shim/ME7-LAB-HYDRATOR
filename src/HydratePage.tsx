@@ -17,6 +17,7 @@ import { WEB_ADDRESS_STEPS, WebAddressCard } from "./components/WebAddresses";
 import { TurnBox, YourTurn, type TurnActions } from "./components/YourTurn";
 import { Icon, engineError, openLink, useCopy, type IconName } from "./ui";
 import { KeyText } from "./components/KeyText";
+import { BetaTag } from "./components/PageParts";
 import { and, mark, sentences, t, tx } from "./i18n";
 import { useConfirmFocus } from "./confirm-focus";
 import { juiceHostName } from "./lab-options";
@@ -727,7 +728,7 @@ export function Timeline(props: {
             <button className="tl-row" onClick={() => setOpenSteps({ ...openSteps, [step.info.id]: !expanded })} aria-expanded={expanded}>
               <span className={`tl-dot ${left ? "left" : shown}`}>{shown === "running" ? <Icon name="refresh" size={13} spin /> : left ? <Icon name="warning" size={13} /> : shown === "done" ? <Icon name="check" size={13} /> : shown === "waiting" ? <Icon name="hand" size={13} /> : shown === "failed" || shown === "blocked" ? <Icon name="warning" size={13} /> : null}</span>
               <StepIcon stepId={step.info.id} />
-              <span className="tl-title">{tx(step.info.title)}{(shown !== "done" || left) && !atTop && !(expanded && (shown === "failed" || shown === "waiting" || left)) && message && <small>{message}</small>}</span>
+              <span className="tl-title">{tx(step.info.title)}<BetaTag names={step.previews ?? []} />{(shown !== "done" || left) && !atTop && !(expanded && (shown === "failed" || shown === "waiting" || left)) && message && <small>{message}</small>}</span>
               {step.info.estMonthlyUsd > 0 && <span className="tl-cost">{t("US${amount} a month", { amount: step.info.estMonthlyUsd })}</span>}
               <span className={`tl-state ${left ? "left" : shown}`}>{shown === "running" && seconds > 0 ? t("Working {time}", { time: clock(seconds) }) : left ? t(LEFT_TEXT) : t(STATUS_TEXT[shown])}</span>
             </button>

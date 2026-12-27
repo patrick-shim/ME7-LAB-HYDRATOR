@@ -38,6 +38,8 @@ pub const PORT: u16 = 3000;
 /// About US$12 a month while quiet (0.5 vCPU and 1 GiB always on, US list
 /// prices); up to about US$40 if it is busy all month.
 pub const MONTHLY_USD: u32 = 12;
+/// For the test of the window's prices (src/costs.json).
+#[cfg(test)]
 pub const BUSY_MONTHLY_USD: u32 = 40;
 /// Where Juice Shop tells its version (served by retrieveAppVersion).
 pub const VERSION_PATH: &str = "/rest/admin/application-version";

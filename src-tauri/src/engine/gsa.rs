@@ -35,7 +35,7 @@ impl Step for GsaTenant {
             id: "gsa-tenant", stage: "Global Secure Access", title: "Turn on Global Secure Access",
             why: "Global Secure Access (Entra Internet Access and Private Access) routes the lab's traffic through Microsoft's edge, so you can see and control which sites and AI services users and agents reach.",
             mode: StepMode::Auto, reversibility: Reversibility::Irreversible,
-            learn_url: "https://learn.microsoft.com/en-us/entra/global-secure-access/how-to-get-started-with-global-secure-access",
+            learn_url: "https://learn.microsoft.com/en-us/entra/global-secure-access/quickstart-access-admin-center",
             portal_url: Some(GSA_PORTAL),
             // Activation needs Global Secure Access or Security Administrator,
             // not the subscription Owner that operator-roles may still wait for.

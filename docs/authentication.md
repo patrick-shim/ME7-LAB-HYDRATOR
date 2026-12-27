@@ -9,7 +9,7 @@ Setup signs in through Microsoft's own **Microsoft Graph Command Line Tools** ap
 - Your browser (the Edge profile signed in to the lab tenant or an Edge InPrivate window if you chose one, each as a small window of its own, or the default browser) opens Microsoft sign-in with authorization code flow and PKCE. You complete MFA there as usual.
 - The callback listens only on the IPv4 loopback address, on a random port, and accepts one matching state. The flow can be cancelled and expires after five minutes.
 - The tenant is a GUID or a domain; `common`, `organizations` and `consumers` are refused. The app checks the signed-in organization matches the lab tenant before it shows anything.
-- Microsoft Graph, Azure Resource Manager and Microsoft Foundry use separate tokens; the read-only Purview checks use Exchange Online tokens. Tokens never reach the window and are never logged.
+- Microsoft Graph, Azure Resource Manager, Microsoft Foundry, Defender EASM and Perception (the Security Copilot API) use separate tokens; the read-only Purview checks use two more, for Exchange Online and for Security & Compliance PowerShell. Tokens never reach the window and are never logged.
 
 ## Where tokens live
 

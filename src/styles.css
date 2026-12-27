@@ -235,6 +235,8 @@ button.jn-hit:hover .jn-node { transform: translateY(-2px); }
 .count-tag, .kind-tag { font-size: 11.5px; font-weight: 600; color: var(--muted); padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line); }
 .kind-tag { margin-right: 8px; }
 .cost-tag { margin-left: 8px; font-size: 11.5px; font-weight: 600; color: var(--turn); background: var(--turn-soft); padding: 1px 8px; border-radius: 999px; white-space: nowrap; }
+/* What runs on a beta or preview API of Microsoft's: small, and orange so that it is no "your turn". */
+.beta-tag { display: inline-block; vertical-align: 1px; margin-left: 7px; padding: 0 5px; border-radius: 4px; background: var(--beta); color: var(--on-beta); font-family: var(--font-text); font-size: 10px; line-height: 14px; font-weight: 700; letter-spacing: 0; white-space: nowrap; }
 .live-tag { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; font-weight: 600; color: color-mix(in srgb, var(--j-signals) var(--ink), var(--text)); }
 .live-tag i { width: 7px; height: 7px; border-radius: 50%; background: var(--j-signals); animation: beacon 1.6s ease-out infinite; }
 .alerts-check { margin-top: 14px; }

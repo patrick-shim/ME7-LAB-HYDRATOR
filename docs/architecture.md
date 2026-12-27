@@ -1,6 +1,6 @@
 # How the app works
 
-Microsoft ME7 Lab Hydrator is a desktop app (Tauri v2): a React and TypeScript window over a Rust engine. It runs on your computer and talks only to Microsoft's sign-in and APIs for the tenant and subscription you signed in to, and to GitHub for its own updates. There is no server of its own.
+Microsoft ME7 Lab Hydrator is a desktop app (Tauri v2): a React and TypeScript window over a Rust engine. It runs on your computer and works with Microsoft's sign-in and APIs for the tenant and subscription you signed in to. The few other hosts it reaches (GitHub for its own updates, the PowerShell Gallery, public DNS and the lab's own web apps) are listed in the [README](../README.md#safety-and-privacy). There is no server of its own.
 
 ![How the app works: the window, engine, journal and command line on your computer, and the Microsoft services they call](img/app-architecture.png)
 

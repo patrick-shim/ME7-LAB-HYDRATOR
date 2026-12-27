@@ -156,8 +156,9 @@ const PLAN_2_USD: f64 = 15.0;
 /// With each server's first size and Plan 1 on both: US$288.
 pub const MONTHLY_USD: u32 = 288;
 /// With each server's dearest size and the subscription's Plan 2: US$337.
+/// For the test of the window's prices (src/costs.json).
+#[cfg(test)]
 pub const MOST_USD: u32 = 337;
-
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {

@@ -356,7 +356,7 @@ fn connector_checks(mtd: &Result<Vec<Value>, ProbeError>, gsa: &Result<Vec<Value
             threat.remediation = "Review the Intune–Defender connector in both portals. This read tests the Windows compliance integration, not sensor health or enrollment.".into();
         }
     }
-    let mut forwarding = check("connector-gsa", "GSA Internet traffic forwarding (preview API)", CheckCategory::Connectors, vec![Scenario::LocalAi], "https://entra.microsoft.com/#view/Microsoft_Azure_Network_Access/TrafficForwardingMenuBlade", "https://learn.microsoft.com/en-us/graph/api/networkaccess-networkaccessroot-list-forwardingprofiles?view=graph-rest-beta", &["NetworkAccess.Read.All"]);
+    let mut forwarding = check("connector-gsa", "Global Secure Access Internet traffic forwarding", CheckCategory::Connectors, vec![Scenario::LocalAi], "https://entra.microsoft.com/#view/Microsoft_Azure_Network_Access/TrafficForwardingMenuBlade", "https://learn.microsoft.com/en-us/graph/api/networkaccess-networkaccessroot-list-forwardingprofiles?view=graph-rest-beta", &["NetworkAccess.Read.All"]);
     match gsa {
         Err(error) => forwarding = failed(forwarding, error),
         Ok(profiles) => {
@@ -368,7 +368,7 @@ fn connector_checks(mtd: &Result<Vec<Value>, ProbeError>, gsa: &Result<Vec<Value
             forwarding.remediation = "Review forwarding assignments, client version, and TLS inspection in GSA. This beta read is not proof of acquired agent traffic.".into();
         }
     }
-    let mut enrollment = check("connector-mdm", "Automatic MDM enrollment scope (preview API)", CheckCategory::Connectors, vec![Scenario::ManagedEndpoint, Scenario::LocalAi], "https://entra.microsoft.com/#view/Microsoft_AAD_IAM/ActiveDirectoryMenuBlade/~/Mobility", "https://learn.microsoft.com/en-us/graph/api/mobiledevicemanagementpolicies-list?view=graph-rest-beta", &["Policy.Read.All"]);
+    let mut enrollment = check("connector-mdm", "Automatic MDM enrollment scope", CheckCategory::Connectors, vec![Scenario::ManagedEndpoint, Scenario::LocalAi], "https://entra.microsoft.com/#view/Microsoft_AAD_IAM/ActiveDirectoryMenuBlade/~/Mobility", "https://learn.microsoft.com/en-us/graph/api/mobiledevicemanagementpolicies-list?view=graph-rest-beta", &["Policy.Read.All"]);
     match mdm {
         Err(error) => enrollment = failed(enrollment, error),
         Ok(policies) => {

@@ -232,7 +232,7 @@ export function WebAppPage({ lab, signedIn, operation, locked, why, runOperation
       {easm ? signedIn ? <Hosts exposure={exposure} locked={locked} why={why} onPrepare={prepare} onHydrate={onHydrate} onError={onError} /> : <KeyText className="panel-copy">{t("Sign in on Connect to see what Defender EASM found.")}</KeyText>
         : <PlainHosts lab={lab} state={practiceState("webapp", lab, status, scenario)} waf={scenario ? !!waf : undefined} exposure={exposure} locked={locked} why={why} />}
     </Part>
-    <Part name="try">
+    <Part name="try" beta={["Perception playbooks"]}>
       {easm ? <Tests exposure={exposure} locked={locked} why={why} picked={picked} onPick={setPicked} onPrepare={prepare} onOptions={onOptions} onError={onError} hasWaf={!!lab.options.juiceWaf} />
         : !juiceHostName(lab.options)
         ? <OptionOff text={t("Perception tests a web app only at a host name you own. Enter your domain for Juice Shop in Lab options, then choose Continue hydrating on Hydrate.")} onOptions={onOptions} />

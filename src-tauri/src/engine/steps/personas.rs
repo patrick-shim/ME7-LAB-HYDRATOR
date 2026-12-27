@@ -358,7 +358,7 @@ impl Step for Licenses {
             id: "licenses", stage: "Identity", title: "Assign E7 licenses to personas",
             why: "Most E7 features only light up for licensed users: Defender, Purview, Agent 365 and Copilot all check the signed-in user's license. When too few are free, the app can borrow them from the demo tenant's sample users you confirm, and Dehydrate gives them back.",
             mode: StepMode::Auto, reversibility: Reversibility::Reversible,
-            learn_url: "https://learn.microsoft.com/en-us/entra/identity/users/licensing-groups-assign",
+            learn_url: "https://learn.microsoft.com/en-us/microsoft-365/admin/manage/manage-group-licenses",
             portal_url: Some("https://admin.microsoft.com/#/licenses"),
             depends_on: &["personas"], est_monthly_usd: 0,
         }

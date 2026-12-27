@@ -7,7 +7,7 @@ import { KeyText } from "./KeyText";
 import { t } from "../i18n";
 import { menuItem, type Practice } from "../menu";
 import type { PracticeState } from "../practice/states";
-import { Heading } from "./PageParts";
+import { BetaTag, Heading } from "./PageParts";
 import type { LabProfile, Operation } from "../types";
 
 /** What App gives every practice page. */
@@ -26,10 +26,10 @@ export function PracticeHeading({ practice, text }: { practice: Practice; text: 
 export type PartName = "ready" | "try" | "results";
 
 /** One numbered part of a practice page. */
-export function Part({ name, className = "", children }: { name: PartName; className?: string; children: ReactNode }) {
+export function Part({ name, className = "", beta = [], children }: { name: PartName; className?: string; /** The preview features its actions use, by name. */ beta?: string[]; children: ReactNode }) {
   const title = name === "ready" ? t("1. What is ready") : name === "try" ? t("2. Try it") : t("3. See the results, and undo");
   return <section className={`panel form-panel ${className}`}>
-    <div className="panel-title"><h2>{title}</h2></div>
+    <div className="panel-title"><h2>{title}<BetaTag names={beta} /></h2></div>
     {children}
   </section>;
 }

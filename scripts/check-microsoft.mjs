@@ -112,6 +112,8 @@ async function main() {
   let failed = false;
   const report = [];
   for (const preview of previews) {
+    // Another service's beta address: Microsoft publishes nothing to compare it with.
+    if (preview.service) { report.push(`| ${preview.name} | not checked: Microsoft publishes no description of it |`); continue; }
     const { gone, news } = preview.graph ? graphChanges(preview, beta, v1) : azureChanges(preview, paths);
     for (const what of gone) console.log(`::error::${preview.name}: ${what}. Steps: ${preview.steps.join(", ")}.`);
     for (const what of news) console.log(`::notice::${preview.name}: ${what}.`);

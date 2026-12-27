@@ -51,7 +51,7 @@ export function SignalsPage({ lab, signedIn, operation, locked, why, runOperatio
         <MissingPermissions page="signals" labId={lab.labId} signedIn={signedIn} onConnect={onConnect} />
       </Part>
 
-      <Part name="try">
+      <Part name="try" beta={["Defender for Cloud sample alerts"]}>
         {!built && <NotBuilt text={t("The scenario is not built yet, so there is nothing to send from. Hydrate builds it, and shows the cost first.")} onHydrate={onHydrate} />}
         <KeyText className="panel-copy">{t("Each signal below is for a different Defender product, and all their alerts come together in the Defender portal. Send a new set before each demo.")}</KeyText>
         <SignalItems items={view.signalItems} sentAt={view.signalsAt}>

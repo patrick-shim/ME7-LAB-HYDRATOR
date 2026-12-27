@@ -28,7 +28,7 @@ me7lab() { local app; for app in ~/Applications/"Microsoft ME7 Lab Hydrator.app"
 
 Then type `me7lab <command> --lab <lab> [options]`.
 
-In PowerShell the app returns at once (it is a window program); use the installed `me7lab.cmd` shown above to wait for it and see its output. In Command Prompt scripts, or when its output is piped or redirected, the app waits by itself.
+In Command Prompt scripts, or when its output is piped or redirected, the app waits by itself.
 
 ## With the app open, or without it
 

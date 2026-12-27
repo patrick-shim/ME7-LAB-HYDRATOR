@@ -213,4 +213,9 @@ describe("a step that uses a Microsoft preview feature", () => {
     expect(shown([step("failed", null)])).not.toContain("You can also do the step in the portal");
     expect(shown([{ ...step("failed", null), previews: undefined }])).not.toContain("preview feature");
   });
+
+  it("marks it beta api on its row, and no other step", () => {
+    expect(shown([step("failed", null)]).match(/class="beta-tag"/g)).toHaveLength(1);
+    expect(shown([{ ...step("failed", null), previews: undefined }])).not.toContain("beta-tag");
+  });
 });

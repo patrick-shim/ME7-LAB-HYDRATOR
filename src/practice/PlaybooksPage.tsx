@@ -48,7 +48,7 @@ export function PlaybooksPage({ lab, signedIn, operation, locked, why, runs, foc
         {!chosen && <OptionOff text={t("Perception scenarios are off for this lab. Turn them on in Lab options, then choose Continue hydrating on Hydrate.")} onOptions={onOptions} />}
         {view.resources.length > 0 && <details className="ready-more"><summary>{t("See what the lab gives each playbook")}</summary><ScenarioTree view={view} onPlaybook={show} /></details>}
       </Part>
-      <Part name="try">
+      <Part name="try" beta={["Perception playbooks"]}>
         {runs.problem && <ReadProblem text={tx(runs.problem)} onAgain={() => void runs.read()} />}
         <PlaybookList view={view} shown={shown} starting={{ labId: lab.labId, runs, locked, why }} onError={onError} />
       </Part>

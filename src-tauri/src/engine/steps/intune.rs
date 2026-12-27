@@ -23,7 +23,7 @@ impl Step for MdmScope {
             id: "mdm-scope", stage: "Identity", title: "Let lab devices enroll in Intune automatically",
             why: "When the lab VM joins Entra ID, automatic enrollment hands it to Intune so policies, Defender onboarding and app installs follow without touching the machine.",
             mode: StepMode::Auto, reversibility: Reversibility::Reversible,
-            learn_url: "https://learn.microsoft.com/en-us/intune/intune-service/enrollment/windows-enroll",
+            learn_url: "https://learn.microsoft.com/en-us/intune/device-enrollment/windows/enable-automatic-mdm",
             portal_url: Some("https://intune.microsoft.com/#view/Microsoft_Intune_DeviceSettings/DevicesEnrollmentMenu/~/windowsEnrollment"),
             depends_on: &["lab-group"], est_monthly_usd: 0,
         }
@@ -172,7 +172,7 @@ impl Step for IntuneEnrollment {
             id: "intune-enrollment", stage: "Endpoint", title: "Wait for the VM to appear in Intune",
             why: "Entra join and Intune enrollment are separate gates. The VM must check in with Intune before Defender onboarding and app installs can reach it.",
             mode: StepMode::Wait, reversibility: Reversibility::Reversible,
-            learn_url: "https://learn.microsoft.com/en-us/intune/intune-service/fundamentals/azure-virtual-desktop",
+            learn_url: "https://learn.microsoft.com/en-us/intune/solutions/azure-virtual-desktop",
             portal_url: Some("https://intune.microsoft.com/#view/Microsoft_Intune_DeviceSettings/DevicesWindowsMenu/~/windowsDevices"),
             depends_on: &["session-host"], est_monthly_usd: 0,
         }
@@ -269,7 +269,7 @@ impl Step for DefenderIntuneConnection {
             id: "defender-intune", stage: "Endpoint", title: "Connect Defender for Endpoint to Intune",
             why: "This connection lets Intune push Defender onboarding and lets Defender risk feed Intune compliance. The app turns on the Intune side; the Defender side is a portal switch if it is not already on.",
             mode: StepMode::Auto, reversibility: Reversibility::Partial,
-            learn_url: "https://learn.microsoft.com/en-us/intune/intune-service/protect/advanced-threat-protection-configure",
+            learn_url: "https://learn.microsoft.com/en-us/intune/device-security/microsoft-defender/configure-integration",
             portal_url: Some("https://security.microsoft.com/securitysettings/endpoints/integration"),
             depends_on: &[], est_monthly_usd: 0,
         }
@@ -345,7 +345,7 @@ impl Step for MdeOnboardingPolicy {
             id: "mde-onboarding", stage: "Endpoint", title: "Onboard the VM to Defender with an Intune EDR policy",
             why: "An Endpoint detection and response policy assigned to the lab group onboards the VM's Defender sensor. Local AI agent discovery needs this sensor running.",
             mode: StepMode::Auto, reversibility: Reversibility::Partial,
-            learn_url: "https://learn.microsoft.com/en-us/intune/intune-service/protect/endpoint-security-edr-policy",
+            learn_url: "https://learn.microsoft.com/en-us/intune/device-configuration/endpoint-security/deploy-edr",
             portal_url: Some("https://intune.microsoft.com/#view/Microsoft_Intune_Workflows/SecurityManagementMenu/~/edr"),
             depends_on: &["defender-intune", "lab-group"], est_monthly_usd: 0,
         }

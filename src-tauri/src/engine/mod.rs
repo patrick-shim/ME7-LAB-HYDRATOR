@@ -102,7 +102,7 @@ mod undo;
 pub use billable::{billable_preview, remove_billable, remove_identity, BillableItem, BillablePreview, BILLABLE_STEPS};
 pub(crate) use errors::{access_lost, mfa_refusal};
 pub use errors::{cleanup_reason, closed, readable_message, summarize_error};
-pub use plan::{change_summary, effect_of, has_built, left_behind, plan, plan_with_progress, remaining_cost, skipped_by_options, Effect, PlannedStep, AZURE_STEPS};
+pub use plan::{change_summary, effect_of, has_built, left_behind, plan, plan_with_progress, remaining_cost, Effect, PlannedStep, AZURE_STEPS};
 pub use runner::{blocked_steps, confirm_guided, hydrate, mark_interrupted, StepUpdate, BLOCKED};
 use teardown::halt_reason;
 #[cfg(test)]

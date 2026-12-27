@@ -57,7 +57,6 @@ Open https://security.microsoft.com/ (Perception is on the home page).
 2. Review the cost estimate, then **Enable pay as you go**. Bill it to the lab subscription and `rg-me7lab-<id>`.
 3. Pick only the agents you want; billing is per agent outcome.
 4. Give `lab-analyst` run and view access.
-
 5. Set up the **Recon Agent** too (Perception > **Agents** > **Recon Agent** > **Set up**, which creates its agent identity). You do not need to run Microsoft's `ReconAgent-Permissions.ps1` script: the next step does that.
 6. Set up the **Incident Remediation Agent** and the **Threat Hunting Agent** the same way (Perception > **Agents** > the agent > **Set up**), when your tenant offers them. Both are in preview, so the page may not list them yet. The app grants them nothing.
 7. If you set up **Attack Investigation**, choose **Allow agents to access all device groups** and **Allow agents to access Sentinel data** in the wizard.

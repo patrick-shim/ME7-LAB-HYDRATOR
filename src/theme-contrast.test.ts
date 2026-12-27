@@ -45,6 +45,7 @@ describe.each(Object.entries(themes))("the %s theme", (_, theme) => {
     for (const name of ["--text", "--muted", "--faint", "--accent-text", "--ok", "--ms", "--turn", "--bad", "--info"]) {
       expect(contrast(rgb(theme[name]), rgb(theme["--panel"])), name).toBeGreaterThanOrEqual(READABLE);
     }
+    expect(contrast(rgb(theme["--on-beta"]), rgb(theme["--beta"])), "--beta").toBeGreaterThanOrEqual(READABLE);
     for (const name of ["--button-a", "--button-b"]) expect(contrast(rgb(theme["--on-button"]), rgb(theme[name])), name).toBeGreaterThanOrEqual(READABLE);
   });
 

@@ -102,7 +102,7 @@ impl Step for Agent365 {
             id: "agent365", stage: "AI agents", title: "Activate Agent 365 for the tenant",
             why: "Agent 365 is the tenant's registry and control plane for agents. Once it is active, the lab's Foundry agent appears under All agents, and Defender and Purview cover it. It is part of the E7 license: activating it adds no charge.",
             mode: StepMode::Guided, reversibility: Reversibility::Partial,
-            learn_url: "https://learn.microsoft.com/en-us/microsoft-agent-365/admin/",
+            learn_url: "https://learn.microsoft.com/en-us/microsoft-agent-365/admin/agent-365-overview",
             portal_url: Some(AGENT365_URL),
             // A tenant switch: it does not wait for the lab's Foundry agent.
             depends_on: &[], est_monthly_usd: 0,

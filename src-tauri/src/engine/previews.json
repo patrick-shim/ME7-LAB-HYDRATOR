@@ -98,5 +98,11 @@
     "azure": { "type": "Microsoft.Security/locations", "version": "2015-06-01-preview", "specs": "security/resource-manager/Microsoft.Security" },
     "steps": ["scenario-signals"],
     "files": ["engine/scenarios.rs"]
+  },
+  {
+    "name": "Exchange Online's admin API",
+    "service": "/$Tenant/InvokeCommand",
+    "steps": ["purview-dspm"],
+    "files": ["templates/purview-read.ps1"]
   }
 ]

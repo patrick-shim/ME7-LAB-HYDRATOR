@@ -201,6 +201,8 @@ pub fn monthly_usd(size: &str) -> u32 {
 }
 
 /// What the scenario costs a month at most: with the last size of the list.
+/// For the test of the window's prices (src/costs.json).
+#[cfg(test)]
 pub fn most_usd() -> u32 {
     SIZES.last().map_or(MONTHLY_USD, |(name, ..)| monthly_usd(name))
 }

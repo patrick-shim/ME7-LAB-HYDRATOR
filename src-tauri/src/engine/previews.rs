@@ -1,5 +1,5 @@
 //! Microsoft features the lab uses that are still in preview: Microsoft
-//! Graph beta addresses and Azure preview API versions. `previews.json` is
+//! Graph and Exchange Online beta addresses, and Azure preview API versions. `previews.json` is
 //! the one list of them. The plan says which steps use one, the pre-flight
 //! asks Azure whether it still takes these versions, and once a week
 //! `scripts/check-microsoft.mjs` compares the list with what Microsoft
@@ -18,6 +18,10 @@ pub struct Preview {
     pub graph: Option<String>,
     #[serde(default)]
     pub azure: Option<AzurePreview>,
+    /// The start of a beta address of another Microsoft service. Microsoft
+    /// publishes no description of it, so the weekly check leaves it out.
+    #[serde(default)]
+    pub service: Option<String>,
     /// The steps that use it.
     pub steps: Vec<String>,
 }
@@ -121,6 +125,7 @@ mod tests {
         let mut code = Vec::new();
         sources(&root, &root, &mut code);
         assert!(code.len() > 60, "{}", code.len());
+        code.push(("templates/purview-read.ps1".into(), crate::purview::SCRIPT.to_owned()));
         let mut used: std::collections::BTreeMap<&str, BTreeSet<String>> = Default::default();
         for (file, text) in &code {
             assert!(!text.contains("\"beta/"), "{file}: write a beta address with its first slash, so that it is found here");
@@ -131,7 +136,7 @@ mod tests {
                 if path.starts_with("/\"") || path.starts_with("/users/\"") || path.starts_with("/groups/") {
                     continue;
                 }
-                let found = all().iter().find(|p| p.graph.as_deref().is_some_and(|graph| path.starts_with(graph)));
+                let found = all().iter().find(|p| p.graph.as_deref().or(p.service.as_deref()).is_some_and(|start| path.starts_with(start)));
                 let line = path.lines().next().unwrap_or_default();
                 let found = found.unwrap_or_else(|| panic!("{file} uses the beta address {line}: add it to engine/previews.json"));
                 used.entry(&found.name).or_default().insert(file.clone());
@@ -157,7 +162,8 @@ mod tests {
     fn every_step_the_list_names_exists() {
         let ids: Vec<&str> = crate::engine::steps::catalog().iter().map(|s| s.info().id).collect();
         for preview in all() {
-            assert!(preview.graph.is_some() != preview.azure.is_some(), "{}: either Graph or Azure", preview.name);
+            let kinds = [preview.graph.is_some(), preview.azure.is_some(), preview.service.is_some()];
+            assert_eq!(kinds.iter().filter(|kind| **kind).count(), 1, "{}: one of Graph, Azure or another service", preview.name);
             assert!(!preview.steps.is_empty(), "{}: the steps that use it", preview.name);
             for step in &preview.steps {
                 assert!(ids.contains(&step.as_str()), "{}: no step {step}", preview.name);
