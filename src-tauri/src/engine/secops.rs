@@ -607,7 +607,7 @@ impl Step for PerceptionReadiness {
     }
 
     /// The clicks for what is missing: a paid plan that is off is a choice.
-    fn guide(&self, found: &Inspection) -> Vec<super::guides::GuideItem> {
+    fn guide(&self, _lab: &super::LabContext, found: &Inspection) -> Vec<super::guides::GuideItem> {
         let Inspection::Needed { changes } = found else { return Vec::new() };
         super::guides::for_findings(self.info().id, &opening(changes, MISSING))
     }

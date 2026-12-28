@@ -8,7 +8,7 @@ const host = (name: string, kind: WebHost["kind"], opensAfter: string, over: Par
 const group = (step: string, name: string, records: DnsRecord[], over: Partial<RecordGroup> = {}): RecordGroup => ({ step, host: `${name}.contoso.com`, ready: true, done: false, records, ...over });
 
 const task = (over: Partial<WebAddresses> = {}): WebAddresses => ({
-  domain: "contoso.com", provider: { name: "ns1.example.net", cloudflare: false }, phase: "dns", waiting: 0, steps: 62,
+  domain: "contoso.com", provider: { name: "ns1.example.net", cloudflare: false }, phase: "dns", waiting: 0, steps: 65,
   hosts: [host("juice", "juice", "juice-domain", { code: "code-1" }), host("juice-waf", "waf", "juice-waf-domain", { code: "code-2" })],
   groups: [
     group("juice-dns", "juice", [record("CNAME", "juice", "app.azurecontainerapps.io"), record("TXT", "asuid.juice", "ABC")]),
@@ -37,14 +37,14 @@ describe("the web apps at your domain", () => {
     const html = shown(first);
     expect(html).toContain("Connect your web apps to your domain");
     expect(html).toContain("The lab does not wait: it goes on being built.");
-    expect(html).toContain("9 of 62 steps wait for the domain");
-    expect(html).toContain("The other 53 steps go on");
+    expect(html).toContain("9 of 65 steps wait for the domain");
+    expect(html).toContain("The other 56 steps go on");
     expect(html).toContain("Go on without a domain");
     for (const name of ["juice", "juice-waf", "dvwa.lab", "webgoat.lab"]) expect(html).toContain(`<b>${name}.contoso.com</b>`);
     // Nothing to go on with before a domain is typed.
     expect(html).toMatch(/<button type="submit" class="button primary" disabled="">/);
     expect(shown(first, { options: { juiceShop: true } as LabOptions })).not.toContain("juice-waf.contoso.com");
-    expect(shown(first, { hydrating: false })).toContain("Hydrate builds the other 53 steps also without the domain.");
+    expect(shown(first, { hydrating: false })).toContain("Hydrate builds the other 56 steps also without the domain.");
   });
 
   it("changes the domain a lab has, without offering to go on without one", () => {

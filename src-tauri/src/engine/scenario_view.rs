@@ -146,6 +146,8 @@ pub struct ScenarioView {
     pub identity: Option<super::identity::IdentityView>,
     /// Defender hunting's practice cases.
     pub hunting: Vec<super::hunting_cases::HuntingCase>,
+    /// What connects Defender EASM to Exposure Management; None when that Lab option is off.
+    pub easm: Option<super::exposure_graph::Connection>,
 }
 
 /// What the app recorded that the playbooks' texts depend on.
@@ -521,11 +523,13 @@ pub fn view(journal: &Journal, lab_id: &str, subscription_id: &str, options: &La
         findings: facts.findings,
         identity: facts.identity,
         hunting: hunting_cases(journal, lab_id, options)?,
+        easm: super::exposure_graph::connection(journal, lab_id, subscription_id, options)?,
     })
 }
 
 /// Defender hunting's practice cases, with this lab's names.
 pub fn hunting_cases(journal: &Journal, lab_id: &str, options: &LabOptions) -> Result<Vec<super::hunting_cases::HuntingCase>, String> {
+    use super::exposure_graph;
     use super::identity::{self, computer_name, honeytoken, Role};
     let sent = if options.perception_scenarios && journal.output(lab_id, SIGNALS_AT)?.is_some() {
         // A set sent before 1.0.29 named no kinds.
@@ -541,6 +545,11 @@ pub fn hunting_cases(journal: &Journal, lab_id: &str, options: &LabOptions) -> R
         honeytoken: honeytoken(lab_id),
         sent: sent.split(',').filter(|kind| !kind.is_empty()).map(str::to_owned).collect(),
         domain_signals: options.identity && journal.output(lab_id, identity::SIGNALS_AT)?.is_some(),
+        external: if super::easm::chosen(options) {
+            Some(super::hunting_cases::External { built: exposure_graph::built(journal, lab_id)?, names: exposure_graph::lab_names(journal, lab_id, options)? })
+        } else {
+            None
+        },
     }))
 }
 

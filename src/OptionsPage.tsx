@@ -213,7 +213,18 @@ export function OptionsPage({ lab, running = null, onSaved, onError }: { lab: La
       <KeyText className="panel-copy">{t("Shows the lab the way an attacker on the internet sees it, and lets you start a pen test from there.")}</KeyText>
       <KeyText className="panel-copy">{t("Cost: free for the first 30 days, then about US$2 a month (US$0.011 a day for each host, domain or address EASM confirms). Dehydrate and Save cost remove the EASM workspace.")}</KeyText>
       <Asked>{t("the same domain as above. Discovery starts once you have named it.")}</Asked>
-      <More><KeyText>{t("Optional. Defender External Attack Surface Management (EASM) finds what the lab shows to the internet: its host names, their addresses and certificates. It starts only from the lab's own host names, never from the whole domain. Web app attack and defense then lists what it found. From there you start Perception's pen test on any of them, or Protect web app on the one behind the WAF.")}</KeyText><KeyText>{t("Hydrate makes one EASM workspace in the lab's resource group, in a region EASM offers (East US for East US 2), and runs a weekly discovery. Discovery can take a few hours; it does not hold up the rest of Hydrate. Anything EASM confirms that is not the lab's is set aside, so it is not billed.")}</KeyText></More>
+      {options.easm && <>
+        <KeyText className="panel-copy">{t("A domain only the lab uses, if you have one. EASM then gets it whole, and can also start from the email address and the organization in its registration (WHOIS). You can change all three later: hydrate again to apply it.")}</KeyText>
+        <div className="field-row">
+          <label className="field">{t("Domain only the lab uses (optional)")}<input value={options.labDomain ?? ""} onChange={event => set("labDomain", event.target.value.trim())} spellCheck={false} autoComplete="off" placeholder="contoso-lab.com" />
+            <KeyText as="span" className="field-hint">{t("Not one that carries your real sites or mail. It may be the domain of the web apps, when only the lab uses that.")}</KeyText></label>
+          <label className="field">{t("Contact email address in its registration (optional)")}<input value={options.labDomainEmail ?? ""} onChange={event => set("labDomainEmail", event.target.value.trim())} spellCheck={false} autoComplete="off" />
+            <KeyText as="span" className="field-hint">{t("As WHOIS shows it. The domain needs no mail service.")}</KeyText></label>
+          <label className="field">{t("Organization in its registration (optional)")}<input value={options.labDomainOrg ?? ""} onChange={event => set("labDomainOrg", event.target.value)} spellCheck={false} autoComplete="off" />
+            <KeyText as="span" className="field-hint">{t("Written exactly as WHOIS shows it.")}</KeyText></label>
+        </div>
+      </>}
+      <More><KeyText>{t("Optional. Defender External Attack Surface Management (EASM) finds what the lab shows to the internet: its host names, their addresses and certificates. It starts from the lab's own host names and the public address of the cloud scenario's web server, never from the whole domain of the web apps. A domain that only the lab uses is given whole when you enter one. Web app attack and defense then lists what it found. From there you start Perception's pen test on any of them, or Protect web app on the one behind the WAF.")}</KeyText><KeyText>{t("Hydrate makes one EASM workspace in the lab's resource group, in a region EASM offers (East US for East US 2), and runs a weekly discovery. Discovery can take a few hours; it does not hold up the rest of Hydrate. Anything EASM confirms that is not the lab's is set aside, so it is not billed.")}</KeyText></More>
     </section>
 
     <section className="panel form-panel">

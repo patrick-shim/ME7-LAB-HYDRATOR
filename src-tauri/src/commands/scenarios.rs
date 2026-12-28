@@ -196,7 +196,7 @@ pub(crate) async fn hunting_records_for(state: &AppState, lab_id: &str, case: Op
     engine::hunting_cases::records(&api, &hunting_cases_for(state, lab_id)?, case).await
 }
 
-pub(crate) fn hunting_cases_for(state: &AppState, lab_id: &str) -> Result<Vec<engine::hunting_cases::HuntingCase>, String> {
+fn hunting_cases_for(state: &AppState, lab_id: &str) -> Result<Vec<engine::hunting_cases::HuntingCase>, String> {
     let options = state.profiles.get(lab_id)?.options.unwrap_or_else(initial_options);
     engine::scenario_view::hunting_cases(&state.journal, lab_id, &options)
 }

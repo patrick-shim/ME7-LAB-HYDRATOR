@@ -54,7 +54,7 @@ pub(crate) const PARITY: &[(&str, &str)] = &[
     ("persona_catalog", "personas"),
     ("default_options", "options"),
     ("time_zones", "time-zones"),
-    ("save_options", "options --personas/--license/--budget/--region/--vm/--vm-size/--shutdown/--time-zone/--desktop/--mcp/--agents/--agent-share/--juice/--juice-domain/--juice-host/--juice-token/--juice-waf/--juice-waf-host/--juice-waf-tier/--juice-waf-token/--dvwa/--webgoat/--targets-name/--targets-callback/--dvwa-token/--webgoat-token/--easm/--threat-articles/--lab-tenant/--borrow/--scenarios/--identity"),
+    ("save_options", "options --personas/--license/--budget/--region/--vm/--vm-size/--shutdown/--time-zone/--desktop/--mcp/--agents/--agent-share/--juice/--juice-domain/--juice-host/--juice-token/--juice-waf/--juice-waf-host/--juice-waf-tier/--juice-waf-token/--dvwa/--webgoat/--targets-name/--targets-callback/--dvwa-token/--webgoat-token/--easm/--lab-domain/--lab-domain-email/--lab-domain-org/--threat-articles/--lab-tenant/--borrow/--scenarios/--identity"),
     ("scan_readiness", "readiness"),
     ("step_catalog", "steps"),
     ("plan_lab", "plan"),

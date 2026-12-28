@@ -62,11 +62,12 @@ describe("lab view", () => {
 });
 
 it("portal guides use this lab's names", () => {
-  const lab = { labId: "bdc805", defaultDomain: "contoso.onmicrosoft.com" };
+  const lab = { labId: "bdc805", defaultDomain: "contoso.onmicrosoft.com", subscriptionId: "sub-1" };
   const text = "{group} · {workspace} · {title} {lab} · {slug}-{lab}-helpdesk · lab-user1@{domain}";
   expect(fillGuide(text, lab)).toBe("LAB-E7-bdc805 · law-e7lab-bdc805 · E7 Lab bdc805 · e7lab-bdc805-helpdesk · lab-user1@contoso.onmicrosoft.com");
   expect(fillGuide(text, { ...lab, labId: "261226-0930" }))
     .toBe("LAB-ME7-261226-0930 · law-me7lab-261226-0930 · ME7 Lab 261226-0930 · me7lab-261226-0930-helpdesk · lab-user1@contoso.onmicrosoft.com");
+  expect(fillValue("{easm} {subscription} {resourcegroup}", { ...lab, labId: "261226-0930" })).toBe("easmme7lab2612260930 sub-1 rg-me7lab-261226-0930");
   // Every placeholder the engine's guides use has a value here.
   const used = new Set((guides as string).match(/\{[a-z]+\}/g));
   expect([...used].filter(name => fillValue(name, lab) === name)).toEqual([]);
@@ -172,7 +173,7 @@ describe("run status", () => {
 
   it("tells what the portal step is doing once it reports", () => {
     const status = runStatus(plan, {}, { ...op, kind: "portal" });
-    expect(runHeadline(status)).toBe("Sign in to the Defender window the app opened");
+    expect(runHeadline(status)).toBe("Sign in to the Defender window the app opened, then leave it open");
     expect(runHeadline(status, null, "Turning on the connector")).toBe("Working in Defender: session-host");
   });
 

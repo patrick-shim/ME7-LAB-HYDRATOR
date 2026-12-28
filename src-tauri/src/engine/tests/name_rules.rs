@@ -10,7 +10,7 @@
 use super::*;
 use crate::engine::identity::{self, Role};
 use crate::engine::steps::session_host;
-use crate::engine::{easm, foundry, mcp, scenarios, targets};
+use crate::engine::{easm, easm_seeds, foundry, mcp, scenarios, targets};
 
 const TENANTS: [&str; 2] = ["ff8b1e46-0000-4000-8000-000000000001", "0a1b2c3d-0000-4000-8000-000000000002"];
 /// Ids of today, the latest minute of a year among them, and of the two
@@ -189,6 +189,8 @@ fn names(lab_id: &str, tenant_id: &str) -> Vec<(String, Rule)> {
         (targets::certificate_name(lab_id, "dvwa.lab.contoso.com"), MANAGED_CERTIFICATE),
         (easm::group_name(lab_id), EASM_GROUP),
         (easm::targets_group_name(lab_id), EASM_GROUP),
+        (easm_seeds::block_group_name(lab_id), EASM_GROUP),
+        (easm_seeds::domain_group_name(lab_id), EASM_GROUP),
         (scenarios::computer_name(lab_id), LINUX_COMPUTER),
         (lab.group_name(), DISPLAY_TEXT),
         (lab.group_name().to_lowercase(), GROUP_MAIL_NICKNAME),

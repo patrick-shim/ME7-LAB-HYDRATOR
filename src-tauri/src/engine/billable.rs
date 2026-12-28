@@ -9,7 +9,7 @@ use super::report::{DehydrateReport, Residual};
 use super::teardown::{check_agent_identity_gone, dehydrate_preview, identity_gone};
 use super::tenant_wide::still_used_by;
 use super::undo::UndoOutcome;
-use super::{identity, juice, juice_waf, ledger, licenses, scenarios, secops, LabContext, Step, StepInfo};
+use super::{easm, exposure_graph, identity, juice, juice_waf, ledger, licenses, scenarios, secops, LabContext, Step, StepInfo};
 use crate::api::{Api, Method};
 use serde::Serialize;
 
@@ -225,6 +225,12 @@ fn start_over_what_went(lab: &LabContext, journal: &Journal, recorded: &[String]
     if !still_open.iter().any(|s| s == "resource-group") {
         for key in [secops::VERIFIED_KEY, "defenderPortalWorkspace"] {
             journal.delete_output(&lab.lab_id, key)?;
+        }
+    }
+    if recorded.iter().any(|r| r == easm::WORKSPACE_STEP) && !still_open.iter().any(|s| s == easm::WORKSPACE_STEP) {
+        exposure_graph::forget(journal, &lab.lab_id)?;
+        if has_built(journal, &lab.lab_id, exposure_graph::STEP)? {
+            journal.set_step(&lab.lab_id, exposure_graph::STEP, StepState::Pending, "The Defender EASM workspace was removed to save cost. Continue hydrating builds it again.")?;
         }
     }
     // A step left out by the lab's options built nothing: it stays as it is.

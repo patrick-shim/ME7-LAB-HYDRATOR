@@ -40,7 +40,7 @@ pub(crate) use commands::options::{license_plan_for, license_skus, new_lab_optio
 pub(crate) use commands::preferences::{open_page, save_ui_language, saved_ui_language, window_language, UI_LANGUAGES};
 pub(crate) use commands::runs::{lab_context, mark_run, refuse_if_billing, step_catalog};
 pub(crate) use commands::save_cost::{once_off, turn_identity_off, turn_threat_articles_off};
-pub(crate) use commands::scenarios::{agent_chat_for, exposure_action_for, exposure_view_for, hunting_cases_for, hunting_records_for, let_tool_in_for, perception_cost_for, playbook_offer_for, playbook_runs_for, playbook_start_for, prove_owner_for, threat_article_for, scenario_alerts_for, scenario_allowed, scenario_prepare, scenario_ready, scenario_step, scenario_view_for};
+pub(crate) use commands::scenarios::{agent_chat_for, exposure_action_for, exposure_view_for, hunting_records_for, let_tool_in_for, perception_cost_for, playbook_offer_for, playbook_runs_for, playbook_start_for, prove_owner_for, threat_article_for, scenario_alerts_for, scenario_allowed, scenario_prepare, scenario_ready, scenario_step, scenario_view_for};
 pub(crate) use commands::session::{continue_tenant_lab, ensure_access, lab_app_gaps, registration_refusal, signed_in, Ask};
 pub(crate) use commands::status::{issue_access_pass_for, vm_power_for};
 pub(crate) use commands::web_addresses::{after_run, answer_web_addresses_for, save_dns_file_for, save_web_address_code_for, save_web_address_domain_for, web_addresses_for};

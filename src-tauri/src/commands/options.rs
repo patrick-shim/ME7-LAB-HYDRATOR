@@ -263,6 +263,9 @@ pub(crate) fn initial_options() -> LabOptions {
         // Off until you choose it: it starts Perception runs by itself, and Perception bills each one.
         threat_articles: false,
         lab_tenant: String::new(),
+        lab_domain: String::new(),
+        lab_domain_email: String::new(),
+        lab_domain_org: String::new(),
     }
 }
 

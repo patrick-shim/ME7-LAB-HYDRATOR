@@ -84,6 +84,9 @@ fn lab() -> LabContext {
             dvwa_token: String::new(),
             webgoat_token: String::new(),
             threat_articles: false,
+            lab_domain: String::new(),
+            lab_domain_email: String::new(),
+            lab_domain_org: String::new(),
         },
         other_labs: vec![],
     }

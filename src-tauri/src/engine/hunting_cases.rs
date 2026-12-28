@@ -1,5 +1,6 @@
 //! Defender hunting: practice cases for a security operations center (SOC)
-//! analyst, over the signals this lab sends. Each case tells what happened,
+//! analyst, over the signals this lab sends and what Defender EASM sees of it
+//! from the internet. Each case tells what happened,
 //! gives the queries to run in Defender advanced hunting, asks questions and
 //! holds the answers.
 //!
@@ -12,14 +13,15 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::hunting::HuntingQuery;
-use super::scenario_view::{INVESTIGATE, TRIAGE};
+use super::scenario_view::{INVESTIGATE, TRIAGE, WEB_PEN_TEST};
 use super::scenario_phish::SUBJECT;
 use super::signal_items::{CLOUD, ENDPOINT, PHISH};
 use crate::api::Api;
 
-/// Which page sends the signals a case works on.
+/// What a case works on: the signals a page sends, or what Defender EASM found.
 pub const THREAT_SIGNALS: &str = "signals";
 pub const ACTIVE_DIRECTORY: &str = "identity";
+pub const EXTERNAL_SURFACE: &str = "easm";
 
 /// A question of a case, with its answer.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -41,6 +43,7 @@ const MDE: Product = Product { short: "MDE", name: "Microsoft Defender for Endpo
 const MDC: Product = Product { short: "MDC", name: "Microsoft Defender for Cloud" };
 const MDO: Product = Product { short: "MDO", name: "Microsoft Defender for Office 365" };
 const MDI: Product = Product { short: "MDI", name: "Microsoft Defender for Identity" };
+const EASM: Product = Product { short: "EASM", name: "Microsoft Defender External Attack Surface Management" };
 
 /// One practice case.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -51,9 +54,9 @@ pub struct HuntingCase {
     /// What the case is about, in one sentence.
     pub brief: &'static str,
     pub products: Vec<Product>,
-    /// Which pages send its signals ([`THREAT_SIGNALS`], [`ACTIVE_DIRECTORY`]).
+    /// What it works on ([`THREAT_SIGNALS`], [`ACTIVE_DIRECTORY`], [`EXTERNAL_SURFACE`]).
     pub signals: &'static [&'static str],
-    /// Whether the signals it works on were sent.
+    /// Whether that is there: the signals were sent, or the EASM workspace is built.
     pub ready: bool,
     pub story: String,
     pub queries: Vec<HuntingQuery>,
@@ -82,6 +85,17 @@ pub struct Lab {
     pub sent: Vec<String>,
     /// The Active Directory signals went out.
     pub domain_signals: bool,
+    /// Defender EASM; None when the option is off.
+    pub external: Option<External>,
+}
+
+/// What the case about the internet's view needs.
+#[derive(Clone, Debug, Default)]
+pub struct External {
+    /// Hydrate made the EASM workspace.
+    pub built: bool,
+    /// The lab's names and address, as `exposure_graph::lab_names` lists them; empty while the lab has no domain.
+    pub names: Vec<String>,
 }
 
 impl Lab {
@@ -115,6 +129,7 @@ pub fn cases(lab: &Lab) -> Vec<HuntingCase> {
     cases.push(recon(lab));
     cases.push(spray(lab));
     cases.push(timeline(lab, !lab.sent.is_empty() && lab.domain_signals));
+    cases.extend(lab.external.as_ref().map(external));
     cases
 }
 
@@ -452,6 +467,76 @@ union
     }
 }
 
+/// The exposure graph's tables hold what is there now, so these queries have no time range.
+fn external(external: &External) -> HuntingCase {
+    let mut queries = vec![query(
+        "Count what EASM found, by kind",
+        "No rows means that Exposure Management has nothing from EASM yet: it is not connected, or the first data is on its way.",
+        "// What Defender EASM brought into Exposure Management, by kind, as it is now
+ExposureGraphNodes
+| where tostring(NodeProperties.rawData.deepLink) has \"Microsoft_Azure_EASM\"
+| summarize Assets = dcount(NodeId), Names = make_set(NodeName, 10) by NodeLabel
+| sort by Assets desc"
+            .into(),
+    )];
+    if !external.names.is_empty() {
+        let names = external.names.iter().map(|name| format!("\"{name}\"")).collect::<Vec<_>>().join(", ");
+        queries.push(query(
+            "Look up the lab's own hosts",
+            "Details holds what is known about each one. Open a row to read it.",
+            format!(
+                "// The lab's names and address in Exposure Management, as they are now
+ExposureGraphNodes
+| where NodeName has_any ({names})
+| project NodeLabel, NodeName, Categories, Details = NodeProperties.rawData
+| sort by NodeLabel asc, NodeName asc"
+            ),
+        ));
+        queries.push(query(
+            "Follow what they are connected to",
+            "Read each row as a sentence: the source, the connection, the target.",
+            format!(
+                "// What the lab's names and address are connected to, as it is now
+let Names = dynamic([{names}]);
+ExposureGraphEdges
+| where SourceNodeName has_any (Names) or TargetNodeName has_any (Names)
+| project SourceNodeLabel, SourceNodeName, EdgeLabel, TargetNodeLabel, TargetNodeName
+| sort by EdgeLabel asc, SourceNodeName asc"
+            ),
+        ));
+    }
+    HuntingCase {
+        id: "external",
+        name: "See the lab as the internet does",
+        brief: "Find the lab's web hosts in Exposure Management, and what each one is connected to.",
+        products: vec![EASM],
+        signals: &[EXTERNAL_SURFACE],
+        ready: external.built,
+        story: "An attacker starts with what the internet shows. Defender EASM looked at the lab from there, and Exposure Management keeps what it found beside your devices and accounts. No alert leads you here: you look before somebody attacks.".into(),
+        queries,
+        questions: vec![
+            question(
+                "Which of these did EASM find by itself?",
+                "All that is not a name or an address on the list of seeds on Web app attack and defense. The app gives EASM only those; the rest follows from them.",
+            ),
+            question(
+                "Why do these queries set no time range, unlike the other cases?",
+                "The other tables record events, each with its time. These two hold what is there now and have no Timestamp column, so they do not say since when a host is open to the internet.",
+            ),
+            question(
+                "The lab's address shows weak spots or certificates of a server you do not know. Are they the lab's?",
+                "Look at when EASM last saw them. Azure gives a released address to another customer, and EASM keeps what it saw there before (seen with a lab in December 2026). What is older than the lab belonged to whoever had the address then.",
+            ),
+            question(
+                "A host of the lab is missing. Is it hidden from the internet?",
+                "Do not conclude that. EASM may not have confirmed it yet, or the newest data has not reached Exposure Management. Compare with the hosts on Web app attack and defense.",
+            ),
+        ],
+        next: "In a real review, find the owner of every host and ask whether it must be open to the internet. Take down what nobody needs, and test the rest. MITRE ATT&CK technique of an attacker who looks for such hosts: T1595 (Active Scanning).".into(),
+        playbook: WEB_PEN_TEST,
+    }
+}
+
 /// What Defender holds for one query of a case.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -510,11 +595,16 @@ pub async fn records(api: &dyn Api, cases: &[HuntingCase], only: Option<&str>) -
     Ok(found)
 }
 
+/// Why a case cannot be worked on yet.
+fn not_ready(case: &HuntingCase) -> &'static str {
+    if case.signals.contains(&EXTERNAL_SURFACE) { r" (Defender EASM is not built yet)" } else { r" (its signals were not sent yet)" }
+}
+
 /// The command line's lines for the cases: what each is about and its queries.
 pub fn lines(cases: &[HuntingCase]) -> Vec<String> {
     let mut out = Vec::new();
     for case in cases {
-        out.push(format!("CASE {} | {}{}", case.id, case.name, if case.ready { "" } else { r" (its signals were not sent yet)" }));
+        out.push(format!("CASE {} | {}{}", case.id, case.name, if case.ready { "" } else { not_ready(case) }));
         out.push(case.story.clone());
         for query in &case.queries {
             out.push(format!("QUERY {}: {}", case.id, query.title));
@@ -561,6 +651,7 @@ mod tests {
             honeytoken: "me7lab-honeytoken".into(),
             sent: vec![ENDPOINT.into(), CLOUD.into(), PHISH.into()],
             domain_signals: true,
+            external: Some(External { built: true, names: vec!["juice.contoso.com".into(), "20.1.2.3".into()] }),
         }
     }
 
@@ -574,6 +665,8 @@ mod tests {
         ("UrlClickEvents", &["Timestamp", "NetworkMessageId", "AccountUpn", "Url", "ActionType", "IsClickedThrough", "Workload"]),
         ("IdentityQueryEvents", &["Timestamp", "DeviceName", "AccountName", "ActionType", "QueryType", "QueryTarget", "Query", "Protocol", "DestinationDeviceName"]),
         ("IdentityLogonEvents", &["Timestamp", "DeviceName", "AccountName", "ActionType", "Protocol"]),
+        ("ExposureGraphNodes", &["NodeId", "NodeLabel", "NodeName", "Categories", "NodeProperties"]),
+        ("ExposureGraphEdges", &["SourceNodeLabel", "SourceNodeName", "EdgeLabel", "TargetNodeLabel", "TargetNodeName"]),
     ];
 
     #[test]
@@ -585,7 +678,8 @@ mod tests {
                 let tables: Vec<_> = SCHEMA.iter().filter(|(table, _)| text.contains(table)).collect();
                 assert!(!tables.is_empty(), "{text}");
                 let ranges = text.matches("Timestamp > ago(30d)").count() + text.matches("Timestamp > datetime(2026-12-27T02:10:00Z)").count();
-                assert!(ranges >= tables.len(), "each table has its range: {text}");
+                let events = tables.iter().filter(|(_, columns)| columns.contains(&"Timestamp")).count();
+                assert!(ranges >= events, "each table of events has its range: {text}");
                 // Every word that looks like a column is one of a table the query reads, or one it makes itself.
                 let made: Vec<&str> = text.split([' ', '\n', '(', ',']).zip(text.split([' ', '\n', '(', ',']).skip(1)).filter(|(_, next)| *next == "=").map(|(name, _)| name).collect();
                 let code: String = text.lines().skip(1).collect::<Vec<_>>().join("\n");
@@ -601,29 +695,41 @@ mod tests {
     #[test]
     fn a_case_is_ready_once_its_own_signals_went_out() {
         let ready = |lab: &Lab| cases(lab).iter().filter(|case| case.ready).map(|case| case.id).collect::<Vec<_>>();
-        assert_eq!(ready(&lab()), ["triage", "powershell", "phish", "recon", "spray", "timeline"]);
-        assert_eq!(ready(&Lab { domain_signals: false, ..lab() }), ["triage", "powershell", "phish"]);
-        assert_eq!(ready(&Lab { sent: vec![CLOUD.into()], domain_signals: false, ..lab() }), ["triage"]);
-        assert_eq!(ready(&Lab { sent: vec![], ..lab() }), ["recon", "spray"]);
+        assert_eq!(ready(&lab()), ["triage", "powershell", "phish", "recon", "spray", "timeline", "external"]);
+        assert_eq!(ready(&Lab { domain_signals: false, ..lab() }), ["triage", "powershell", "phish", "external"]);
+        let quiet = || Lab { external: None, ..lab() };
+        assert_eq!(ready(&Lab { sent: vec![CLOUD.into()], domain_signals: false, ..quiet() }), ["triage"]);
+        assert_eq!(ready(&Lab { sent: vec![], ..quiet() }), ["recon", "spray"]);
     }
 
     #[test]
     fn a_lab_without_a_vm_has_no_case_about_it() {
-        let without = cases(&Lab { vm: None, ..lab() });
+        let without = cases(&Lab { vm: None, external: None, ..lab() });
         assert_eq!(without.iter().map(|case| case.id).collect::<Vec<_>>(), ["triage", "phish", "recon", "spray", "timeline"]);
         let story = &without.last().unwrap().queries[0].text;
         assert!(!story.contains("DeviceProcessEvents") && story.contains("EmailEvents") && story.contains("IdentityLogonEvents"), "{story}");
+    }
+
+    #[test]
+    fn the_case_about_the_internet_names_the_labs_hosts() {
+        let external = |external: Option<External>| cases(&Lab { external, ..lab() }).into_iter().find(|case| case.id == "external");
+        assert!(external(None).is_none(), "no case with Defender EASM off");
+        let whole = external(lab().external).unwrap();
+        assert_eq!(whole.queries.len(), 3);
+        assert!(whole.queries[1].text.contains("NodeName has_any (\"juice.contoso.com\", \"20.1.2.3\")"), "{}", whole.queries[1].text);
+        let early = external(Some(External::default())).unwrap();
+        assert!(!early.ready && early.queries.len() == 1, "nothing to look up before the lab has a domain");
     }
 
     #[tokio::test]
     async fn the_records_count_each_querys_rows_and_show_one_cases() {
         let api = FakeApi::lenient();
         let row = json!({ "DeviceName@odata.type": "#String", "DeviceName": "me7-1227-1054" });
-        for _ in 0..13 {
+        for _ in 0..16 {
             api.expect(Method::Post, "security/runHuntingQuery", 200, json!({ "results": [row, row] }));
         }
         let all = records(&api, &cases(&lab()), None).await.unwrap();
-        assert_eq!(all.len(), 6);
+        assert_eq!(all.len(), 7);
         assert!(all.iter().flat_map(|case| &case.queries).all(|query| query.rows == 2 && query.sample.is_empty() && query.problem.is_none()));
         let one = records(&api, &cases(&lab()), Some("powershell")).await.unwrap();
         assert_eq!((one.len(), one[0].queries[0].sample.len()), (1, 2));

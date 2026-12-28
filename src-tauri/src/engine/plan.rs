@@ -74,7 +74,7 @@ pub const AZURE_STEPS: &[&str] = &[
     "scenario-cloud", "scenario-defender", "scenario-signals",
     "identity-servers", "identity-domain", "identity-sensor", "identity-signals",
     "targets-dns", "targets-network", "dvwa", "webgoat",
-    "easm-workspace", "easm-discovery",
+    "easm-workspace", "easm-discovery", "easm-ip-block", "easm-lab-domain",
 ];
 
 /// Evidence of a step that Lab options turned off.
@@ -283,7 +283,7 @@ where
         if info.id == preflight::STEP_ID && matches!(inspection, Inspection::Blocked { .. }) && state == StepState::Done {
             state = StepState::Pending;
         }
-        let guide = step.guide(&inspection);
+        let guide = step.guide(lab, &inspection);
         let mut queries = hunting::for_step(info.id, vms.as_ref());
         if lab.options.identity {
             queries.extend(super::identity::step_queries(info.id, &lab.lab_id));

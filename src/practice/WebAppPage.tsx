@@ -5,6 +5,7 @@ import { dateLocale, t, tx } from "../i18n";
 import { useOneRead } from "../one-read";
 import { Icon, useCopy, engineError, openLink } from "../ui";
 import { KeyText } from "../components/KeyText";
+import { EasmSeeds, Path, SourceLegend, Sources, seedCount } from "./EasmSeeds";
 import { OwnerSteps } from "./OwnerSteps";
 import { NeedSignIn, ReadProblem } from "../components/PageParts";
 import { Confirm, NotBuilt, OptionOff, Part, PracticeHeading, Row, StateChip, type PracticeProps } from "../components/Practice";
@@ -14,7 +15,7 @@ import { useLabStatus, useScenario } from "../lab-reads";
 import { sessionPage } from "../threat-articles";
 import { DEFENDER_URL, groupUrl } from "../lab-links";
 import { practiceState, type PracticeState } from "./states";
-import type { ExposureHost, ExposureView, LabProfile, PerceptionRun, WafView } from "../types";
+import type { ExposureHost, ExposureView, LabOptions, LabProfile, PerceptionRun, WafView } from "../types";
 
 /** What Perception can be started with here; "both" tests the app with and without the WAF. */
 export type Test = "pen-test" | "both" | "protect";
@@ -236,7 +237,7 @@ export function WebAppPage({ lab, signedIn, operation, locked, why, runOperation
     {!signedIn && <NeedSignIn onGo={onConnect} />}
     {scenarioProblem && <ReadProblem text={tx(scenarioProblem)} onAgain={() => void readScenario()} />}
     <Part name="ready">
-      {easm ? signedIn ? <Hosts exposure={exposure} locked={locked} why={why} onPrepare={prepare} onHydrate={onHydrate} onError={onError} /> : <KeyText className="panel-copy">{t("Sign in on Connect to see what Defender EASM found.")}</KeyText>
+      {easm ? signedIn ? <Hosts options={lab.options} exposure={exposure} locked={locked} why={why} onPrepare={prepare} onHydrate={onHydrate} onOptions={onOptions} onError={onError} /> : <KeyText className="panel-copy">{t("Sign in on Connect to see what Defender EASM found.")}</KeyText>
         : <PlainHosts lab={lab} state={practiceState("webapp", lab, status, scenario)} waf={scenario ? !!waf : undefined} exposure={exposure} locked={locked} why={why} />}
       {(lab.options.dvwa || lab.options.webgoat) && <OtherTool address={lab.options.targetsCallback ?? ""} exposure={exposure} locked={locked} why={why} />}
     </Part>
@@ -345,7 +346,7 @@ function Going({ view, onError }: { view: ExposureView; onError: (value: unknown
 }
 
 /** What EASM found of the lab, whether Perception may test each host, and its last run. */
-export function Hosts({ exposure, locked, why, onPrepare, onHydrate, onError }: { exposure: Exposure; locked: boolean; why?: string; onPrepare: (host: string) => void; onHydrate: () => void; onError: (value: unknown) => void }) {
+export function Hosts({ options, exposure, locked, why, onPrepare, onHydrate, onOptions, onError }: { options: LabOptions; exposure: Exposure; locked: boolean; why?: string; onPrepare: (host: string) => void; onHydrate: () => void; onOptions: () => void; onError: (value: unknown) => void }) {
   const { view, reading, unread, read } = exposure;
   const { copied, refused, copy } = useCopy();
   if (!view) return <>
@@ -354,24 +355,26 @@ export function Hosts({ exposure, locked, why, onPrepare, onHydrate, onError }: 
   </>;
   const discovery = discoveryText(view);
   const outside = view.discovery?.outside.length ?? 0;
+  const seeds = seedCount(view.discovery);
   // Not read is not the same as never tested.
   const found = view.perceptionProblem ? [] : newHosts(view.hosts);
   const notAllowed = <span className="faint" role="status">{t("This computer did not allow copying. Select the text and copy it yourself.")}</span>;
   return <>
-    {view.workspace && <KeyText className="panel-copy">{t("Defender EASM looks at the lab from the internet, starting from its own host names. This is what it found.")}</KeyText>}
+    {view.workspace && <KeyText className="panel-copy">{t("Defender EASM looks at the lab from the internet, starting from what is the lab's. The marks say what Hydrate made and what EASM found.")}</KeyText>}
     {unread && <ReadProblem text={tx(unread)} reading={reading} onAgain={() => void read()} />}
     {!view.workspace && <NotBuilt text={t("The Defender EASM workspace is not built yet. Hydrate builds it, and shows the cost first.")} onHydrate={onHydrate} />}
     {[view.easmProblem, view.perceptionProblem].filter(Boolean).map((text, index) => <div key={index} className="notice turn" role="status"><Icon name="warning" size={17} /><KeyText as="div">{tx(text!)}</KeyText></div>)}
     {(view.workspace || view.hosts.length > 0) && <div className="exposure-summary">
       <div><span>{t("Last discovery")}</span><strong>{discovery.value}</strong><small>{discovery.note}</small></div>
       <div><span>{t("Web hosts")}</span><strong>{view.hosts.length}</strong><small>{t("{count} found by EASM", { count: view.hosts.filter(h => h.seen).length })}</small></div>
+      <div><span>{t("EASM seeds")}</span><strong>{view.discovery ? seeds.value : "–"}</strong><small>{seeds.note}</small></div>
       <div><span>{t("Not the lab's")}</span><strong>{outside}</strong><small>{outside > 0 ? t("Billed until set aside") : t("Nothing to set aside")}</small></div>
-      <div><span>{t("Billed by EASM")}</span><strong>{view.discovery?.billable ?? "–"}</strong><small>{t("In its newest daily count. US$0.011 each a day after the first 30 days.")}</small></div>
     </div>}
     {found.length > 0 && <div className="notice turn" role="status"><Icon name="sparkle" size={17} /><KeyText as="div">
       {t("Defender EASM found a host nobody has tested yet: {hosts}. Choose Get it ready to test in its row; the steps show how to prove that you own it.", { hosts: found.map(h => h.host).join(", ") })}
     </KeyText></div>}
-    {view.hosts.length > 0 && <div className="exposure-rows" role="list" aria-label={t("Hosts EASM found")}>
+    {view.hosts.length > 0 && <SourceLegend />}
+    {view.hosts.length > 0 && <div className="exposure-rows" role="list" aria-label={t("The lab's web hosts")}>
       <div className="exposure-row head" aria-hidden="true"><span>{t("Host")}</span><span>{t("Owner check")}</span><span>{t("Last Perception run")}</span><span>{t("WAF")}</span><span /></div>
       {view.hosts.map(row => {
         const tone = runTone(row.lastRun);
@@ -379,8 +382,7 @@ export function Hosts({ exposure, locked, why, onPrepare, onHydrate, onError }: 
         return <div key={row.host} className={`exposure-row${row.origin === "found" ? " new" : ""}`} role="listitem">
           <span className="exposure-host"><code>{row.host}</code><small>{originText(row.origin)}
             {row.origin === "found" && !row.lastRun && !view.perceptionProblem && <em className="chip turn"><Icon name="sparkle" size={12} />{t("New")}</em>}
-            {row.stopped && <em className="chip"><Icon name="clock" size={12} />{t("Stopped")}</em>}
-            {!row.seen && row.origin !== "found" && <span className="faint">{t("not seen by EASM yet")}</span>}</small></span>
+            {row.stopped && <em className="chip"><Icon name="clock" size={12} />{t("Stopped")}</em>}</small><Sources row={row} /></span>
           <span><OwnerChip row={row} /></span>
           <span className={tone === "run" ? "chip run" : `exposure-run ${tone}`}><Icon name={tone === "run" ? "refresh" : tone === "ok" ? "check" : tone === "bad" ? "warning" : "clock"} size={13} spin={tone === "run"} />{!row.lastRun && view.perceptionProblem ? t("Could not be read") : runText(row.lastRun)}</span>
           <span className="exposure-waf">{row.waf ? tx(row.waf) : <span className="faint">{t("No WAF")}</span>}</span>
@@ -389,6 +391,7 @@ export function Hosts({ exposure, locked, why, onPrepare, onHydrate, onError }: 
             {vulnerable && <StopOrStart row={row} exposure={exposure} locked={locked} why={why} />}
             {row.lastRun && <button className="button small ghost" onClick={() => openLink(sessionPage(row.lastRun!.id)).catch(onError)}>{t("Open the run")}<Icon name="external" size={12} /></button>}
           </span>
+          <Path row={row} />
           {row.lastRun?.noReport && <div className="notice turn exposure-confirm"><Icon name="warning" size={17} /><KeyText as="div">{t("Perception finished this run without a report, so it did not test. Open it in the Defender portal to see why, then start it again.")}</KeyText></div>}
           {row.wafUnchanged && <div className="notice exposure-confirm"><Icon name="info" size={17} /><KeyText as="div">{t("Protect web app ended, and the WAF policy has no rule from it. Open the run to read what the agent found, and why it changed nothing.")}</KeyText></div>}
         </div>;
@@ -400,6 +403,7 @@ export function Hosts({ exposure, locked, why, onPrepare, onHydrate, onError }: 
       {view.hosts.length > 0 && <button className="button ghost" onClick={() => copy("hosts", view.hosts.map(h => h.host).join("\n"))}>{copied === "hosts" ? t("Copied") : t("Copy the host list")}</button>}
       {refused === "hosts" && notAllowed}
     </div>
+    {view.workspace && view.discovery && <EasmSeeds options={options} discovery={view.discovery} onOptions={onOptions} />}
   </>;
 }
 

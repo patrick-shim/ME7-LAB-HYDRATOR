@@ -70,6 +70,7 @@ pub fn catalog() -> Vec<Box<dyn Step>> {
         Box::new(super::targets::RunTarget(&super::targets::DVWA)),
         Box::new(super::targets::RunTarget(&super::targets::WEBGOAT)),
         Box::new(super::easm::EasmWorkspace),
+        Box::new(super::exposure_graph::EasmExposure),
         Box::new(super::scenarios::ScenarioCloud),
         Box::new(super::scenarios::ScenarioDefender),
         Box::new(super::gsa::GsaTenant),
@@ -97,6 +98,8 @@ pub fn catalog() -> Vec<Box<dyn Step>> {
         Box::new(super::scenarios::ScenarioSignals),
         Box::new(super::juice_waf::JuiceWafDomain),
         Box::new(super::easm::EasmDiscovery),
+        Box::new(super::easm_seeds::EasmIpBlock),
+        Box::new(super::easm_seeds::EasmLabDomain),
         Box::new(super::identity::IdentitySensor),
         Box::new(super::identity::IdentitySignals),
     ]

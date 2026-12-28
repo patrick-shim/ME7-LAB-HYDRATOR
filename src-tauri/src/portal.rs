@@ -21,6 +21,8 @@ const RESULT_PREFIX: &str = "ME7RESULT:";
 /// How the readiness probe's answer starts.
 const READY_PREFIX: &str = "ME7READY-";
 const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(300);
+/// How long the app asks again when the signed-in portal does not name its tenant.
+const TENANT_TIMEOUT: Duration = Duration::from_secs(45);
 const ACTION_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Everything the workspace connect needs, read from Azure beforehand.
@@ -31,6 +33,16 @@ pub struct Workspace {
     pub subscription_id: String,
     pub resource_group: String,
     pub region: String,
+}
+
+/// The Defender EASM workspace to connect to Exposure Management.
+#[derive(Clone, Debug)]
+pub struct EasmWorkspace {
+    /// As the portal names it (`exposure_graph::Connection::id`).
+    pub id: String,
+    pub name: String,
+    /// The workspace that may be replaced: connected before, and gone from Azure since.
+    pub replace: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -44,18 +56,26 @@ pub enum Action {
     /// every Defender workload (Endpoint, Office 365, Identity, Cloud Apps),
     /// each after importing its existing roles. Nothing is turned off.
     UnifiedRbac,
+    /// Defender > Exposure management > Initiatives > External Attack Surface
+    /// Protection > Connect data source. The tenant has one such connection:
+    /// another workspace is never replaced unasked.
+    ConnectEasm(EasmWorkspace),
 }
 
 /// How an action went, said in sentences the window can translate.
 #[derive(Debug)]
 pub struct Outcome {
     pub ok: bool,
+    /// Defender took a change, shown yet or not.
+    pub changed: bool,
     pub message: String,
     /// Unified RBAC: the workloads the portal shows as active afterwards (Mde, Mdo, Mdi, Mda).
     pub active: Vec<String>,
     /// Unified RBAC: the names of the fields Defender answered with, when it
     /// shows nothing as active. For the log, so a changed answer is visible.
     pub fields: String,
+    /// ConnectEasm: the id of the other workspace that is connected.
+    pub other: String,
     /// The tenant the window was checked to be signed in to (set by the app, never by the page).
     pub tenant: String,
 }
@@ -76,6 +96,7 @@ struct Answer {
     unread: Vec<String>,
     refused: Vec<Refused>,
     fields: String,
+    other: String,
     /// The script stopped: Defender's HTTP status, or the page's own error.
     status: u16,
     error: String,
@@ -153,23 +174,58 @@ fn said(action: &Action, answer: &Answer) -> String {
             lines.push("Microsoft Sentinel is activated per workspace in Workload settings.".to_owned());
             lines.join(" ")
         }
+        Action::ConnectEasm(easm) => {
+            let name = &easm.name;
+            match (answer.ok, answer.changed) {
+                (true, false) => format!("Workspace {name} was already connected to Exposure Management."),
+                (true, true) => format!("Connected workspace {name} to Exposure Management. The first data can take up to 32 hours."),
+                (false, true) => format!("Exposure Management accepted the connection but does not show workspace {name} yet. Check again in a few minutes."),
+                (false, false) if !answer.other.is_empty() => "Exposure Management is connected to another Defender EASM workspace, so the app changed nothing. If nobody needs that one, connect the lab's yourself in the portal with Switch data source.".into(),
+                (false, false) => "The app could not read which workspace Exposure Management is connected to, so it changed nothing.".into(),
+            }
+        }
     }
 }
 
-/// Reads the signed-in portal's own tenant id from the top level of the
-/// portal's tenant context and the unified RBAC tenant info (never a nested
-/// id, which may name another tenant). Two different ids: no answer. Sets the title to `<probe>:<tenant id>`
-/// (empty when neither answers with a GUID) once the portal accepts calls.
+/// Reads the signed-in portal's own tenant id, each from the one place that
+/// names it: the sign-in of the portal's tenant context, and the top level of
+/// the unified RBAC tenant info and of Exposure Management's tenant record
+/// (never any other nested id, which may name another tenant). Two different
+/// ids: no answer. Once the portal accepts calls, sets the title to
+/// `<probe>:<tenant id>|<facts>`: the id is empty when nothing named it, the
+/// facts are each answer's status and field names, never values.
 fn readiness_probe(probe: &str) -> String {
+    READINESS.replace("PROBE", &format!("{probe:?}"))
+}
+
+const READINESS: &str = r#"(async()=>{try{
+const h={'X-XSRF-TOKEN':decodeURIComponent((document.cookie.match(/(?:^|; )XSRF-TOKEN=([^;]+)/)||[])[1]||''),'Accept':'application/json'};
+const r=await fetch('/apiproxy/mtp/responseApiPortal/onboarding/intune/status',{credentials:'include',headers:h});if(!r.ok)return;
+const guid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;const ids=new Set();const facts=[];
+const plain=v=>v!==null&&typeof v==='object'&&!Array.isArray(v);
+const find=v=>{if(plain(v))for(const[k,x]of Object.entries(v))if(/^(tenantid|tid|aadtenantid)$/i.test(k)&&typeof x==='string'&&guid.test(x))ids.add(x.toLowerCase());};
+const signIn=v=>plain(v)?Object.entries(v).filter(([k])=>/^authinfo$/i.test(k)).map(([,x])=>x)[0]:null;
+await Promise.all([['TenantContext','/apiproxy/mtp/sccManagement/mgmt/TenantContext?realTime=true'],['tenantinfo','/apiproxy/mtp/urbacConfiguration/gw/unifiedrbac/configuration/tenantinfo/?api-version=1.0'],['tenants','/apiproxy/mtp/posture/oversight/tenants?warmCache=true&refreshCache=true']].map(async([name,path])=>{
+try{const x=await fetch(path,{credentials:'include',headers:h,signal:AbortSignal.timeout(15000)});let seen='';if(x.ok){const v=await x.json();find(v);if(name==='TenantContext')find(signIn(v));seen=' '+(plain(v)?Object.keys(v).slice(0,10).join(','):typeof v);}facts.push(name+' '+x.status+seen);}catch(_){facts.push(name+' no answer');}}));
+facts.sort();document.title=PROBE+':'+(ids.size===1?[...ids][0]:'')+'|'+(ids.size>1?'different tenants; ':'')+facts.join('; ').slice(0,600);}catch(_){}})();"#;
+
+/// What the portal's page says while the app works in it: after the sign-in it
+/// looks like any Defender page, and closing it stops the app. Raw strings: not
+/// texts the app's own window lists.
+fn leave_open(lang: Option<&str>) -> &'static str {
+    match lang {
+        Some("ko") => r"Microsoft ME7 Lab Hydrator가 이 창에서 작업하고 있습니다. 창을 닫지 말고 그대로 두세요. 끝나면 앱이 창을 닫습니다.",
+        Some("ja") => r"Microsoft ME7 Lab Hydrator がこのウィンドウで作業しています。閉じずにそのままお待ちください。終わるとアプリがウィンドウを閉じます。",
+        _ => r"Microsoft ME7 Lab Hydrator is working in this window. Leave it open: the app closes it when it is done.",
+    }
+}
+
+/// Puts `text` across the bottom of the page, once. Clicks go through it.
+fn banner(text: &str) -> String {
     format!(
-        r#"(async()=>{{try{{
-const h={{'X-XSRF-TOKEN':decodeURIComponent((document.cookie.match(/(?:^|; )XSRF-TOKEN=([^;]+)/)||[])[1]||''),'Accept':'application/json'}};
-const r=await fetch('/apiproxy/mtp/responseApiPortal/onboarding/intune/status',{{credentials:'include',headers:h}});if(!r.ok)return;
-const guid=/^[0-9a-f]{{8}}-[0-9a-f]{{4}}-[0-9a-f]{{4}}-[0-9a-f]{{4}}-[0-9a-f]{{12}}$/i;const ids=new Set();
-const find=v=>{{if(v===null||typeof v!=='object'||Array.isArray(v))return;for(const[k,x]of Object.entries(v)){{if(/^(tenantid|tid|aadtenantid)$/i.test(k)&&typeof x==='string'&&guid.test(x))ids.add(x.toLowerCase());}}}};
-for(const p of['/apiproxy/mtp/sccManagement/mgmt/TenantContext?realTime=true','/apiproxy/mtp/urbacConfiguration/gw/unifiedrbac/configuration/tenantinfo/?api-version=1.0']){{try{{const x=await fetch(p,{{credentials:'include',headers:h}});if(x.ok)find(await x.json());}}catch(_){{}}}}
-const tid=ids.size===1?[...ids][0]:'';
-document.title={probe:?}+':'+tid;}}catch(_){{}}}})();"#
+        r##"(()=>{{try{{if(document.getElementById('me7-working'))return;const b=document.createElement('div');b.id='me7-working';b.setAttribute('role','status');b.textContent={text:?};
+Object.assign(b.style,{{position:'fixed',left:'0',right:'0',bottom:'0',zIndex:'2147483647',padding:'14px 20px',background:'#1f3a8a',color:'#ffffff',font:'600 15px "Segoe UI",sans-serif',textAlign:'center',pointerEvents:'none'}});
+document.documentElement.appendChild(b);}}catch(_){{}}}})();"##
     )
 }
 
@@ -252,8 +308,34 @@ const URBAC_SCRIPT: &str = r#"
   return { ok: active.length > 0, changed: activated.length > 0, active, activated, unread, refused, fields: active.length ? "" : keys(info) };
 "#;
 
-pub fn script(id: &str, action: &Action) -> String {
+/// Defender EASM in Exposure Management, as the portal's Connect does it (seen
+/// in the portal's own requests, 2026-12-28). `easm` holds the lab's workspace.
+/// An answer that does not name this tenant is not understood: nothing is changed then.
+const EASM_SCRIPT: &str = r#"
+  const BASE = "/apiproxy/mtp/posture/oversight";
+  const same = (a, b) => String(a || "").toLowerCase() === String(b || "").toLowerCase();
+  const read = () => __call("GET", BASE + "/tenants?warmCache=true&refreshCache=true");
+  const connected = answer => String((answer.easmData && answer.easmData.vendorId) || "");
+  const before = await read();
+  if (!before || typeof before !== "object" || !same(before.tenantId, easm.tenant)) return { ok: false, changed: false, fields: Object.keys(Object(before)).slice(0, 12).join(", ") };
+  const now = connected(before);
+  if (same(now, easm.id)) return { ok: true, changed: false };
+  if (now && !same(now, easm.replace)) return { ok: false, changed: false, other: now.slice(0, 300) };
+  await __call("POST", BASE + "/easm/resourceId", { vendorId: easm.id, vendorName: easm.name, onboardingDate: new Date().toISOString(), isPremium: true });
+  for (let i = 0; i < 12; i++) {
+    if (same(connected((await read()) || {}), easm.id)) return { ok: true, changed: true };
+    await new Promise(r => setTimeout(r, 5000));
+  }
+  return { ok: false, changed: true };
+"#;
+
+/// `tenant`: the lab's tenant id, for a script that reads the tenant's own record.
+pub fn script(id: &str, tenant: &str, action: &Action) -> String {
     let body = match action {
+        Action::ConnectEasm(easm) => {
+            let params = json!({ "id": easm.id, "name": easm.name, "replace": easm.replace, "tenant": tenant });
+            format!("\n  const easm = {params};{EASM_SCRIPT}")
+        }
         Action::IntuneConnection => r#"
   const status = async () => (await __call("GET", "/apiproxy/mtp/responseApiPortal/onboarding/intune/status")) === 1;
   if (await status()) return { ok: true, changed: false };
@@ -326,7 +408,7 @@ pub fn close(app: &tauri::AppHandle) {
 /// Run one action in the app's Defender window, signing in first if needed.
 /// `tenant` is the lab's tenant id (a GUID); the action runs only after the
 /// portal itself reports that same tenant.
-pub async fn run(app: &tauri::AppHandle, tenant: &str, action: Action) -> Result<Outcome, String> {
+pub async fn run(app: &tauri::AppHandle, tenant: &str, action: Action, log: &(dyn Fn(&str) + Sync)) -> Result<Outcome, String> {
     // Never act in a window signed in to another lab's tenant.
     if *WINDOW_TENANT.lock().unwrap_or_else(std::sync::PoisonError::into_inner) != tenant {
         close(app);
@@ -337,7 +419,7 @@ pub async fn run(app: &tauri::AppHandle, tenant: &str, action: Action) -> Result
             *WINDOW_TENANT.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = tenant.to_owned();
             let url = format!("{ORIGIN}/homepage?tid={}", urlencoding(tenant));
             WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::External(url.parse().map_err(|_| "Bad portal address.")?))
-                .title("Microsoft Defender — sign in once; Microsoft ME7 Lab Hydrator makes this one change")
+                .title("Microsoft Defender — sign in, then leave this window open; Microsoft ME7 Lab Hydrator closes it")
                 .inner_size(1100.0, 780.0)
                 // No cookies kept on disk: the sign-in ends with the window.
                 .incognito(true)
@@ -355,19 +437,30 @@ pub async fn run(app: &tauri::AppHandle, tenant: &str, action: Action) -> Result
     let deadline = tokio::time::Instant::now() + SIGN_IN_TIMEOUT;
     // One marker for every round, so a slow portal's late answer still counts.
     let probe = format!("{READY_PREFIX}{}", uuid::Uuid::new_v4().simple());
+    let working = banner(leave_open(crate::window_language().as_deref()));
+    let mut unnamed: Option<tokio::time::Instant> = None;
     let signed_in_to;
     loop {
         let on_portal = window.url().ok().is_some_and(|u| u.origin().ascii_serialization() == ORIGIN && !u.path().starts_with("/login"));
         if on_portal {
+            let _ = window.eval(&working);
             let _ = window.eval(readiness_probe(&probe));
             tokio::time::sleep(Duration::from_secs(3)).await;
-            if let Some(seen) = answer_to(&format!("{probe}:")) {
-                signed_in_to = seen;
-                break;
+            if let Some(answer) = answer_to(&format!("{probe}:")) {
+                let (seen, facts) = answer.split_once('|').unwrap_or((&answer, ""));
+                let since = *unnamed.get_or_insert_with(tokio::time::Instant::now);
+                if !seen.is_empty() || since.elapsed() >= TENANT_TIMEOUT {
+                    if seen.is_empty() {
+                        // Names only, never values: they show when Microsoft changed an answer.
+                        log(&format!(r"defender tenant answers: {facts}"));
+                    }
+                    signed_in_to = seen.to_owned();
+                    break;
+                }
             }
         }
         if app.get_webview_window(WINDOW).is_none() {
-            return Err("You closed the Defender window, so the app changed nothing. Choose Do it for me to try again, or do the step by hand with the steps below.".into());
+            return Err("You closed the Defender window, so the app changed nothing. To try again, choose Do it for me, sign in and leave the window open until the app closes it. Or do the step by hand with the steps below.".into());
         }
         if tokio::time::Instant::now() > deadline {
             return Err("Sign in to Microsoft Defender in the window the app opened within 5 minutes, then choose Do it for me again.".into());
@@ -384,14 +477,14 @@ pub async fn run(app: &tauri::AppHandle, tenant: &str, action: Action) -> Result
         });
     }
     let id = uuid::Uuid::new_v4().simple().to_string();
-    window.eval(script(&id, &action)).map_err(|e| format!("Could not run the portal action: {e}"))?;
+    window.eval(script(&id, tenant, &action)).map_err(|e| format!("Could not run the portal action: {e}"))?;
     let marker = format!("{RESULT_PREFIX}{id}:");
     let deadline = tokio::time::Instant::now() + ACTION_TIMEOUT;
     loop {
         if let Some(raw) = answer_to(&marker) {
             let answer: Answer = serde_json::from_str(&raw).map_err(|_| "The portal returned an unreadable answer.".to_string())?;
             let _ = window.hide();
-            return Ok(Outcome { ok: answer.ok, message: said(&action, &answer), active: answer.active, fields: answer.fields, tenant: signed_in_to });
+            return Ok(Outcome { ok: answer.ok, changed: answer.changed, message: said(&action, &answer), active: answer.active, fields: answer.fields, other: answer.other, tenant: signed_in_to });
         }
         if app.get_webview_window(WINDOW).is_none() {
             return Err(format!("The Defender window was closed before it reported back, {UNSURE}"));
@@ -464,8 +557,9 @@ mod tests {
     #[test]
     fn scripts_reply_through_the_title_and_never_reveal_the_session() {
         let ws = Workspace { name: "law\"x".into(), customer_id: "c1".into(), subscription_id: "s".into(), resource_group: "r".into(), region: "eastus2".into() };
-        for action in [Action::IntuneConnection, Action::ConnectWorkspace(ws), Action::UnifiedRbac] {
-            let s = script("abc", &action);
+        let easm = EasmWorkspace { id: "s/r/law\"x/eastus".into(), name: "law\"x".into(), replace: None };
+        for action in [Action::IntuneConnection, Action::ConnectWorkspace(ws), Action::UnifiedRbac, Action::ConnectEasm(easm)] {
+            let s = script("abc", "t1", &action);
             assert!(s.contains("__reply(\"abc\""));
             // Values are JSON-encoded, so a name cannot break out of the script.
             assert!(!s.contains("law\"x\""));
@@ -476,7 +570,7 @@ mod tests {
 
     #[test]
     fn unified_rbac_imports_existing_roles_before_it_activates_and_turns_nothing_off() {
-        let s = script("id", &Action::UnifiedRbac);
+        let s = script("id", "t1", &Action::UnifiedRbac);
         let import = s.find("/migration/importedRoleDefinitions/\", body").expect("imports roles");
         let enable = s.find("/enablement/?workload=\" + code").expect("activates each workload");
         assert!(import < enable);
@@ -491,7 +585,7 @@ mod tests {
 
     #[test]
     fn a_second_workspace_never_replaces_an_existing_primary() {
-        let s = script("id", &Action::ConnectWorkspace(Workspace { name: "w".into(), customer_id: "c".into(), subscription_id: "s".into(), resource_group: "r".into(), region: "x".into() }));
+        let s = script("id", "t1", &Action::ConnectWorkspace(Workspace { name: "w".into(), customer_id: "c".into(), subscription_id: "s".into(), resource_group: "r".into(), region: "x".into() }));
         assert!(s.contains(r#"before.some(w => w.workspaceType === "Primary") ? "Secondary" : "Primary""#));
         assert!(s.contains("workspacesToDisconnect: []"));
     }
@@ -510,8 +604,9 @@ mod sentences {
     #[test]
     fn the_app_makes_the_sentences() {
         let ws = || Action::ConnectWorkspace(Workspace { name: "law-me7lab-1".into(), customer_id: "c".into(), subscription_id: "s".into(), resource_group: "r".into(), region: "x".into() });
-        for action in [Action::IntuneConnection, ws(), Action::UnifiedRbac] {
-            assert!(!script("a", &action).contains("message:"), "{action:?}");
+        let easm = || Action::ConnectEasm(EasmWorkspace { id: "s/r/easmme7lab1/eastus".into(), name: "easmme7lab1".into(), replace: None });
+        for action in [Action::IntuneConnection, ws(), Action::UnifiedRbac, easm()] {
+            assert!(!script("a", "t1", &action).contains("message:"), "{action:?}");
         }
         for (action, reply, says) in [
             (Action::IntuneConnection, json!({"ok": true, "changed": false}), "Microsoft Intune connection was already on."),
@@ -521,8 +616,66 @@ mod sentences {
             (ws(), json!({"ok": false, "status": 403, "error": "HTTP 403"}), "Defender did not make the change. Defender answered with HTTP 403."),
             (Action::IntuneConnection, json!({"ok": false, "status": 0, "error": "Failed to fetch"}), "Defender did not make the change. The page reported this error: Failed to fetch."),
             (Action::UnifiedRbac, json!({"ok": false, "activated": ["Mde"], "fields": "a, b"}), "Defender accepted the change but shows no workload as active yet. Check Workload settings in a few minutes. Microsoft Sentinel is activated per workspace in Workload settings."),
+            (easm(), json!({"ok": true, "changed": false}), "Workspace easmme7lab1 was already connected to Exposure Management."),
+            (easm(), json!({"ok": false, "changed": true}), "Exposure Management accepted the connection but does not show workspace easmme7lab1 yet. Check again in a few minutes."),
+            (easm(), json!({"ok": false, "changed": false, "fields": "a"}), "The app could not read which workspace Exposure Management is connected to, so it changed nothing."),
         ] {
             assert_eq!(said(&action, &answer(reply)), says);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tenant_named_by_the_portal {
+    use super::readiness_probe;
+
+    const LAB: &str = "11111111-1111-4111-8111-111111111111";
+    const OTHER: &str = "22222222-2222-4222-8222-222222222222";
+
+    /// The title the probe sets when the portal gives these answers (null: refused).
+    fn title(context: &str, info: &str, tenants: &str) -> Option<String> {
+        let harness = format!(
+            r#"const document = {{ cookie: "", title: "" }};
+const answer = v => ({{ ok: v !== null, status: v === null ? 403 : 200, json: async () => v }});
+const fetch = async p => p.includes("intune/status") ? answer(1) : p.includes("TenantContext") ? answer({context}) : p.includes("tenantinfo") ? answer({info}) : answer({tenants});
+{} setTimeout(() => {{ console.log(document.title); process.exit(0); }}, 200);"#,
+            readiness_probe("P")
+        );
+        let out = std::process::Command::new("node").arg("-e").arg(harness).output().ok()?;
+        Some(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+    }
+
+    #[test]
+    fn it_is_read_from_the_sign_in_and_the_tenants_own_records_only() {
+        let context = format!(r#"{{ OrgId: "x", AuthInfo: {{ TenantId: "{LAB}", UserName: "someone" }} }}"#);
+        let Some(seen) = title(&context, "{ workloads: [] }", "null") else { return };
+        // Field names and statuses beside the id, no values.
+        assert_eq!(seen, format!("P:{LAB}|TenantContext 200 OrgId,AuthInfo; tenantinfo 200 workloads; tenants 403"));
+        let tenants = format!(r#"{{ orgId: "x", tenantId: "{LAB}" }}"#);
+        assert!(title("null", "null", &tenants).unwrap().starts_with(&format!("P:{LAB}|")));
+        // Another tenant named elsewhere in the answer does not count.
+        let nested = format!(r#"{{ partner: {{ tenantId: "{OTHER}" }} }}"#);
+        assert!(title(&nested, "null", "null").unwrap().starts_with("P:|"));
+        // Two different tenants: none.
+        let other = format!(r#"{{ tenantId: "{OTHER}" }}"#);
+        assert!(title(&context, "null", &other).unwrap().starts_with("P:|different tenants; "));
+    }
+}
+
+#[cfg(test)]
+mod working_banner {
+    use super::{banner, leave_open};
+
+    /// Added once, however often the app looks at the page, in the window's language.
+    #[test]
+    fn the_page_says_once_to_leave_the_window_open() {
+        let texts: std::collections::HashSet<_> = [None, Some("ko"), Some("ja")].into_iter().map(leave_open).collect();
+        assert_eq!(texts.len(), 3);
+        for text in texts {
+            let twice = banner(text).repeat(2);
+            let harness = format!("const added = []; const document = {{ getElementById: id => added.find(b => b.id === id) || null, createElement: () => ({{ style: {{}}, setAttribute() {{}} }}), documentElement: {{ appendChild: b => added.push(b) }} }}; {twice} console.log(added.map(b => b.textContent).join('|'));");
+            let Ok(out) = std::process::Command::new("node").arg("-e").arg(harness).output() else { return };
+            assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), text);
         }
     }
 }
@@ -595,11 +748,53 @@ const setTimeout = f => f();
 }
 
 #[cfg(test)]
+mod easm_behaviour {
+    use super::EASM_SCRIPT;
+
+    /// Runs the script in node against a fake portal: what the tenant's record
+    /// holds, and which workspace may be replaced. None when node is not installed.
+    fn run(record: &str, replace: &str) -> Option<String> {
+        let harness = format!(
+            r#"
+const easm = {{ id: "s/rg/mine/eastus", name: "mine", replace: {replace}, tenant: "t1" }};
+let record = {record}; const calls = [];
+const __call = async (m, p, b) => {{ calls.push(m + " " + p); if (m === "POST") record = {{ tenantId: "t1", easmData: b }}; return record; }};
+const setTimeout = f => f();
+(async () => {{ {EASM_SCRIPT} }})().then(r => console.log(JSON.stringify({{ r, calls, record }})));
+"#
+        );
+        let out = std::process::Command::new("node").arg("-e").arg(harness).output().ok()?;
+        Some(String::from_utf8_lossy(&out.stdout).into_owned())
+    }
+
+    #[test]
+    fn the_labs_workspace_is_connected_once_and_no_other_is_replaced_unasked() {
+        let Some(out) = run(r#"{ tenantId: "T1", easmData: null }"#, "null") else { return };
+        assert!(out.contains(r#""ok":true,"changed":true"#) && out.contains(r#"POST /apiproxy/mtp/posture/oversight/easm/resourceId"#), "{out}");
+        assert!(out.contains(r#""vendorId":"s/rg/mine/eastus","vendorName":"mine","onboardingDate":"#), "{out}");
+        let already = run(r#"{ tenantId: "t1", easmData: { vendorId: "S/RG/mine/eastus" } }"#, "null").unwrap();
+        assert!(already.contains(r#""ok":true,"changed":false"#) && !already.contains("POST"), "{already}");
+        let other = r#"{ tenantId: "t1", easmData: { vendorId: "s/rg/other/eastus" } }"#;
+        let kept = run(other, "null").unwrap();
+        assert!(kept.contains(r#""other":"s/rg/other/eastus""#) && !kept.contains("POST"), "{kept}");
+        assert!(run(other, r#""s/rg/other/eastus""#).unwrap().contains(r#""ok":true,"changed":true"#));
+    }
+
+    #[test]
+    fn an_answer_about_no_or_another_tenant_changes_nothing() {
+        for record in ["null", "\"sign in\"", "{ value: [] }", r#"{ tenantId: "t2", easmData: null }"#] {
+            let Some(out) = run(record, "null") else { return };
+            assert!(out.contains(r#""ok":false,"changed":false"#) && !out.contains("POST"), "{record}: {out}");
+        }
+    }
+}
+
+#[cfg(test)]
 #[test]
 #[ignore = "writes the scripts to ME7_SCRIPT_DIR for a manual check in a signed-in page"]
 fn dump_scripts() {
     let dir = std::env::var("ME7_SCRIPT_DIR").unwrap();
     let ws = Workspace { name: "law-e7lab-abc123".into(), customer_id: "00000000-0000-0000-0000-000000000001".into(), subscription_id: "00000000-0000-0000-0000-000000000002".into(), resource_group: "rg-e7lab-abc123".into(), region: "eastus2".into() };
-    std::fs::write(format!("{dir}/intune.js"), script("t1", &Action::IntuneConnection)).unwrap();
-    std::fs::write(format!("{dir}/connect.js"), script("t2", &Action::ConnectWorkspace(ws))).unwrap();
+    std::fs::write(format!("{dir}/intune.js"), script("t1", "tenant-1", &Action::IntuneConnection)).unwrap();
+    std::fs::write(format!("{dir}/connect.js"), script("t2", "tenant-1", &Action::ConnectWorkspace(ws))).unwrap();
 }

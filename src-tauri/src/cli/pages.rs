@@ -240,9 +240,12 @@ pub(super) async fn scenario_alerts(state: &AppState, id: String) -> Result<(), 
     Ok(())
 }
 
-/// `cli hunting`: Defender hunting's cases, with their queries and answers.
+/// `cli hunting`: Defender hunting's cases, with their queries and answers,
+/// and what connects Defender EASM to Exposure Management.
 pub(super) fn hunting(state: &AppState, id: String) -> Result<(), String> {
-    for line in engine::hunting_cases::lines(&crate::hunting_cases_for(state, &id)?) {
+    let view = crate::scenario_view_for(state, &id)?;
+    let connect = view.easm.as_ref().map(engine::exposure_graph::lines).unwrap_or_default();
+    for line in connect.into_iter().chain(engine::hunting_cases::lines(&view.hunting)) {
         println!("{line}");
     }
     Ok(())

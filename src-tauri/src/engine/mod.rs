@@ -51,7 +51,10 @@ pub mod dns;
 pub mod foundry;
 pub mod governance;
 pub mod easm;
+pub mod easm_seeds;
+pub mod lab_domain;
 pub mod exposure;
+pub mod exposure_graph;
 pub mod ownership;
 pub mod perception_mcp;
 pub mod juice;
@@ -164,9 +167,14 @@ impl From<&str> for OtherLab {
     }
 }
 
+/// The lab's own resource group.
+pub fn resource_group_name(lab_id: &str) -> String {
+    naming::named(lab_id, format!("rg-me7lab-{lab_id}"))
+}
+
 impl LabContext {
     pub fn resource_group(&self) -> String {
-        naming::named(&self.lab_id, format!("rg-me7lab-{}", self.lab_id))
+        resource_group_name(&self.lab_id)
     }
 
     pub fn rg_url(&self) -> String {
@@ -297,6 +305,16 @@ pub struct LabOptions {
     /// against a threat by itself on a new threat article (1.0.60).
     #[serde(default)]
     pub threat_articles: bool,
+    /// A domain only the lab uses, which Defender EASM gets whole (1.0.80);
+    /// empty: none.
+    #[serde(default)]
+    pub lab_domain: String,
+    /// The contact email address its registration (WHOIS) shows; empty: not given.
+    #[serde(default)]
+    pub lab_domain_email: String,
+    /// The organization its registration shows; empty: not given.
+    #[serde(default)]
+    pub lab_domain_org: String,
     /// The default domain of a tenant that looks like a production one and in
     /// which you chose to go on (1.0.52). Empty: not asked, or not answered.
     #[serde(default)]
@@ -588,7 +606,7 @@ pub trait Step: Send + Sync {
         None
     }
     /// The portal clicks for this step, given what the plan's read found.
-    fn guide(&self, _found: &Inspection) -> Vec<guides::GuideItem> {
+    fn guide(&self, _lab: &LabContext, _found: &Inspection) -> Vec<guides::GuideItem> {
         guides::for_step(self.info().id)
     }
     /// DNS records the user adds for this step, with what public DNS shows now.

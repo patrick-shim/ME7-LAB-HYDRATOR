@@ -445,6 +445,7 @@ button.jn-hit:hover .jn-node { transform: translateY(-2px); }
 .turn-why { display: flex; gap: 8px; align-items: flex-start; font-size: 13.5px; }
 .turn-why .glyph { color: var(--turn); margin-top: 2px; }
 .turn-primary { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.turn-waits { font-size: 12.5px; color: var(--muted); }
 .turn-manual > strong { font-size: 13.5px; }
 .turn-manual summary { cursor: pointer; font-weight: 600; font-size: 13px; color: var(--accent-text); }
 .guide-steps { margin: 10px 0 0; padding-left: 22px; display: flex; flex-direction: column; gap: 10px; }
@@ -1072,6 +1073,26 @@ button.tree-playbook:hover { text-decoration: underline; }
 .exposure-row .chip { white-space: nowrap; }
 .exposure-row .chip.run { justify-self: start; white-space: normal; border-radius: 13px; line-height: 1.35; }
 .exposure-run.bad { color: var(--turn); }
+/* Where each host comes from: made by Hydrate, or found by EASM. */
+.chip.src-easm, .practice-row .chip.src-easm { color: var(--easm); border-color: color-mix(in srgb, var(--easm) 50%, var(--line)); background: color-mix(in srgb, var(--easm) 12%, transparent); }
+.chip.src-hydrate { color: var(--accent-text); border-color: color-mix(in srgb, var(--accent) 40%, var(--line)); }
+.chip.src-wait { border-style: dashed; }
+.src-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.src-chips .chip, .src-path .chip, .src-read .chip { padding: 1px 8px; }
+.src-legend { display: grid; gap: 7px; margin: 4px 0; padding: 12px 14px; border: 1px solid var(--line-soft); border-radius: 12px; font-size: 13px; }
+.src-legend div, .src-path li { display: grid; grid-template-columns: 130px 1fr; gap: 10px; align-items: start; }
+.src-legend .chip, .src-path li > .chip { justify-self: start; white-space: nowrap; }
+.src-legend div > span:last-child { color: var(--muted); }
+.src-path { grid-column: 1 / -1; font-size: 13px; }
+.src-path summary { display: inline-flex; align-items: center; gap: 4px; color: var(--accent-text); cursor: pointer; list-style: none; }
+.src-path summary::-webkit-details-marker { display: none; }
+.src-path[open] summary .glyph { transform: rotate(90deg); }
+.src-path ol { list-style: none; margin: 8px 0 2px; padding: 0; display: grid; gap: 6px; }
+.src-read { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 5px; color: var(--text); }
+.easm-seeds { margin-top: 18px; padding-top: 16px; border-top: 1px solid var(--line); }
+.easm-seeds h3 { margin: 0; font-size: 15px; }
+.seed-names { display: block; overflow-wrap: anywhere; color: var(--text); }
+.easm-seeds .practice-row { padding: 12px 0; }
 .owner-steps { margin: 4px 0 14px; padding: 16px 18px; border: 1px solid var(--line); border-radius: 12px; background: var(--input); font-size: 13px; }
 .owner-steps h3 { margin: 0; font-size: 15px; overflow-wrap: anywhere; }
 .owner-steps p { margin: 4px 0 0; max-width: 78ch; }

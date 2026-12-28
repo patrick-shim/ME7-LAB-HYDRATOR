@@ -342,7 +342,7 @@ impl Step for PerceptionReady {
         Some(not_ready(changes))
     }
 
-    fn guide(&self, found: &Inspection) -> Vec<super::guides::GuideItem> {
+    fn guide(&self, _lab: &super::LabContext, found: &Inspection) -> Vec<super::guides::GuideItem> {
         let Inspection::Needed { changes } = found else { return Vec::new() };
         super::guides::for_findings(self.info().id, changes)
     }

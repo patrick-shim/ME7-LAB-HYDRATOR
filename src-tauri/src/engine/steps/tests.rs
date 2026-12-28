@@ -36,7 +36,7 @@ fn catalog_dependencies_point_backwards() {
 fn the_steps_that_wait_come_last_and_what_they_wait_for_starts_early() {
     let ids: Vec<_> = catalog().iter().map(|s| s.info().id).collect();
     let at = |id: &str| ids.iter().position(|i| *i == id).unwrap();
-    assert_eq!(&ids[ids.len() - 6..], &["local-agents", "scenario-signals", "juice-waf-domain", "easm-discovery", "identity-sensor", "identity-signals"]);
+    assert_eq!(&ids[ids.len() - 8..], &["local-agents", "scenario-signals", "juice-waf-domain", "easm-discovery", "easm-ip-block", "easm-lab-domain", "identity-sensor", "identity-signals"]);
     // The DNS records are asked for before the long steps, and the servers
     // are built before them too: both then have the time those steps take.
     for asked in ["juice-dns", "juice-waf-dns", "targets-dns"] {

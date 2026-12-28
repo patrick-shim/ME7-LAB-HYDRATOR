@@ -9,31 +9,32 @@ import { Part, PracticeHeading, Row, StateChip, type PracticeProps } from "../co
 import { ProductChip } from "../components/SignalItems";
 import { useScenario } from "../lab-reads";
 import { recall, remember } from "../remembered";
+import { EasmConnectionRow, type EasmData } from "./EasmConnection";
 import type { PracticeState } from "./states";
 import type { CaseRecords, HuntingCase, HuntingQuery, ScenarioView } from "../types";
 
 /** Try the lab > Defender hunting: cases to work on as a SOC analyst, with KQL queries over the lab's own signals. */
-export function HuntingPage({ lab, signedIn, operation, locked, why, onConnect, onSignals, onIdentity, onPlaybook, onError }: PracticeProps & {
+export function HuntingPage({ lab, signedIn, operation, locked, why, onConnect, onOptions, onHydrate, onSignals, onIdentity, onPlaybook, onError }: PracticeProps & {
   onSignals: () => void; onIdentity: () => void;
   /** Opens Perception playbooks at this playbook. */
   onPlaybook: (name: string) => void;
 }) {
   const { view, problem, read } = useScenario(lab, operation);
   return <>
-    <PracticeHeading practice="hunting" text={t("Follow the lab's own signals as a security analyst does: read what happened, run the KQL queries in Defender, answer the questions, then compare.")} />
+    <PracticeHeading practice="hunting" text={t("Work with the lab's own data as a security analyst does: read what happened, run the KQL queries in Defender, answer the questions, then compare.")} />
     {!signedIn && <NeedSignIn onGo={onConnect} />}
     {problem && <ReadProblem text={tx(problem)} onAgain={() => void read()} />}
     {!view && !problem && <div className="empty-state working-now"><Icon name="refresh" size={30} spin /><span>{t("Reading the lab's record…")}</span></div>}
-    {view && <HuntingPractice labId={lab.labId} view={view} locked={locked} why={why} onSignals={onSignals} onIdentity={onIdentity} onPlaybook={onPlaybook} onError={onError} />}
+    {view && <HuntingPractice labId={lab.labId} view={view} locked={locked} why={why} onOptions={onOptions} onHydrate={onHydrate} onSignals={onSignals} onIdentity={onIdentity} onPlaybook={onPlaybook} onError={onError} />}
   </>;
 }
 
-/** The numbers of the cases a page's signals are for, such as "1, 2, 3". */
-const numbers = (cases: HuntingCase[], page: "signals" | "identity") => cases.flatMap((item, at) => item.signals.includes(page) ? [at + 1] : []).join(", ");
+/** The numbers of the cases that need a page's signals or Defender EASM, such as "1, 2, 3". */
+const numbers = (cases: HuntingCase[], page: HuntingCase["signals"][number]) => cases.flatMap((item, at) => item.signals.includes(page) ? [at + 1] : []).join(", ");
 
-export function HuntingPractice({ labId, view, locked, why, onSignals, onIdentity, onPlaybook, onError, first = null }: {
+export function HuntingPractice({ labId, view, locked, why, onOptions, onHydrate, onSignals, onIdentity, onPlaybook, onError, first = null }: {
   labId: string; view: ScenarioView; locked: boolean; why?: string;
-  onSignals: () => void; onIdentity: () => void; onPlaybook: (name: string) => void; onError: (value: unknown) => void;
+  onOptions: () => void; onHydrate: () => void; onSignals: () => void; onIdentity: () => void; onPlaybook: (name: string) => void; onError: (value: unknown) => void;
   /** The case that is open at first. */
   first?: string | null;
 }) {
@@ -51,6 +52,7 @@ export function HuntingPractice({ labId, view, locked, why, onSignals, onIdentit
     <Part name="ready">
       <SignalsRow title={t("Threat signals")} off={!view.chosen} sentAt={view.signalsAt} cases={numbers(cases, "signals")} label={t("Open Threat signals")} onOpen={onSignals} />
       <SignalsRow title={t("Active Directory signals")} off={!view.identity} sentAt={view.identity?.signalsAt ?? null} cases={numbers(cases, "identity")} label={t("Open Active Directory")} onOpen={onIdentity} />
+      {view.easm !== undefined && <EasmConnectionRow easm={view.easm} data={easmData(cases, records)} cases={numbers(cases, "easm")} onOptions={onOptions} onHydrate={onHydrate} />}
       <RecordsCheck cases={cases} labId={labId} records={records} onRecords={setRecords} disabled={locked} why={why} />
     </Part>
     <Part name="try">
@@ -69,6 +71,14 @@ export function HuntingPractice({ labId, view, locked, why, onSignals, onIdentit
       </Row>
     </Part>
   </>;
+}
+
+/** Whether the case about EASM found something in the last check; not known when Defender did not answer it. */
+function easmData(cases: HuntingCase[], records: CaseRecords[] | null): EasmData {
+  const id = cases.find(item => item.signals.includes("easm"))?.id;
+  const found = records?.find(item => item.id === id);
+  if (!found || found.queries[0]?.problem) return "unknown";
+  return foundRows(found) > 0 ? "there" : "none";
 }
 
 /** Whether one page's signals were sent, which cases need them, and the way there when they were not. */
@@ -94,7 +104,7 @@ function RecordsCheck({ cases, labId, records, onRecords, disabled, why }: { cas
       <button className="button small" onClick={check} disabled={disabled || busy} title={why ?? t("Runs the cases' queries in Defender and counts what they find. Changes nothing.")}><Icon name={busy ? "refresh" : "search"} size={13} spin={busy} />{busy ? t("Checking…") : t("Check the records in Defender")}</button>
       {records && !busy && <KeyText as="span" className="field-hint" role="status">{found === cases.length
         ? t("Defender holds records for all {total} cases.", { total: cases.length })
-        : t("Defender holds records for {found} of {total} cases. New signals can take up to an hour to show.", { found, total: cases.length })}</KeyText>}
+        : t("Defender holds records for {found} of {total} cases. New signals can take up to an hour to show, new data from EASM up to 32 hours.", { found, total: cases.length })}</KeyText>}
     </div>
     {problem && <div className="notice turn" role="status"><Icon name="warning" size={17} /><KeyText as="div">{tx(problem)}</KeyText></div>}
   </div>;
@@ -113,7 +123,7 @@ function Case({ number, item, open, done, records, onOpen, onDone, onPlaybook }:
     <button className="case-head" aria-expanded={open} aria-controls={body} onClick={onOpen}>
       <span className="case-number">{done ? <Icon name="check" size={16} /> : number}{done && <span className="sr-only">{t("Finished")}</span>}</span>
       <span className="case-name"><strong>{tx(item.name)}</strong><span>{tx(item.brief)}</span></span>
-      {!item.ready && <span className="chip turn"><Icon name="hourglass" size={12} />{t("Signals not sent yet")}</span>}
+      {!item.ready && <span className="chip turn"><Icon name="hourglass" size={12} />{item.signals.includes("easm") ? t("Not built yet") : t("Signals not sent yet")}</span>}
       {item.products.map(product => <ProductChip key={product.short} short={product.short} product={product.name} />)}
       <Icon name="chevron" size={16} />
     </button>

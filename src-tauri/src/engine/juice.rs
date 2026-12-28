@@ -358,7 +358,7 @@ pub(super) async fn owner_of(ctx: &StepCtx<'_>, app: &Value, step: &str) -> Resu
 
 /// Whether a lab still has its resource group in this subscription.
 pub(super) async fn lab_group_there(api: &dyn super::Api, subscription: &str, lab_id: &str) -> Result<bool, String> {
-    let group = api.get_opt(&format!("{ARM}/subscriptions/{subscription}/resourcegroups/{}?{GROUP_API}", named(lab_id, format!("rg-me7lab-{lab_id}")))).await?;
+    let group = api.get_opt(&format!("{ARM}/subscriptions/{subscription}/resourcegroups/{}?{GROUP_API}", super::resource_group_name(lab_id))).await?;
     Ok(group.is_some_and(|g| text(&g, "/properties/provisioningState") != "Deleting"))
 }
 
@@ -836,7 +836,7 @@ impl Step for JuiceDns {
     }
 
     /// The clicks are about the records: none before there is a domain.
-    fn guide(&self, found: &Inspection) -> Vec<super::guides::GuideItem> {
+    fn guide(&self, _lab: &super::LabContext, found: &Inspection) -> Vec<super::guides::GuideItem> {
         if matches!(found, Inspection::Needed { changes } if changes.iter().any(|c| c == DOMAIN_ASK)) { Vec::new() } else { super::guides::for_step(DNS_STEP) }
     }
 

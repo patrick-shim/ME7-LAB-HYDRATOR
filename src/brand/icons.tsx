@@ -71,6 +71,7 @@ export const STEP_BRAND: Record<string, BrandName | null> = {
   "targets-network": null,
   dvwa: null,
   webgoat: null,
+  "easm-exposure": "security",
   "local-agents": "device-security-windows",
 };
 

@@ -94,6 +94,11 @@ export interface LabOptions {
   targetsLabel?: string;
   /** The one public IPv4 address the two may connect to; empty: none. */
   targetsCallback?: string;
+  /** A domain only the lab uses, which Defender EASM gets whole (1.0.80); empty: none. */
+  labDomain?: string;
+  /** The contact email address and the organization its registration (WHOIS) shows; empty: not given. */
+  labDomainEmail?: string;
+  labDomainOrg?: string;
   /** The tokens Perception shows for their host names under Approved targets. */
   dvwaToken?: string;
   webgoatToken?: string;
@@ -211,6 +216,16 @@ export interface ScenarioView {
   identity?: IdentityView | null;
   /** Defender hunting's practice cases. Missing before 1.0.75. */
   hunting?: HuntingCase[];
+  /** Whether Defender EASM is connected to Exposure Management; null when the option is off. Missing before 1.0.80. */
+  easm?: EasmConnection | null;
+}
+
+/** Whether Defender EASM's finds can reach Exposure Management (engine/exposure_graph.rs Connection). */
+export interface EasmConnection {
+  /** Hydrate made the workspace: there is something to connect. */
+  built: boolean;
+  /** Hydrate's step is done: the workspace is connected. */
+  connected: boolean;
 }
 
 /** The lab's Active Directory, watched by Defender for Identity (engine/identity.rs IdentityView). */
@@ -484,9 +499,9 @@ export interface HuntingCase {
   name: string;
   brief: string;
   products: { short: string; name: string }[];
-  /** The pages that send its signals. */
-  signals: ("signals" | "identity")[];
-  /** Whether those signals were sent. */
+  /** What it works on: the signals of a page, or what Defender EASM found. */
+  signals: ("signals" | "identity" | "easm")[];
+  /** Whether that is there: the signals were sent, or the EASM workspace is built. */
   ready: boolean;
   story: string;
   queries: HuntingQuery[];
@@ -717,6 +732,13 @@ export interface EasmDiscovery {
   hosts: { name: string; addresses: string[]; firstSeen: string }[];
   /** Confirmed but not the lab's: billed until set aside. */
   outside: { kind: string; name: string }[];
+  /** What EASM starts from now; its kinds are host, domain, ipBlock, contact and attribute (1.0.80). */
+  seeds?: { kind: string; name: string }[];
+  /** The address of the lab's IP block, once EASM confirmed it. */
+  addresses?: string[];
+  /** Network numbers (ASN) and organizations EASM read of what it found. */
+  networks?: string[];
+  organizations?: string[];
   billable?: number | null;
 }
 
@@ -724,6 +746,10 @@ export interface ExposureHost {
   host: string;
   origin: "juice" | "juice-waf" | "dvwa" | "webgoat" | "found";
   seen: boolean;
+  /** When EASM confirmed it. */
+  firstSeen?: string;
+  /** The name given to EASM that leads to it; empty while it has none. */
+  seed?: string;
   /** What the app knows of the TXT record that proves you own it (engine/ownership.rs Proof). */
   owner: "verified" | "present" | "missing" | "unchecked";
   record?: DnsRecord | null;

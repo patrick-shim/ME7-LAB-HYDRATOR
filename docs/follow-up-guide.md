@@ -38,6 +38,19 @@ The app creates the "Auto from connector" EDR policy itself, and if that is refu
 
 Microsoft Sentinel is activated for each workspace on the same **Workload settings** page; **Do it for me** activates the four Defender workloads only. The final Perception check notes when no agent of Perception has its Defender role on the lab's workspace, which means the workspace is not active in unified RBAC. If **Perception** > **Set up Perception** then shows Microsoft Sentinel as not active, activate the lab's workspace under **Workload settings**.
 
+## Defender EASM in Exposure Management
+
+With the Defender EASM option. **Do it for me** does this in the app's Defender window: it reads which workspace is connected, connects the lab's and checks that Defender shows it. The values are this lab's own, read when you choose it. The tenant has one such connection. A workspace that was deleted, such as an earlier lab's, is replaced; one that still exists is left alone, and the step says so. When the app cannot make the change, the step stays yours, with these steps and the values to copy:
+
+1. Defender portal > **Exposure management** > **Initiatives** > **External Attack Surface Protection** > **Open initiative page**.
+2. Choose **Connect data source**, then **Connect your MDEASM workspace**. If another workspace is connected and nobody needs it, choose **Switch data source** instead.
+3. Enter the four values the step shows (**Resource Name**, **Subscription ID**, **Resource Group Name**, **Region**) and choose **Connect**. *Resource Not found* means that one of them is mistyped: use the copy buttons.
+4. In the app, choose **I've done it**.
+
+It needs a Global Administrator or the Defender permission **Core security settings (manage)**.
+
+**Done when:** the page says that the workspace is connected. The first data can take up to 32 hours; [Defender hunting](guide.md#defender-hunting) says when it is there.
+
 ## Perception readiness (before the wizard)
 
 The step **Check Perception's prerequisites** reads each item and lists it as **Done**, **Missing**, **Your choice** (it costs money) or **Check yourself**. It changes nothing. Fix what is Missing, as listed below. The app then checks the step by itself: a run that is still going goes on with the steps that waited for it; after the run has ended, choose **Continue hydrating**.
@@ -100,7 +113,7 @@ In the app: the card **Connect your web apps to your domain** on the Hydrate pag
 
 The card goes in the order the work can be done, so you visit Perception twice and your DNS once.
 
-First it asks for **your domain**. Enter it at any time, also while Hydrate runs: only the steps that need the domain wait (up to 9 of 62), and the run that is going builds them once you have entered it. The card shows the address each app gets, and **Change the names** changes them. **Go on without a domain** turns off what needs one (Juice Shop behind the WAF, DVWA, WebGoat and Defender EASM); Juice Shop then opens at its Azure address.
+First it asks for **your domain**. Enter it at any time, also while Hydrate runs: only the steps that need the domain wait (up to 9 of 65), and the run that is going builds them once you have entered it. The card shows the address each app gets, and **Change the names** changes them. **Go on without a domain** turns off what needs one (Juice Shop behind the WAF, DVWA, WebGoat and Defender EASM); Juice Shop then opens at its Azure address.
 
 1. **Azure addresses.** The app gets them. While a value is missing the card says so: wait for it, and you add everything in one visit. You can fetch the codes of the next stop meanwhile.
 2. **Perception codes** (only for Perception's pen test). Choose **Open the Defender portal** and open **Perception** > **Agents** > **Web App Pen Test Agent** > **Approved targets**. For each address choose **Add**, enter it (**Copy** beside it), choose **No subdomains** and **Save**. Copy its code under **Verification token** and paste it in the card, which keeps it at once. Without the pen test, choose **Skip, I don't use the pen test**.

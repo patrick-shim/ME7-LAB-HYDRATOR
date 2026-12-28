@@ -11,6 +11,8 @@
 //! - A second group for DVWA and WebGoat, whose only seed is the name they
 //!   are under. EASM runs a group at most every 12 hours, so this one is
 //!   made when the apps are up: its first run can then find them.
+//! - Two more groups, for an IP block and a domain only the lab uses, have
+//!   steps of their own: see `easm_seeds`.
 //! - EASM may confirm more than the lab: the domain itself, or other hosts
 //!   under it. Each confirmed asset is billed, so the app sets aside
 //!   (dismisses) the domains, hosts and addresses that are not the lab's.
@@ -20,7 +22,8 @@
 use super::arm::{finish_or_again, not_chosen, register_provider, state, text, wait_ready};
 use super::juice;
 use super::juice_waf;
-use super::{Inspection, LabContext, LabOptions, Reversibility, Step, StepCtx, StepInfo, StepMode};
+use super::{easm_seeds, lab_domain};
+use super::{Inspection, LabContext, LabOptions, OrNoted, Reversibility, Step, StepCtx, StepInfo, StepMode};
 use crate::api::{Api, ApiError, Method};
 use async_trait::async_trait;
 use serde::Serialize;
@@ -28,7 +31,7 @@ use serde_json::{json, Value};
 
 pub const WORKSPACE_STEP: &str = "easm-workspace";
 pub const DISCOVERY_STEP: &str = "easm-discovery";
-const ARM_API: &str = "api-version=2023-04-01-preview";
+pub(super) const ARM_API: &str = "api-version=2023-04-01-preview";
 const DATA_API: &str = "api-version=2024-10-01-preview";
 /// The data plane's address, from the workspace (read-only in ARM).
 pub const ENDPOINT_KEY: &str = "easmEndpoint";
@@ -40,6 +43,10 @@ const WEEK_MS: u64 = 7 * 24 * 60 * 60 * 1000;
 pub const LEARN_URL: &str = "https://learn.microsoft.com/en-us/azure/external-attack-surface-management/";
 /// The kinds EASM bills (Reports > billable assets).
 const BILLED_KINDS: [&str; 3] = ["domain", "host", "ipAddress"];
+/// How EASM writes a WHOIS organization as a seed, to the letter: the one
+/// attribute it takes (its own answer, 2026-12-28).
+pub(super) const ORGANIZATION: &str = "WhoisOrganization:";
+pub(super) const NO_WORKSPACE: &str = "The Defender EASM workspace is not ready yet. Choose Continue hydrating: its step makes it first.";
 
 /// Regions that offer Defender EASM.
 const REGIONS: [&str; 14] = [
@@ -93,10 +100,10 @@ pub fn check_options(options: &LabOptions) -> Result<(), String> {
     if options.easm && !options.juice_shop {
         return Err("Defender EASM starts from the lab's own host names, so it needs Juice Shop: turn Juice Shop on too, or turn Defender EASM off.".into());
     }
-    Ok(())
+    lab_domain::check_options(options)
 }
 
-/// Every name EASM starts from: what is under one of them is the lab's.
+/// Every host name EASM starts from: what is under one of them is the lab's.
 pub fn seeds(options: &LabOptions) -> Vec<String> {
     let mut names = juice_seeds(options);
     names.extend(targets_seed(options));
@@ -226,20 +233,39 @@ impl Step for EasmWorkspace {
 
 // ---------------------------------------------------------------- discovery
 
-/// What the discovery group should look like: the lab's host names only,
-/// again every week.
-fn group_body(lab_id: &str, seeds: &[String]) -> Value {
+/// One thing a discovery starts from, as EASM names its kind: host, domain,
+/// ipBlock, contact, attribute.
+#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, serde::Deserialize)]
+pub struct Seed {
+    pub kind: String,
+    pub name: String,
+}
+
+impl Seed {
+    pub(super) fn new(kind: &str, name: impl Into<String>) -> Seed {
+        Seed { kind: kind.to_owned(), name: name.into() }
+    }
+
+    /// As people read it: an organization without EASM's word for it.
+    fn shown(&self) -> &str {
+        self.name.strip_prefix(ORGANIZATION).unwrap_or(&self.name)
+    }
+}
+
+/// What a discovery group should look like: the lab's own seeds only, again
+/// every week.
+fn group_body(lab_id: &str, seeds: &[Seed]) -> Value {
     json!({
         "description": super::naming::named(lab_id, format!("ME7 lab {lab_id}: the lab's own host names only")),
         "frequencyMilliseconds": WEEK_MS,
-        "seeds": seeds.iter().map(|host| json!({ "kind": "host", "name": host })).collect::<Vec<_>>(),
+        "seeds": seeds,
     })
 }
 
 /// One of the lab's discovery groups: EASM runs each on its own.
-struct Group {
-    name: String,
-    seeds: Vec<String>,
+pub(super) struct Group {
+    pub name: String,
+    pub seeds: Vec<Seed>,
 }
 
 /// The groups the lab should have now. The one for DVWA and WebGoat waits
@@ -247,11 +273,11 @@ struct Group {
 /// find nothing and EASM would take no other for 12 hours. Juice Shop's
 /// waits by the steps the discovery step needs.
 async fn groups(api: &dyn Api, lab: &LabContext) -> Vec<Group> {
-    let mut groups = vec![Group { name: group_name(&lab.lab_id), seeds: juice_seeds(&lab.options) }];
+    let mut groups = vec![Group { name: group_name(&lab.lab_id), seeds: juice_seeds(&lab.options).into_iter().map(|host| Seed::new("host", host)).collect() }];
     if let Some(seed) = targets_seed(&lab.options) {
         let hosts: Vec<String> = super::targets::hosts(&lab.options).into_iter().map(|(_, host)| host).collect();
         if super::targets::all_up(api, lab).await && super::dns::without_address(&hosts).await.is_empty() {
-            groups.push(Group { name: targets_group_name(&lab.lab_id), seeds: vec![seed] });
+            groups.push(Group { name: targets_group_name(&lab.lab_id), seeds: vec![Seed::new("host", seed)] });
         }
     }
     groups
@@ -259,34 +285,39 @@ async fn groups(api: &dyn Api, lab: &LabContext) -> Vec<Group> {
 
 /// What EASM did when asked to run a group.
 #[derive(Debug, PartialEq)]
-enum Asked {
+pub(super) enum Asked {
     Started,
     /// It ran less than 12 hours ago: EASM takes the next run at this time.
     NotBefore(String),
 }
 
 impl Group {
+    /// What it starts from, in words.
+    pub fn from(&self) -> String {
+        self.seeds.iter().map(Seed::shown).collect::<Vec<_>>().join(" and ")
+    }
+
     fn url(&self, base: &str) -> String {
         data_url(base, &format!("/discoGroups/{}", self.name), "")
     }
 
     /// Whether EASM has the group with these seeds.
-    async fn is_set(&self, api: &dyn Api, base: &str) -> Result<bool, String> {
+    pub async fn is_set(&self, api: &dyn Api, base: &str) -> Result<bool, String> {
         Ok(api.get_opt(&self.url(base)).await?.is_some_and(|group| group_seeds(&group) == sorted(self.seeds.clone())))
     }
 
     /// The state of its latest run; none when it never ran.
-    async fn state(&self, api: &dyn Api, base: &str) -> Result<Option<String>, String> {
+    pub async fn state(&self, api: &dyn Api, base: &str) -> Result<Option<String>, String> {
         Ok(latest_run(&runs(api, base, &self.name).await?).map(|run| text(run, "/state")))
     }
 
     /// Writes the group into the workspace, which Dehydrate removes.
-    async fn write(&self, api: &dyn Api, lab: &LabContext, base: &str) -> Result<(), String> {
+    pub async fn write(&self, api: &dyn Api, lab: &LabContext, base: &str) -> Result<(), String> {
         api.call(Method::Put, &self.url(base), Some(group_body(&lab.lab_id, &self.seeds))).await.map_err(|e| format!("Could not set up EASM's discovery group {}: {e}", self.name))?;
         Ok(())
     }
 
-    async fn run(&self, api: &dyn Api, base: &str) -> Result<Asked, String> {
+    pub async fn run(&self, api: &dyn Api, base: &str) -> Result<Asked, String> {
         match api.call(Method::Post, &data_url(base, &format!("/discoGroups/{}:run", self.name), ""), None).await {
             Ok(_) => Ok(Asked::Started),
             Err(e) => match crate::api::long_wait(&e.to_string()) {
@@ -298,30 +329,28 @@ impl Group {
 }
 
 /// What the discovery step says after asking for a run from `seeds`.
-fn asked_text(asked: &Asked, seeds: &[String]) -> String {
-    let from = seeds.join(" and ");
+pub(super) fn asked_text(asked: &Asked, from: &str) -> String {
     match asked {
         Asked::Started => format!("Defender EASM's discovery started from {from}. A first discovery can take a few hours: Web app attack and defense shows what it found."),
         Asked::NotBefore(time) => format!("Defender EASM's discovery starts from {from} from now on. It ran less than 12 hours ago, and EASM takes the next run from {time} on: choose Run discovery again on Web app attack and defense then, or leave it to the weekly run."),
     }
 }
 
-fn group_seeds(group: &Value) -> Vec<String> {
-    let mut seeds: Vec<String> = group
-        .get("seeds")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter(|s| text(s, "/kind") == "host")
-        .map(|s| text(s, "/name").to_ascii_lowercase())
-        .collect();
-    seeds.sort();
-    seeds
+/// The seeds a group in EASM has. EASM keeps names in lowercase; an
+/// organization is compared as it is written.
+fn group_seeds(group: &Value) -> Vec<Seed> {
+    let seeds = group.get("seeds").and_then(Value::as_array).into_iter().flatten();
+    sorted(seeds.map(|s| Seed::new(&text(s, "/kind"), text(s, "/name"))).collect())
 }
 
-fn sorted(mut hosts: Vec<String>) -> Vec<String> {
-    hosts.sort();
-    hosts
+fn sorted(mut seeds: Vec<Seed>) -> Vec<Seed> {
+    for seed in &mut seeds {
+        if seed.kind != "attribute" {
+            seed.name.make_ascii_lowercase();
+        }
+    }
+    seeds.sort();
+    seeds
 }
 
 /// The newest run of the discovery group.
@@ -335,6 +364,23 @@ async fn endpoint(api: &dyn Api, lab: &LabContext, recorded: Option<String>) -> 
         return Ok(Some(endpoint));
     }
     Ok(api.get_opt(&workspace_url(lab)).await?.map(|ws| text(&ws, "/properties/dataPlaneEndpoint")).filter(|e| !e.is_empty()))
+}
+
+/// The data plane's base address for a step; none while the workspace is not made.
+pub(super) async fn base(ctx: &StepCtx<'_>) -> Result<Option<String>, String> {
+    Ok(endpoint(ctx.api, ctx.lab, ctx.output(ENDPOINT_KEY)?).await?.map(|endpoint| data_base(ctx.lab, &endpoint)))
+}
+
+pub(super) async fn has_group(api: &dyn Api, base: &str, name: &str) -> Result<bool, String> {
+    Ok(api.get_opt(&data_url(base, &format!("/discoGroups/{name}"), "")).await?.is_some())
+}
+
+/// Takes a discovery group away: EASM starts from its seeds no more.
+pub(super) async fn remove_group(api: &dyn Api, base: &str, name: &str) -> Result<(), String> {
+    match api.call(Method::Delete, &data_url(base, &format!("/discoGroups/{name}"), ""), None).await {
+        Ok(_) | Err(ApiError::NotFound(_)) => Ok(()),
+        Err(e) => Err(format!("Could not remove EASM's discovery group {name}: {e}")),
+    }
 }
 
 pub struct EasmDiscovery;
@@ -368,7 +414,7 @@ impl Step for EasmDiscovery {
         let mut changes = Vec::new();
         let mut finished = true;
         for group in groups(ctx.api, ctx.lab).await {
-            let from = group.seeds.join(" and ");
+            let from = group.from();
             let state = if group.is_set(ctx.api, &base).await? { Some(group.state(ctx.api, &base).await?) } else { None };
             match state {
                 None => changes.push(format!("Start a discovery from {from}, again every week")),
@@ -378,7 +424,7 @@ impl Step for EasmDiscovery {
             }
         }
         if changes.is_empty() && finished {
-            let aside = outside_lab(ctx.api, &base, &seeds).await?;
+            let aside = outside_lab(ctx.api, &base, &Own::of(ctx.api, ctx.lab).await?).await?;
             if !aside.is_empty() {
                 changes.push(format!("Set aside {} assets EASM confirmed that are not the lab's, so they are not billed: {}", aside.len(), names(&aside)));
             }
@@ -394,7 +440,7 @@ impl Step for EasmDiscovery {
         if seeds.is_empty() {
             return Err(super::web_addresses::WAITS.into());
         }
-        let endpoint = endpoint(ctx.api, ctx.lab, ctx.output(ENDPOINT_KEY)?).await?.ok_or("The Defender EASM workspace is not ready yet. Choose Continue hydrating: its step makes it first.")?;
+        let endpoint = endpoint(ctx.api, ctx.lab, ctx.output(ENDPOINT_KEY)?).await?.ok_or(NO_WORKSPACE)?;
         let base = data_base(ctx.lab, &endpoint);
         let mut finished = true;
         let mut said = Vec::new();
@@ -405,7 +451,7 @@ impl Step for EasmDiscovery {
             }
             let state = group.state(ctx.api, &base).await?;
             if !set || matches!(state.as_deref(), None | Some("failed")) {
-                said.push(asked_text(&group.run(ctx.api, &base).await?, &group.seeds));
+                said.push(asked_text(&group.run(ctx.api, &base).await?, &group.from()));
             }
             finished &= state.as_deref() == Some("completed");
         }
@@ -413,7 +459,7 @@ impl Step for EasmDiscovery {
             return Ok(said.join(" "));
         }
         if finished {
-            let aside = outside_lab(ctx.api, &base, &seeds).await?;
+            let aside = outside_lab(ctx.api, &base, &Own::of(ctx.api, ctx.lab).await?).await?;
             if !aside.is_empty() {
                 ctx.note(if set_aside(ctx.api, &base, &aside).await? {
                     format!("Set aside {} assets EASM confirmed that are not the lab's: {}.", aside.len(), names(&aside))
@@ -444,6 +490,19 @@ pub async fn run(api: &dyn Api, lab: &LabContext, endpoint: &str) -> Result<(), 
             Asked::NotBefore(time) => wait = Some(time),
         }
     }
+    // The IP block and the lab's own domain: one EASM does not take now has
+    // a step in Hydrate that says why, and leaves the hosts' discovery as it is.
+    for group in easm_seeds::groups(api, lab).await.or_noted(&lab.lab_id, "", r"the lab's IP block; its discovery is left to the weekly run").unwrap_or_default() {
+        let again = async {
+            if !group.is_set(api, &base).await? {
+                group.write(api, lab, &base).await?;
+            }
+            group.run(api, &base).await
+        };
+        if let Some(Asked::Started) = again.await.or_noted(&lab.lab_id, "", r"a discovery from the lab's IP block or domain; it is left to the weekly run") {
+            started = true;
+        }
+    }
     match wait {
         Some(time) if !started => Err(format!("Defender EASM runs the same discovery at most every 12 hours and takes the next one from {time} on. Choose Run discovery again then, or leave it to the weekly run.")),
         _ => Ok(()),
@@ -465,7 +524,7 @@ pub(super) async fn find_targets(ctx: &StepCtx<'_>, app: &str) {
         if !super::targets::all_up(ctx.api, ctx.lab).await {
             return Ok(None);
         }
-        let group = Group { name: targets_group_name(&ctx.lab.lab_id), seeds: vec![seed] };
+        let group = Group { name: targets_group_name(&ctx.lab.lab_id), seeds: vec![Seed::new("host", seed)] };
         if !group.is_set(ctx.api, &base).await? {
             group.write(ctx.api, ctx.lab, &base).await?;
         }
@@ -503,36 +562,61 @@ fn lab_host(name: &str, seeds: &[String]) -> bool {
     seeds.iter().any(|s| name == *s || name.ends_with(&format!(".{s}")))
 }
 
-/// The confirmed assets of the billed kinds.
+/// What of EASM's inventory is the lab's: what is under these names, the
+/// domain only the lab uses, and the address of its IP block.
+#[derive(Default)]
+struct Own {
+    names: Vec<String>,
+    domain: Option<String>,
+    address: Option<String>,
+}
+
+impl Own {
+    /// Fails when the address cannot be read: the lab's own must not be
+    /// taken for someone else's.
+    async fn of(api: &dyn Api, lab: &LabContext) -> Result<Own, String> {
+        let domain = lab_domain::name(&lab.options);
+        let mut names = seeds(&lab.options);
+        names.extend(domain.clone());
+        Ok(Own { names, domain, address: easm_seeds::server_address(api, lab).await? })
+    }
+}
+
+/// The confirmed assets, of every kind.
 async fn confirmed(api: &dyn Api, base: &str) -> Result<Vec<Value>, String> {
     let filter = format!("state = {}", quoted("confirmed"));
-    Ok(api.list(&data_url(base, "/assets", &format!("filter={}&maxpagesize=100", encode(&filter)))).await?.into_iter().filter(|a| BILLED_KINDS.contains(&text(a, "/kind").as_str())).collect())
+    Ok(api.list(&data_url(base, "/assets", &format!("filter={}&maxpagesize=100", encode(&filter)))).await?)
 }
 
 /// Splits confirmed assets into the lab's hosts (with their addresses) and
-/// what is not the lab's: the domain itself, other hosts, other addresses.
-fn split(assets: &[Value], seeds: &[String]) -> (Vec<Value>, Vec<Asset>) {
-    let hosts: Vec<Value> = assets.iter().filter(|a| text(a, "/kind") == "host" && lab_host(&text(a, "/name"), seeds)).cloned().collect();
-    let addresses: Vec<String> = hosts
-        .iter()
-        .flat_map(|h| h.pointer("/asset/ipAddresses").and_then(Value::as_array).cloned().unwrap_or_default())
-        .map(|ip| text(&ip, "/value"))
-        .filter(|ip| !ip.is_empty())
-        .collect();
+/// what is not the lab's: the web apps' domain itself, other hosts, other
+/// addresses. Only of the kinds EASM bills.
+fn split(assets: &[Value], own: &Own) -> (Vec<Value>, Vec<Asset>) {
+    let hosts: Vec<Value> = assets.iter().filter(|a| text(a, "/kind") == "host" && lab_host(&text(a, "/name"), &own.names)).cloned().collect();
+    let addresses: Vec<String> = hosts.iter().flat_map(|h| values(h, "/asset/ipAddresses")).collect();
     let aside = assets
         .iter()
+        .filter(|a| BILLED_KINDS.contains(&text(a, "/kind").as_str()))
         .filter(|a| match text(a, "/kind").as_str() {
-            "host" => !lab_host(&text(a, "/name"), seeds),
-            "ipAddress" => !addresses.contains(&text(a, "/name")),
-            _ => true,
+            "host" => !lab_host(&text(a, "/name"), &own.names),
+            "ipAddress" => !easm_seeds::in_block(a, own.address.as_deref()) && !addresses.contains(&text(a, "/name")),
+            _ => !own.domain.as_deref().is_some_and(|domain| text(a, "/name").eq_ignore_ascii_case(domain)),
         })
         .map(|a| Asset { kind: text(a, "/kind"), name: text(a, "/name") })
         .collect();
     (hosts, aside)
 }
 
-async fn outside_lab(api: &dyn Api, base: &str, seeds: &[String]) -> Result<Vec<Asset>, String> {
-    Ok(split(&confirmed(api, base).await?, seeds).1)
+/// The values EASM observed at `path` of an asset.
+fn values(asset: &Value, path: &str) -> Vec<String> {
+    asset.pointer(path).and_then(Value::as_array).into_iter().flatten().map(|v| match v.get("value") {
+        Some(Value::Number(n)) => n.to_string(),
+        _ => text(v, "/value"),
+    }).filter(|v| !v.is_empty()).collect()
+}
+
+async fn outside_lab(api: &dyn Api, base: &str, own: &Own) -> Result<Vec<Asset>, String> {
+    Ok(split(&confirmed(api, base).await?, own).1)
 }
 
 /// How often, and how long, the app asks for the outcome of the tasks.
@@ -584,7 +668,7 @@ async fn set_aside(api: &dyn Api, base: &str, assets: &[Asset]) -> Result<bool, 
 /// Sets aside what EASM confirmed that is not the lab's (the panel's button).
 pub async fn set_aside_outside(api: &dyn Api, lab: &LabContext, endpoint: &str) -> Result<usize, String> {
     let base = data_base(lab, endpoint);
-    let aside = outside_lab(api, &base, &seeds(&lab.options)).await?;
+    let aside = outside_lab(api, &base, &Own::of(api, lab).await?).await?;
     set_aside(api, &base, &aside).await?;
     Ok(aside.len())
 }
@@ -603,8 +687,31 @@ pub struct Discovery {
     pub hosts: Vec<FoundHost>,
     /// Confirmed but not the lab's: billed until set aside.
     pub outside: Vec<Asset>,
+    /// What EASM starts from now, as its discovery groups of this lab have it.
+    #[serde(default)]
+    pub seeds: Vec<Seed>,
+    /// The address of the lab's IP block, once EASM confirmed it.
+    #[serde(default)]
+    pub addresses: Vec<String>,
+    /// The networks (autonomous system numbers) of what EASM found of the lab.
+    #[serde(default)]
+    pub networks: Vec<String>,
+    /// The organizations it read from the registrations of what it confirmed.
+    #[serde(default)]
+    pub organizations: Vec<String>,
     /// What EASM bills today (its billable-assets report), when it says.
     pub billable: Option<u64>,
+}
+
+impl Discovery {
+    /// The seed that leads EASM to `host`: the nearest name above it, or its own.
+    pub fn leads_to(&self, host: &str) -> Option<String> {
+        self.seeds
+            .iter()
+            .filter(|s| matches!(s.kind.as_str(), "host" | "domain") && lab_host(host, std::slice::from_ref(&s.name)))
+            .max_by_key(|s| s.name.len())
+            .map(|s| s.name.clone())
+    }
 }
 
 #[derive(Clone, Debug, Serialize, serde::Deserialize)]
@@ -634,6 +741,10 @@ async fn runs(api: &dyn Api, base: &str, group: &str) -> Result<Vec<Value>, ApiE
     }
 }
 
+fn distinct(values: impl Iterator<Item = String>) -> Vec<String> {
+    values.collect::<std::collections::BTreeSet<_>>().into_iter().collect()
+}
+
 /// The whole picture for Web app attack and defense: the latest run, the
 /// lab's hosts EASM confirmed, what is not the lab's, and what EASM bills.
 /// Reads only.
@@ -641,23 +752,37 @@ pub async fn discovery(api: &dyn Api, lab: &LabContext, endpoint: &str) -> Resul
     let base = data_base(lab, endpoint);
     let mut discovery = Discovery::default();
     let mut runs = runs(api, &base, &group_name(&lab.lab_id)).await?;
+    let mut others = Vec::new();
     if super::targets::chosen(&lab.options) {
-        runs.extend(self::runs(api, &base, &targets_group_name(&lab.lab_id)).await?);
+        others.push(targets_group_name(&lab.lab_id));
+    }
+    if easm_seeds::block_chosen(&lab.options) {
+        others.push(easm_seeds::block_group_name(&lab.lab_id));
+    }
+    if lab_domain::name(&lab.options).is_some() {
+        others.push(easm_seeds::domain_group_name(&lab.lab_id));
+    }
+    for group in &others {
+        runs.extend(self::runs(api, &base, group).await?);
     }
     if let Some(run) = latest_run(&runs) {
         discovery.state = text(run, "/state");
         discovery.submitted = text(run, "/submittedDate");
         discovery.completed = text(run, "/completedDate");
     }
-    let seeds = seeds(&lab.options);
-    let (hosts, outside) = split(&confirmed(api, &base).await?, &seeds);
+    others.insert(0, group_name(&lab.lab_id));
+    let made = api.list(&data_url(&base, "/discoGroups", "")).await?;
+    discovery.seeds = made.iter().filter(|g| others.contains(&text(g, "/name"))).flat_map(group_seeds).collect();
+    let own = Own::of(api, lab).await?;
+    let confirmed = confirmed(api, &base).await?;
+    let (hosts, outside) = split(&confirmed, &own);
+    let in_block: Vec<&Value> = confirmed.iter().filter(|a| easm_seeds::in_block(a, own.address.as_deref())).collect();
+    discovery.addresses = in_block.iter().map(|a| text(a, "/name")).collect();
+    discovery.networks = distinct(hosts.iter().chain(in_block).flat_map(|a| values(a, "/asset/asns")));
+    discovery.organizations = distinct(confirmed.iter().flat_map(|a| [values(a, "/asset/registrantOrgs"), values(a, "/asset/orgNames")].concat()));
     discovery.hosts = hosts
         .iter()
-        .map(|h| FoundHost {
-            name: text(h, "/name").to_ascii_lowercase(),
-            addresses: h.pointer("/asset/ipAddresses").and_then(Value::as_array).into_iter().flatten().map(|ip| text(ip, "/value")).filter(|ip| !ip.is_empty()).collect(),
-            first_seen: text(h, "/createdDate"),
-        })
+        .map(|h| FoundHost { name: text(h, "/name").to_ascii_lowercase(), addresses: values(h, "/asset/ipAddresses"), first_seen: text(h, "/createdDate") })
         .collect();
     discovery.outside = outside;
     discovery.billable = api

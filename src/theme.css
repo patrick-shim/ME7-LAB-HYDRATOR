@@ -43,6 +43,8 @@
   --ms-soft: rgba(167, 139, 250, 0.14);
   --beta: #ff8f3d;
   --on-beta: #2b1200;
+  /* What Defender EASM found. */
+  --easm: #b8e64c;
   --turn: #ffb900;
   --turn-soft: rgba(255, 185, 0, 0.12);
   --bad: #ff7482;
@@ -127,6 +129,7 @@
   --ok-soft: rgba(12, 128, 80, 0.1);
   --ms: #6447d6;
   --ms-soft: rgba(100, 71, 214, 0.1);
+  --easm: #4b7300;
   --turn: #9a6100;
   --turn-soft: rgba(255, 185, 0, 0.16);
   --bad: #c42b3c;

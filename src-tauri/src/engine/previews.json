@@ -66,13 +66,13 @@
   {
     "name": "Defender EASM workspaces",
     "azure": { "type": "Microsoft.Easm/workspaces", "version": "2023-04-01-preview", "specs": "riskiq/resource-manager/Microsoft.Easm" },
-    "steps": ["easm-workspace", "easm-discovery"],
+    "steps": ["easm-workspace", "easm-discovery", "easm-ip-block", "easm-lab-domain"],
     "files": ["engine/easm.rs"]
   },
   {
     "name": "Defender EASM discovery",
     "azure": { "version": "2024-10-01-preview", "specs": "riskiq/data-plane/Easm" },
-    "steps": ["easm-discovery"],
+    "steps": ["easm-discovery", "easm-ip-block", "easm-lab-domain"],
     "files": ["engine/easm.rs"]
   },
   {

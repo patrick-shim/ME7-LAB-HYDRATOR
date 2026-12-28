@@ -99,6 +99,28 @@ export function optionProblems(options: LabOptions, names = true): string[] {
   problems.push(...juiceWafProblems(options, names));
   problems.push(...targetsProblems(options, names));
   if (options.easm && !options.juiceShop) problems.push(t("Defender EASM starts from the lab's own host names, so it needs Juice Shop: turn Juice Shop on too, or turn Defender EASM off."));
+  problems.push(...labDomainProblems(options));
+  return problems;
+}
+
+/** Words of the services that hide who registered a domain (engine/lab_domain.rs HIDDEN). */
+const HIDDEN = ["privacy", "private", "proxy", "protect", "redacted", "whoisguard", "withheld", "masked", "not disclosed"];
+
+/** The domain only the lab uses and its registration, by the same rules as the engine (engine/lab_domain.rs check_options). */
+export function labDomainProblems(options: LabOptions): string[] {
+  const whole = (domain: string) => domain.length <= 253 && domain.split(".").length > 1 && domain.split(".").every(label => DNS_LABEL.test(label)) && /[a-z]/.test(domain.split(".").at(-1)!);
+  const domain = (options.labDomain ?? "").trim().replace(/\.$/, "").toLowerCase();
+  const email = (options.labDomainEmail ?? "").trim().toLowerCase();
+  const org = (options.labDomainOrg ?? "").trim();
+  if (!domain) return email || org ? [t("Enter the domain only the lab uses first: the contact address and the organization are those of its registration.")] : [];
+  const problems: string[] = [];
+  if (!whole(domain)) problems.push(t("Enter the domain only the lab uses, such as contoso-lab.com."));
+  const [user, host, ...more] = email.split("@");
+  if (email && (more.length > 0 || !/^[a-z0-9._%+-]{1,64}$/.test(user) || !whole(host ?? ""))) problems.push(t("Enter the contact email address as the domain's registration shows it, or leave it empty."));
+  if (org.length > 100) problems.push(t("Enter the organization as the domain's registration shows it, at most 100 characters, or leave it empty."));
+  for (const given of [email, org]) {
+    if (HIDDEN.some(word => given.toLowerCase().includes(word))) problems.push(t("{given} looks like the service that hides who registered the domain. Thousands of other domains have the same, so EASM would find those. Turn the privacy service off at your registrar and enter your own, or leave the field empty.", { given }));
+  }
   return problems;
 }
 

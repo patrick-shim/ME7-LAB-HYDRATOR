@@ -1,6 +1,7 @@
 //! Click-by-click portal instructions for the parts Microsoft exposes only in
 //! a portal. Text may hold {lab}, {title} (what its display names start with),
-//! {slug} (what its Azure names hold), {group}, {workspace} and {domain}; the
+//! {slug} (what its Azure names hold), {group}, {workspace}, {domain}, {easm},
+//! {subscription} and {resourcegroup}; the
 //! app fills them in. Each item names the page, the exact control and the value.
 
 use serde::Serialize;
@@ -69,6 +70,21 @@ pub fn for_step(step_id: &str) -> Vec<GuideItem> {
             },
             GuideItem { expect: Some("The status changes to Connected (about 30 seconds)."), ..item("Wait") },
             item("Come back here. The app checks it by itself."),
+        ],
+        super::exposure_graph::STEP => vec![
+            GuideItem {
+                url: Some("https://security.microsoft.com/"),
+                control: Some("Exposure management > Initiatives > External Attack Surface Protection > Open initiative page"),
+                ..item("Open the Defender portal home, then click")
+            },
+            GuideItem { control: Some("Connect data source > Connect your MDEASM workspace"), ..item("Click these in turn. When another workspace is connected, the first one is Switch data source") },
+            GuideItem { control: Some("Resource Name"), value: Some("{easm}"), ..item("Enter the name of the lab's workspace") },
+            GuideItem { control: Some("Subscription ID"), value: Some("{subscription}"), ..item("Enter the lab's subscription") },
+            GuideItem { control: Some("Resource Group Name"), value: Some("{resourcegroup}"), ..item("Enter the lab's resource group") },
+            // The step fills in the value: the region EASM has the workspace in.
+            GuideItem { control: Some("Region"), ..item("Enter the workspace's region, in this form") },
+            GuideItem { expect: Some("The page says that the workspace is connected."), ..item("Choose Connect at the end of the form") },
+            item("Come back here and choose \"I've done it\"."),
         ],
         "defender-urbac" => vec![
             GuideItem {

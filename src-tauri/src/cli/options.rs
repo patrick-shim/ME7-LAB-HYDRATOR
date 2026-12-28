@@ -155,6 +155,20 @@ fn apply(args: &Args, options: &mut LabOptions) -> Result<(), String> {
         options.webgoat_token = cleared(t);
     }
     on_off(args, "easm", &mut options.easm)?;
+    if let Some(d) = args.value("lab-domain") {
+        options.lab_domain = cleared(d).trim_end_matches('.').to_ascii_lowercase();
+        if options.lab_domain.is_empty() {
+            // The other two are of its registration.
+            options.lab_domain_email.clear();
+            options.lab_domain_org.clear();
+        }
+    }
+    if let Some(e) = args.value("lab-domain-email") {
+        options.lab_domain_email = cleared(e).to_ascii_lowercase();
+    }
+    if let Some(o) = args.value("lab-domain-org") {
+        options.lab_domain_org = cleared(o);
+    }
     on_off(args, "threat-articles", &mut options.threat_articles)?;
     if let Some(d) = args.value("lab-tenant") {
         options.lab_tenant = cleared(d).to_ascii_lowercase();

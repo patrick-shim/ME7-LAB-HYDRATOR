@@ -1098,17 +1098,17 @@ fn a_check_that_waits_asks_for_what_is_missing_now() {
     let found = Inspection::Needed { changes: vec!["Conditional Access blocks the agents: Block agents. Exclude Perception's agents from it (Entra admin center > Conditional Access).".into()] };
     let asked = PerceptionReady.asks(&found).unwrap();
     assert_eq!(asked, "Perception is not ready yet. Conditional Access blocks the agents: Block agents. Exclude Perception's agents from it (Entra admin center > Conditional Access). This step turns done by itself once that is put right.");
-    assert!(PerceptionReady.guide(&found)[0].url.unwrap().contains("ConditionalAccess"));
+    assert!(PerceptionReady.guide(&lab(), &found)[0].url.unwrap().contains("ConditionalAccess"));
     // Done, or waiting for an earlier step: nothing to ask and nothing to click.
     let done = Inspection::Done { evidence: String::new() };
-    assert!(PerceptionReady.asks(&done).is_none() && PerceptionReady.guide(&done).is_empty());
+    assert!(PerceptionReady.asks(&done).is_none() && PerceptionReady.guide(&lab(), &done).is_empty());
     // The prerequisites step: what is done is not asked for, and what costs money is named as a choice.
     let lines = ["Already done: Perception API readable. Readable.", "Still missing: Lab workspace connected to the Defender portal. Finish the step 'Connect the workspace to the Defender portal'.", "Your choice: Defender CSPM plan. Off."].map(str::to_owned);
     let found = Inspection::Needed { changes: lines.to_vec() };
     let step = super::super::secops::PerceptionReadiness;
     let asked = step.asks(&found).unwrap();
     assert!(!asked.contains("Readable") && asked.contains("Still missing: Lab workspace") && asked.ends_with("Costs you decide on (not needed to go on): Your choice: Defender CSPM plan. Off.."), "{asked}");
-    assert!(step.guide(&found).iter().any(|item| item.control == Some("⋮ > Connect")) && step.guide(&found).len() == 3);
+    assert!(step.guide(&lab(), &found).iter().any(|item| item.control == Some("⋮ > Connect")) && step.guide(&lab(), &found).len() == 3);
 }
 
 /// Perception is off only when Microsoft says so: a read that failed is

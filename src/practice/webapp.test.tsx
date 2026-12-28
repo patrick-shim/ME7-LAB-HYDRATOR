@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { OtherTool, PlainHosts, WebAppPage, free, newHosts, runTone, unproven, waitsForDns, working } from "./WebAppPage";
+import { EasmSeeds, Path, Sources, seedCount } from "./EasmSeeds";
 import { OwnerSteps, stepsDone } from "./OwnerSteps";
-import { optionProblems, toolAddressProblem } from "../lab-options";
-import type { ExposureHost, ExposureView, LabProfile, PerceptionRun } from "../types";
+import { labDomainProblems, optionProblems, toolAddressProblem } from "../lab-options";
+import type { ExposureHost, ExposureView, LabOptions, LabProfile, PerceptionRun } from "../types";
 
 const run = (status: string): PerceptionRun => ({ id: "s", name: "Run web pen test", status, statusDetail: "", created: "", modified: "", holds: status === "running" });
 
@@ -60,6 +61,37 @@ describe("Web app attack and defense", () => {
     expect(stepsDone(host({ owner: "missing" }), "", true)).toBe(3);
     const view = (value: string, owner = "missing") => ({ hosts: [host({ owner, record: { value } })] }) as unknown as ExposureView;
     expect([waitsForDns(view("t")), waitsForDns(view("")), waitsForDns(view("t", "verified")), waitsForDns(null)]).toEqual([true, false, false, false]);
+  });
+
+  const text = (node: Parameters<typeof renderToStaticMarkup>[0]) => renderToStaticMarkup(node).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+
+  it("marks where each host comes from, and how it got there", () => {
+    expect(text(<Sources row={host()} />).trim()).toBe("Hydrate EASM");
+    expect(text(<Sources row={host({ seen: false })} />).trim()).toBe("Hydrate Not in EASM yet");
+    // EASM alone found it: the app did not make it.
+    expect(text(<Sources row={host({ origin: "found" })} />).trim()).toBe("EASM");
+    expect(text(<Path row={host({ seed: "juice.contoso.com" })} />)).toContain("this very name as a seed");
+    const dvwa = text(<Path row={host({ host: "dvwa.lab.contoso.com", origin: "dvwa", seed: "lab.contoso.com" })} />);
+    expect(dvwa).toContain("Hydrate made it as the address of DVWA");
+    expect(dvwa).toMatch(/gave EASM only\s+lab\.contoso\.com\s+as a seed/);
+    expect(dvwa).toContain("found this name under it by itself");
+    expect(text(<Path row={host({ seen: false, seed: "" })} />)).toContain("not been given a name");
+  });
+
+  it("shows the seeds EASM has, those the next Hydrate gives, and what no lab can have", () => {
+    const discovery = { state: "completed", submitted: "", completed: "", hosts: [], outside: [], networks: ["8075"], organizations: ["Microsoft Corporation"],
+      seeds: [{ kind: "host", name: "juice.contoso.com" }, { kind: "ipBlock", name: "20.1.2.3/32" }, { kind: "attribute", name: "WhoisOrganization:Contoso Lab" }] };
+    expect(seedCount(discovery)).toEqual({ value: 3, note: "names 1, IP block 1, organization 1" });
+    const shown = text(<EasmSeeds options={{ juiceDomain: "contoso.com", perceptionScenarios: true, labDomain: "contoso-lab.net", labDomainEmail: "a@contoso-lab.net", labDomainOrg: "Contoso Lab" } as LabOptions} discovery={discovery} onOptions={() => {}} />);
+    for (const part of ["20.1.2.3/32", "contoso-lab.net is given whole", "The next Hydrate gives it", "A lab cannot have one", "AS8075", "Microsoft Corporation"]) expect(shown).toContain(part);
+    expect(shown).not.toContain("WhoisOrganization");
+    expect(text(<EasmSeeds options={{ juiceDomain: "contoso.com" } as LabOptions} discovery={{ ...discovery, seeds: [] }} onOptions={() => {}} />)).toContain("contoso.com is not given whole");
+  });
+
+  it("checks the lab's own domain by the engine's rules", () => {
+    const problems = (labDomain: string, labDomainEmail = "", labDomainOrg = "") => labDomainProblems({ labDomain, labDomainEmail, labDomainOrg } as LabOptions).length;
+    expect([problems(""), problems("contoso-lab.net"), problems("contoso-lab.net", "admin@contoso-lab.net", "Contoso Lab Ltd.")]).toEqual([0, 0, 0]);
+    expect([problems("contoso"), problems("https://contoso-lab.net"), problems("10.0.0.1"), problems("", "a@contoso-lab.net"), problems("contoso-lab.net", "admin"), problems("contoso-lab.net", "", "REDACTED FOR PRIVACY")]).toEqual([1, 1, 1, 1, 1, 1]);
   });
 
   const page = (options: object, signedIn = false) => renderToStaticMarkup(<WebAppPage lab={{ labId: "abc", options } as unknown as LabProfile} signedIn={signedIn} operation={null} locked={!signedIn}

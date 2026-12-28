@@ -198,10 +198,13 @@ export function HydratePage({ lab, operation, log, stepStarted, cached, onPlan, 
     await loadPlan();
   }
 
+  /** The step Do it for me did not finish: its steps by hand stand open. */
+  const [byHand, setByHand] = useState<string | null>(null);
   async function runInPortal(stepId: string) {
-    setBusy(stepId); setNote(null);
+    setBusy(stepId); setNote(null); setByHand(null);
     const result = await runOperation(lab.labId, "portal", () => invoke<string>("run_in_portal", { labId: lab.labId, stepId }));
     if (result.ok && typeof result.value === "string") setNote({ text: result.value });
+    if (!result.ok) setByHand(stepId);
     setBusy(null);
     await loadPlan();
   }
@@ -376,7 +379,7 @@ export function HydratePage({ lab, operation, log, stepStarted, cached, onPlan, 
     setWebFirst(!!stepId && WEB_ADDRESS_STEPS.includes(stepId));
     turnBox.current?.scrollIntoView({ behavior: scrollBehavior(), block: "start" });
   };
-  const actions: TurnActions = { busy, checking: checkingStep, locked, hydrating: looksBack, held, onPortal: runInPortal, onVerify: verify, onHydrate: startHydrate, onError,
+  const actions: TurnActions = { busy, byHand, checking: checkingStep, locked, hydrating: looksBack, held, onPortal: runInPortal, onVerify: verify, onHydrate: startHydrate, onError,
     after: run.canContinue ? "continue" : run.total - run.done === 1 ? "finished" : null };
 
   const jump = (id: string) => id === turn?.info.id || (webOpen && WEB_ADDRESS_STEPS.includes(id)) ? showTurn(id) : rows.current[id]?.scrollIntoView({ behavior: scrollBehavior(), block: "center" });

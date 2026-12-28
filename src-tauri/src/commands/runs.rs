@@ -10,7 +10,7 @@ use crate::lablock::Work;
 use crate::state::{end_automatic_check, engine_api, running_operation, AutomaticCheck, take_busy, AppState, Operation};
 use serde_json::json;
 use std::sync::Arc;
-use tauri::{Emitter, State};
+use tauri::{Emitter, Manager, State};
 
 /// The commands that remove the lab's Front Door (a value: the sentence
 /// around it is a text the window knows).
@@ -273,7 +273,7 @@ pub(crate) async fn verify_guided(lab_id: String, step_id: String, done: Option<
 }
 
 /// Steps the app can finish in its own Defender window.
-const PORTAL_STEPS: &[&str] = &["defender-intune", "defender-portal", "defender-urbac"];
+const PORTAL_STEPS: &[&str] = &["defender-intune", "defender-portal", "defender-urbac", engine::exposure_graph::STEP];
 
 /// Runs a portal-only step in the app's own Defender window, then re-checks
 /// it through supported APIs and continues the step.
@@ -285,7 +285,16 @@ pub(crate) async fn run_in_portal(lab_id: String, step_id: String, app: tauri::A
     let _busy = take_busy(&state, &app, &lab_id, Work::Portal, "Working in the Microsoft Defender portal".into()).await?;
     let lab = lab_context(&state, &lab_id).await?;
     let api = engine_api(&state, &lab_id, true);
-    let action = if step_id == "defender-intune" {
+    let easm = if step_id == engine::exposure_graph::STEP {
+        let found = engine::exposure_graph::connection(&state.journal, &lab_id, &lab.subscription_id, &lab.options)?;
+        Some(found.filter(|easm| easm.built).ok_or("The Defender EASM workspace is not ready yet. Choose Continue hydrating: its step makes it first.")?)
+    } else {
+        None
+    };
+    let connect_easm = |easm: &engine::exposure_graph::Connection, replace: Option<String>| portal::Action::ConnectEasm(portal::EasmWorkspace { id: easm.id(), name: easm.resource_name.clone(), replace });
+    let action = if let Some(easm) = &easm {
+        connect_easm(easm, None)
+    } else if step_id == "defender-intune" {
         portal::Action::IntuneConnection
     } else if step_id == "defender-urbac" {
         portal::Action::UnifiedRbac
@@ -303,10 +312,24 @@ pub(crate) async fn run_in_portal(lab_id: String, step_id: String, app: tauri::A
     }
     let connected_workspace = match &action {
         portal::Action::ConnectWorkspace(ws) => Some(ws.customer_id.clone()),
-        portal::Action::IntuneConnection | portal::Action::UnifiedRbac => None,
+        portal::Action::IntuneConnection | portal::Action::UnifiedRbac | portal::Action::ConnectEasm(_) => None,
     };
     let urbac = matches!(action, portal::Action::UnifiedRbac);
-    let outcome = match portal::run(&app, &tenant, action).await {
+    let log = |line: &str| activitylog::write(&lab_id, "portal", &step_id, line);
+    let mut result = portal::run(&app, &tenant, action, &log).await;
+    // Another workspace is connected: replaced only when Azure no longer has it.
+    let other = result.as_ref().ok().filter(|outcome| !outcome.ok).map(|outcome| outcome.other.clone()).unwrap_or_default();
+    if let Some(easm) = easm.as_ref().filter(|_| !other.is_empty()) {
+        if engine::exposure_graph::gone(&api, &lab, &other).await {
+            activitylog::write(&lab_id, "portal", &step_id, "Exposure Management still names a Defender EASM workspace that was deleted. The app puts the lab's in its place.");
+            result = portal::run(&app, &tenant, connect_easm(easm, Some(other)), &log).await;
+        }
+    }
+    // The Defender window is gone: what came of it is said in the app's own.
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.set_focus();
+    }
+    let outcome = match result {
         Ok(outcome) if outcome.ok => outcome,
         Ok(outcome) => {
             activitylog::write(&lab_id, "portal", &step_id, &format!("Not done: {}", outcome.message));
@@ -314,16 +337,18 @@ pub(crate) async fn run_in_portal(lab_id: String, step_id: String, app: tauri::A
                 // Names only, never values: they show when Microsoft changed the answer.
                 activitylog::write(&lab_id, "portal", &step_id, &format!(r"defender answer fields: {}", outcome.fields));
             }
-            let _ = state.journal.set_step(&lab_id, &step_id, engine::journal::StepState::WaitingForUser, &outcome.message);
-            return Err(format!("{NOT_CONFIRMED}{}", outcome.message));
+            // Not made: the way by hand is open below it. Taken but not shown yet: it only needs time.
+            let message = if outcome.changed { outcome.message } else { [outcome.message.as_str(), "You can do it by hand with the steps below."].join(" ") };
+            let _ = state.journal.set_step(&lab_id, &step_id, engine::journal::StepState::WaitingForUser, &message);
+            return Err(format!("{NOT_CONFIRMED}{message}"));
         }
         Err(e) => {
             // Name the button this step shows: self-attested steps have I've done
             // it, the others Check now, both under Or do it yourself in the portal.
             let e = if !e.ends_with(portal::UNSURE) {
                 e
-            } else if urbac {
-                format!("{e} If Defender shows it turned on, open Or do it yourself in the portal and choose I've done it; otherwise choose Do it for me to try again.")
+            } else if urbac || easm.is_some() {
+                format!("{e} If Defender shows the change, open Or do it yourself in the portal and choose I've done it; otherwise choose Do it for me to try again.")
             } else {
                 format!("{e} To see, open Or do it yourself in the portal and choose Check now, or choose Do it for me to try again.")
             };
@@ -341,6 +366,9 @@ pub(crate) async fn run_in_portal(lab_id: String, step_id: String, app: tauri::A
     if let Some(customer_id) = connected_workspace {
         // The portal listed it as connected; keep that for the step's check.
         state.journal.set_output(&lab_id, "defenderPortalWorkspace", &customer_id)?;
+    }
+    if let Some(easm) = &easm {
+        easm.keep_seen(&state.journal, &lab_id)?;
     }
     if urbac {
         // The portal showed unified RBAC active; the step's check reads this.

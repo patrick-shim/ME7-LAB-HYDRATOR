@@ -75,12 +75,15 @@ export function labLabel(lab: LabProfile): string {
 }
 
 /** A portal guide's line in the window's language, with this lab's names in its placeholders. */
-export function fillGuide(text: string, lab: { labId: string; defaultDomain: string }): string {
+/** What the placeholders are filled from. */
+type GuideLab = Pick<LabProfile, "labId" | "defaultDomain" | "subscriptionId">;
+
+export function fillGuide(text: string, lab: GuideLab): string {
   return fillValue(tx(text), lab);
 }
 
 /** A value to type or paste: the lab's names filled in, the words left as they are. */
-export function fillValue(text: string, lab: { labId: string; defaultDomain: string }): string {
+export function fillValue(text: string, lab: GuideLab): string {
   return text
     .replaceAll("{lab}", lab.labId)
     .replaceAll("{title}", named(lab.labId, "ME7 Lab"))
@@ -88,6 +91,9 @@ export function fillValue(text: string, lab: { labId: string; defaultDomain: str
     .replaceAll("{group}", named(lab.labId, `LAB-ME7-${lab.labId}`))
     .replaceAll("{workspace}", named(lab.labId, `law-me7lab-${lab.labId}`))
     .replaceAll("{domain}", lab.defaultDomain)
+    .replaceAll("{easm}", named(lab.labId, `easmme7lab${lab.labId.replaceAll("-", "")}`))
+    .replaceAll("{subscription}", lab.subscriptionId)
+    .replaceAll("{resourcegroup}", named(lab.labId, `rg-me7lab-${lab.labId}`))
     .replaceAll("{you}", t("your admin account"));
 }
 
@@ -316,7 +322,7 @@ export function runHeadline(run: RunStatus, operationLabel: string | null = null
     case "ready": return run.done === 0 ? t("Ready to build your lab") : t("Ready to continue");
     case "blocked": return about(t("Blocked"));
     // After sign-in the step reports what it is doing; until then the user has to sign in.
-    case "portal": return liveMessage ? about(t("Working in Defender")) : t("Sign in to the Defender window the app opened");
+    case "portal": return liveMessage ? about(t("Working in Defender")) : t("Sign in to the Defender window the app opened, then leave it open");
     case "cleanup": return operationLabel ? tx(operationLabel) : t("Cleaning up");
     case "running": return title || (operationLabel ? tx(operationLabel) : t("Working"));
     case "microsoft": return about(t("Waiting on Microsoft"));
@@ -389,7 +395,8 @@ export function runLooksBack(operation: Operation | null): boolean {
  * step: Do it for me checks the one it works on.
  * The text is the English one: show it with t().
  */
-export function checkNote(step: { selfAttested: boolean; appBuilt: boolean; onlyChecks?: boolean }, hydrating: boolean, held = false): string {
+export function checkNote(step: { selfAttested: boolean; appBuilt: boolean; onlyChecks?: boolean; inApp?: boolean }, hydrating: boolean, held = false): string {
+  if (step.selfAttested && step.inApp) return mark("The app checks this only in the window Do it for me opens. After these steps by hand, choose \"I've done it\".");
   if (step.selfAttested) return mark("Microsoft offers no way for the app to check this one, so choose \"I've done it\" when you finish.");
   if (hydrating) return mark("The run looks at this step between its steps, so a long step can delay that; it marks it done once it sees the change and then builds the steps that wait for it.");
   if (held) return step.appBuilt

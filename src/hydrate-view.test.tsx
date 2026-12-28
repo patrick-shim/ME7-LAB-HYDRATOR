@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { HydratePage, Timeline } from "./HydratePage";
 import { areaProgress } from "./journey";
 import { runStatus } from "./lab-view";
-import type { TurnActions } from "./components/YourTurn";
+import { TurnBox, type TurnActions } from "./components/YourTurn";
 import type { DnsRecord, LabProfile, Operation, PlannedStep } from "./types";
 
 const lab = { labId: "abc123", tenant: "contoso.onmicrosoft.com", defaultDomain: "contoso.onmicrosoft.com", options: null } as LabProfile;
@@ -218,4 +218,32 @@ describe("a step that uses a Microsoft preview feature", () => {
     expect(shown([step("failed", null)]).match(/class="beta-tag"/g)).toHaveLength(1);
     expect(shown([{ ...step("failed", null), previews: undefined }])).not.toContain("beta-tag");
   });
+});
+
+it("opens the steps by hand once Do it for me did not finish", () => {
+  const step: PlannedStep = {
+    info: { id: "easm-exposure", stage: "Security operations", title: "Connect Defender EASM to Exposure Management", why: "", mode: "guided", reversibility: "partial", learnUrl: "", portalUrl: null, dependsOn: [], estMonthlyUsd: 0 },
+    inspection: { status: "needed", changes: [] }, state: "waiting_for_user", selfAttested: true, message: "",
+    guide: [{ action: "Enter", control: "Subscription ID", value: "{subscription}", expect: null, url: null }],
+  };
+  const box = (byHand: string | null) => renderToStaticMarkup(<TurnBox step={step} lab={{ ...lab, subscriptionId: "sub-1" }} message="" checkedAt={0} checkLocked={false} actions={actions({ byHand })} />);
+  expect(box(null)).toContain("Do it for me");
+  expect(box(null)).toContain('<details class="turn-manual"><summary>');
+  expect(box("easm-exposure")).toContain('<details class="turn-manual" open="">');
+  expect(box("easm-exposure")).toContain("<code>sub-1</code>");
+});
+
+it("says why Do it for me is off while the lab is in use", () => {
+  const step: PlannedStep = { ...left, info: { ...left.info, id: "easm-exposure" }, inspection: { status: "needed", changes: [] }, state: "waiting_for_user", selfAttested: true, leftBehind: false,
+    guide: [{ action: "Open the page", control: null, value: null, expect: null, url: null }] };
+  const box = (set: Partial<TurnActions>) => renderToStaticMarkup(<TurnBox step={step} lab={lab} message="" checkedAt={0} checkLocked={false} actions={actions(set)} />);
+  const reason = (set: Partial<TurnActions>) => (box(set).match(/<span class="turn-waits"[^>]*>(.*?)<\/span>/)?.[1] ?? "").replace(/<[^>]*>/g, "");
+  expect(reason({ locked: true, hydrating: true })).toBe("Hydrate is still running. You can choose Do it for me once it has ended.");
+  expect(reason({ locked: true, held: true })).toBe("Another operation is still running. You can choose Do it for me once it has ended.");
+  expect(reason({ locked: true })).toBe("The app is reading the lab. You can choose Do it for me in a moment.");
+  expect(reason({})).toBe("");
+  // Its own work in the Defender window: the button says so itself.
+  expect(reason({ locked: true, held: true, busy: "easm-exposure" })).toBe("");
+  // The app does check this one, so the steps by hand do not say that nothing can.
+  expect(box({})).not.toContain("Microsoft offers no way");
 });

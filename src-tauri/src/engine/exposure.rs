@@ -55,6 +55,13 @@ pub struct HostRow {
     pub origin: String,
     /// EASM confirmed it.
     pub seen: bool,
+    /// When it did.
+    #[serde(default)]
+    pub first_seen: String,
+    /// The name given to EASM that leads to it: its own, or one it is under;
+    /// empty while EASM has neither.
+    #[serde(default)]
+    pub seed: String,
     /// The _msft-verify TXT record (ownership::Proof). verified: it holds
     /// the token you gave the app; present: it is there, with a token the
     /// app does not know; missing: it is not there, or holds another value;
@@ -365,15 +372,17 @@ pub async fn view(api: &dyn Api, lab: &LabContext, endpoint: Option<String>) -> 
             Vec::new()
         }
     };
-    let seen: Vec<String> = view.discovery.as_ref().map(|d| d.hosts.iter().map(|h| h.name.clone()).collect()).unwrap_or_default();
     view.hosts = hosts
         .into_iter()
         .zip(records)
         .map(|((host, origin), record)| {
             let policy = waf.as_ref().filter(|_| origin == "juice-waf");
             let last_run = runs.iter().find(|(h, _)| *h == host).map(|(_, r)| r.clone());
+            let found = view.discovery.as_ref().and_then(|d| d.hosts.iter().find(|h| h.name == host));
             HostRow {
-                seen: seen.contains(&host),
+                seen: found.is_some(),
+                first_seen: found.map(|h| h.first_seen.clone()).unwrap_or_default(),
+                seed: view.discovery.as_ref().and_then(|d| d.leads_to(&host)).unwrap_or_default(),
                 stopped: built.iter().any(|app| app.stopped && app.host == host),
                 owner: owner_id(lab, &host, &record, last_run.is_some() || view.perception_problem.is_some()).to_owned(),
                 waf: policy.map(|(summary, _)| summary.clone()),
@@ -540,6 +549,18 @@ pub fn lines(view: &ExposureView) -> Vec<String> {
         out.push(format!("DISCOVERY {state} (submitted {}, completed {})", or_dash(&d.submitted), or_dash(&d.completed)));
         if let Some(n) = d.billable {
             out.push(format!("BILLED BY EASM {n} assets in its newest daily count (US$0.011 each a day after the 30-day trial)"));
+        }
+        for seed in &d.seeds {
+            out.push(format!("SEED {} {}", seed.kind, seed.name));
+        }
+        for address in &d.addresses {
+            out.push(format!("FOUND IN THE IP BLOCK {address}"));
+        }
+        if !d.networks.is_empty() {
+            out.push(format!("READ BY EASM networks (ASN): {}", d.networks.join(", ")));
+        }
+        if !d.organizations.is_empty() {
+            out.push(format!("READ BY EASM organizations (WHOIS): {}", d.organizations.join("; ")));
         }
         for asset in &d.outside {
             out.push(format!("NOT THE LAB'S {} {} (billed until set aside: exposure --action set-aside)", asset.kind, asset.name));

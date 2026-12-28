@@ -475,6 +475,7 @@ impl Teardown {
                 for key in [secops::VERIFIED_KEY, "defenderPortalWorkspace"] {
                     journal.delete_output(&lab.lab_id, key)?;
                 }
+                super::exposure_graph::forget(journal, &lab.lab_id)?;
                 journal.set_output(&lab.lab_id, hunting::VM_BUILT_AT, &chrono::Utc::now().to_rfc3339())?;
             }
             super::scenarios::forget_signals(journal, &lab.lab_id)?;
