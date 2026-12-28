@@ -8,12 +8,15 @@ import { KeyText } from "./components/KeyText";
 import type { BrandName } from "./brand/icons";
 import { T, mark, sentences, t, tx } from "./i18n";
 import type { EdgeProfile, LogLine, ActiveSession, LabProfile, Subscription, SubscriptionList, TenantLabNotice } from "./types";
+import { keepRead, recallRead } from "./kept";
 import { Heading, BrandChip } from "./components/PageParts";
 
 /** What Azure calls a subscription that cannot be used now, translated where it is shown. */
 const SUBSCRIPTION_STATES: Record<string, string> = {
   disabled: mark("disabled"), warned: mark("warned"), pastdue: mark("past due"), deleted: mark("deleted"), expired: mark("expired"),
 };
+/** The list is read again after a day, or with Refresh. */
+const SUBS_KEPT_MS = 24 * 3600_000;
 const subscriptionState = (state: string) => SUBSCRIPTION_STATES[state.toLowerCase()] ? t(SUBSCRIPTION_STATES[state.toLowerCase()]) : state;
 
 /** Above the steps, since tenant setup already opens a sign-in. Where this
@@ -111,6 +114,7 @@ export function ConnectPage({ lab, session, log, notice, gaps, updating, running
 
   // Opening Connect never opens a browser by itself: only Refresh may, when
   // Azure asks for a sign-in the first one did not cover.
+  const account = session?.info.userPrincipalName ?? "";
   const loadSubs = useCallback(async (interactive: boolean) => {
     // The newest read wins: one from before a new sign-in is not shown.
     const mine = ++subsRead.current;
@@ -124,20 +128,23 @@ export function ConnectPage({ lab, session, log, notice, gaps, updating, running
       const gone = appMissingIn(result.warning);
       if (gone && appMissingSeen.current) { appMissingSeen.current(gone.message); setSubs([]); setSubsWarning(null); }
       else { setSubs(result.subscriptions); setSubsWarning(result.warning); }
+      keepRead(`subscriptions.${lab.labId} ${account}`, result.warning || !result.subscriptions.length ? null : result.subscriptions);
     } catch (value) {
       if (!newest()) return;
       const gone = appMissingIn(value);
       if (gone && appMissingSeen.current) appMissingSeen.current(gone.message); else setSubsWarning(engineError(value));
     } finally { if (newest()) setLoadingSubs(false); }
-  }, []);
+  }, [lab.labId, account]);
 
   useEffect(() => {
     // The list belongs to the account that is signed in.
-    setSubs([]); setSubsWarning(null);
+    const kept = session ? recallRead<Subscription[]>(`subscriptions.${lab.labId} ${account}`, SUBS_KEPT_MS) : null;
+    setSubs(kept?.value ?? []); setSubsWarning(null);
+    if (kept) return;
     if (session) void loadSubs(false);
     // Signed out: an answer on its way belongs to the sign-in that ended.
     else { subsRead.current += 1; setLoadingSubs(false); }
-  }, [session, loadSubs]);
+  }, [session, loadSubs, lab.labId, account]);
 
   async function selectSub(id: string) {
     if (!id) return;

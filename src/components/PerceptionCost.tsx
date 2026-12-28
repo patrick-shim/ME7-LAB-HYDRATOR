@@ -3,7 +3,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { t, tx } from "../i18n";
 import { Icon, engineError, openLink } from "../ui";
 import { KeyText } from "./KeyText";
-import { More } from "./PageParts";
+import { useKept } from "../kept";
+import { More, UpdatedAt } from "./PageParts";
 import type { LabProfile, PerceptionCost } from "../types";
 
 const money = (amount: number, currency: string) => `${amount.toFixed(2)} ${currency}`;
@@ -24,7 +25,9 @@ export function CostView({ cost }: { cost: PerceptionCost }) {
 
 /** Overview > Perception cost this month: read from Cost Management, never changed. */
 export function PerceptionCostPanel({ lab, signedIn, onError }: { lab: LabProfile; signedIn: boolean; onError: (value: unknown) => void }) {
-  const [cost, setCost] = useState<PerceptionCost | null>(null);
+  // Still there when you come back to the page.
+  const [kept, setCost] = useKept<PerceptionCost>(`cost.${lab.labId}`);
+  const cost = kept?.value ?? null;
   const [failed, setFailed] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -37,7 +40,7 @@ export function PerceptionCostPanel({ lab, signedIn, onError }: { lab: LabProfil
     <div className="panel-title"><span className="brand-chip"><Icon name="billing" size={20} /></span><h2>{t("Perception cost this month")}</h2></div>
     <KeyText className="panel-copy">{t("What Perception has cost this month so far, read from Azure. Nothing is changed.")}</KeyText>
     <More>{t("Read from Cost Management in the resource group where Perception pay-as-you-go bills. The Defender portal's Cost & usage page reads the billing account, which Microsoft's internal billing accounts refuse; the resource group's costs can be read wherever your account may read that group. This only reads: it changes nothing of Perception's billing.")}</More>
-    {cost && <CostView cost={cost} />}
+    {kept && <><UpdatedAt at={kept.at} reading={busy} /><CostView cost={kept.value} /></>}
     {failed && <KeyText className="guide-note" role="alert">{tx(failed)}</KeyText>}
     <div className="form-actions">
       <button className="button" type="button" onClick={() => void check()} disabled={!signedIn || busy}><Icon name={busy ? "refresh" : "billing"} size={14} spin={busy} />{cost ? t("Check again") : t("Check Perception cost")}</button>

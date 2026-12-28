@@ -5,10 +5,11 @@ import { HuntingQueries } from "../components/HuntingQueries";
 import { Icon, engineError, openLink } from "../ui";
 import { KeyText } from "../components/KeyText";
 import type { RunOperation } from "../lab-view";
+import { useKept } from "../kept";
 import { useScenario } from "../lab-reads";
 import { ALERTS_URL, groupUrl } from "../lab-links";
 import { MissingPermissions } from "../components/MissingPermissions";
-import { NeedSignIn, ReadProblem } from "../components/PageParts";
+import { NeedSignIn, ReadProblem, UpdatedAt } from "../components/PageParts";
 import { Confirm, NotBuilt, OptionOff, Part, PracticeHeading, Row, StateChip, type PracticeProps } from "../components/Practice";
 import { IdentityCard, ProductChip, SignalItems } from "../components/SignalItems";
 import { ALERT_KINDS } from "../components/scenario-states";
@@ -66,7 +67,7 @@ export function SignalsPage({ lab, signedIn, operation, locked, why, runOperatio
       </Part>
 
       <Part name="results">
-        {view.signalsAt ? <AlertsCheck key={view.signalsAt} items={view.signalItems} labId={lab.labId} disabled={locked} why={why} /> : <KeyText className="panel-copy">{t("Once a set was sent, check here which of its alerts Defender shows.")}</KeyText>}
+        {view.signalsAt ? <AlertsCheck key={view.signalsAt} set={view.signalsAt} items={view.signalItems} labId={lab.labId} disabled={locked} why={why} /> : <KeyText className="panel-copy">{t("Once a set was sent, check here which of its alerts Defender shows.")}</KeyText>}
         {view.queries.length > 0 && <HuntingQueries queries={view.queries} open={false} onError={onError} />}
         <div className="form-actions">
           <button className="button ghost" onClick={() => openLink(ALERTS_URL).catch(onError)}>{t("Open Defender alerts")}<Icon name="external" size={13} /></button>
@@ -82,8 +83,9 @@ export function SignalsPage({ lab, signedIn, operation, locked, why, runOperatio
 }
 
 /** Threat signals > Check the alerts: which of the last set's alerts Defender shows yet. */
-export function AlertsCheck({ items, labId, disabled, why }: { items: SignalItem[]; labId: string; disabled: boolean; why?: string }) {
-  const [alerts, setAlerts] = useState<SignalAlerts | null>(null);
+export function AlertsCheck({ items, labId, set = "", disabled, why }: { items: SignalItem[]; labId: string; /** Which set of signals it is about. */ set?: string; disabled: boolean; why?: string }) {
+  const [kept, setAlerts] = useKept<SignalAlerts>(`alerts.${labId} ${set}`);
+  const alerts = kept?.value;
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   async function check() {
@@ -97,6 +99,7 @@ export function AlertsCheck({ items, labId, disabled, why }: { items: SignalItem
       <button className="button small" onClick={check} disabled={disabled || busy} title={why ?? t("Asks Defender which alerts the last set raised so far. Changes nothing.")}><Icon name={busy ? "refresh" : "search"} size={13} spin={busy} />{busy ? t("Checking…") : t("Check the alerts")}</button>
     </div>
     {problem && <div className="notice turn" role="status"><Icon name="warning" size={17} /><KeyText as="div">{tx(problem)}</KeyText></div>}
+    {kept && <UpdatedAt at={kept.at} reading={busy} />}
     {alerts && <ul className="alerts-list" role="status">{alerts.kinds.map(item => <li key={item.kind}>
       <Icon name={item.count > 0 || item.earlier > 0 ? "check" : "hourglass"} size={13} /> {product(item.kind) && <ProductChip {...product(item.kind)!} />} <strong>{t(ALERT_KINDS[item.kind].name)}</strong>{": "}
       {item.count > 0

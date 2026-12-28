@@ -1061,6 +1061,10 @@ button.tree-playbook:hover { text-decoration: underline; }
 .form-panel .panel-title + .subhead { margin-top: 0; padding-top: 0; border-top: 0; }
 .row-why { display: block; margin-top: 2px; font-style: normal; color: var(--turn); }
 
+/* When what a page shows was read, beside the way to read it now. */
+.updated-at { display: flex; align-items: center; gap: 10px; min-height: 30px; font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.panel-title > .updated-at { margin-left: auto; }
+
 /* Web app attack and defense. */
 .exposure-summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
 .exposure-summary > div { display: flex; flex-direction: column; gap: 2px; padding: 10px 14px; border: 1px solid var(--line-soft); border-radius: 12px; background: var(--panel-raised); }
@@ -1085,7 +1089,7 @@ button.tree-playbook:hover { text-decoration: underline; }
 .exposure-confirm { grid-column: 1 / -1; margin: 4px 0 0; }
 .exposure-host code { background: none; border: 0; padding: 0; }
 .exposure-row .chip { white-space: nowrap; }
-.exposure-row .chip.run { justify-self: start; white-space: normal; border-radius: 13px; line-height: 1.35; }
+.exposure-row > .chip.run, .exposure-row > .chip.turn { justify-self: start; white-space: normal; border-radius: 13px; line-height: 1.35; }
 .exposure-run.bad { color: var(--turn); }
 /* Where each host comes from: made by Hydrate, or found by EASM. */
 .chip.src-easm, .practice-row .chip.src-easm { color: var(--easm); border-color: color-mix(in srgb, var(--easm) 50%, var(--line)); background: color-mix(in srgb, var(--easm) 12%, transparent); }

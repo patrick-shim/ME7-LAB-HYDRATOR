@@ -4,6 +4,7 @@ import costs from "./costs.json";
 import { frontDoorUsd, monthlyEstimate, optionProblems, optionsForm, withAddresses, withDefaultOptions, withRecommendedLicense, withSavedOptions, withVm } from "./lab-options";
 import { Icon } from "./ui";
 import { KeyText } from "./components/KeyText";
+import { keepRead, recallRead } from "./kept";
 import { BorrowLicenses } from "./components/BorrowLicenses";
 import { T, t, tx } from "./i18n";
 import type { LabOptions, LabProfile, LicenseSku, Operation, PersonaInfo } from "./types";
@@ -40,7 +41,8 @@ export function OptionsPage({ lab, running = null, onSaved, onError }: { lab: La
   const options = form.shown;
   const setOptions = (shown: LabOptions) => setForm(previous => ({ ...previous, shown }));
   useEffect(() => { setForm(previous => withSavedOptions(previous, lab.options)); }, [lab.options]);
-  const [skus, setSkus] = useState<LicenseSku[] | null>(null);
+  // The last list shows at once; a new lab waits for this read, which picks its license.
+  const [skus, setSkus] = useState<LicenseSku[] | null>(() => lab.options ? recallRead<LicenseSku[]>(`licenses.${lab.labId}`)?.value ?? null : null);
   const [skuError, setSkuError] = useState<string | null>(null);
   const [personas, setPersonas] = useState<PersonaInfo[]>([]);
   const [zones, setZones] = useState<TimeZoneChoice[]>([]);
@@ -63,6 +65,7 @@ export function OptionsPage({ lab, running = null, onSaved, onError }: { lab: La
     if (isNew) invoke<LabOptions>("default_options", { browserZone: browserZone() }).then(defaults => setForm(previous => withDefaultOptions(previous, defaults))).catch(value => { setNoStart(true); onError(value); });
     invoke<LicenseSku[]>("list_license_skus", { labId: lab.labId }).then(list => {
       setSkus(list);
+      keepRead(`licenses.${lab.labId}`, list);
       // An earlier read that failed no longer counts: its notice goes, and Borrow licenses is back.
       setSkuError(null);
       // Only a new lab gets the recommended license: saved options keep

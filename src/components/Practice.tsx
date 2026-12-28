@@ -26,10 +26,10 @@ export function PracticeHeading({ practice, text }: { practice: Practice; text: 
 export type PartName = "ready" | "try" | "results";
 
 /** One numbered part of a practice page. */
-export function Part({ name, className = "", beta = [], children }: { name: PartName; className?: string; /** The preview features its actions use, by name. */ beta?: string[]; children: ReactNode }) {
+export function Part({ name, className = "", beta = [], side, children }: { name: PartName; className?: string; /** Beside the title. */ side?: ReactNode; /** The preview features its actions use, by name. */ beta?: string[]; children: ReactNode }) {
   const title = name === "ready" ? t("1. What is ready") : name === "try" ? t("2. Try it") : t("3. See the results, and undo");
   return <section className={`panel form-panel ${className}`}>
-    <div className="panel-title"><h2>{title}<BetaTag names={beta} /></h2></div>
+    <div className="panel-title"><h2>{title}<BetaTag names={beta} /></h2>{side}</div>
     {children}
   </section>;
 }

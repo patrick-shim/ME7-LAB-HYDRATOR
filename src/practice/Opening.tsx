@@ -21,7 +21,7 @@ export function OpeningProblems({ hosts }: { hosts: ExposureHost[] }) {
         <KeyText as="p">{t("The DNS server of this network does not know the name. It probably answers for your domain itself, as Pi-hole or a company's server does. Let it ask public DNS for {name}. In Pi-hole, add this dnsmasq line; on another server, a conditional forwarder.", { name: group.forward })}</KeyText>
         <div className="opening-line"><code>{line}</code><button className="button small" onClick={() => copy(line, line)}>{copied === line ? t("Copied") : t("Copy")}</button>
           {refused === line && <span className="faint" role="status">{t("This computer did not allow copying. Select the text and copy it yourself.")}</span>}</div>
-        <KeyText as="p">{t("Then choose Read again. Perception and Defender EASM look from the internet, so this does not stop them.")}</KeyText>
+        <KeyText as="p">{t("Then choose Refresh. Perception and Defender EASM look from the internet, so this does not stop them.")}</KeyText>
       </div></div>;
     })}
     {hosts.filter(host => host.opens?.state === "wrong").map(({ host, opens }) => <div key={host} className="notice turn" role="status"><Icon name="warning" size={17} /><KeyText as="div">

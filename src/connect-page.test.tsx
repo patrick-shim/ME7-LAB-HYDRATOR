@@ -75,7 +75,7 @@ describe("Connect when the lab's sign-in app is no longer in the tenant", () => 
     expect(loadSubs).toContain("const gone = appMissingIn(value);");
     expect(loadSubs).toContain("if (gone && appMissingSeen.current) appMissingSeen.current(gone.message); else setSubsWarning(engineError(value));");
     // The list stays one function, so opening Connect does not load it twice.
-    expect(loadSubs).toMatch(/\}, \[\]\);\s*$/);
+    expect(loadSubs).toMatch(/\}, \[lab\.labId, account\]\);\s*$/);
     expect(source).toContain("const appMissingSeen = useRef(onAppMissing);\n  appMissingSeen.current = onAppMissing;");
     // Any other warning is shown under the list as before.
     expect(appMissing("Azure did not answer. Choose Refresh.")).toBeNull();

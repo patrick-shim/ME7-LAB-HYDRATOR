@@ -4,7 +4,7 @@ import type { ReactNode } from "react";
 import { Icon, type IconName } from "../ui";
 import { KeyText } from "./KeyText";
 import { BrandIcon, type BrandName } from "../brand/icons";
-import { T, and, getLang, t, tx } from "../i18n";
+import { T, and, dateLocale, getLang, t, tx } from "../i18n";
 import type { Notice } from "../types";
 
 export function Heading({ kicker, title, text, children }: { kicker: string; title: string; text: string; children?: ReactNode }) {
@@ -24,7 +24,19 @@ export function More({ children }: { children: ReactNode }) {
 /** A part of a page that could not be read: why, and the way to read it again. */
 export function ReadProblem({ text, reading = false, onAgain }: { text: string; reading?: boolean; onAgain: () => void }) {
   return <div className="notice turn" role="status"><Icon name="warning" size={17} /><KeyText as="div">{text}{" "}
-    <button className="button small" onClick={onAgain} disabled={reading}><Icon name="refresh" size={13} spin={reading} />{t("Read again")}</button></KeyText></div>;
+    <button className="button small" onClick={onAgain} disabled={reading}><Icon name="refresh" size={13} spin={reading} />{t("Refresh")}</button></KeyText></div>;
+}
+
+/** When what a page shows was read, and the way to read it now. It stays on screen while the app reads again. */
+export function UpdatedAt({ at, reading, disabled = false, onRefresh }: { at: number; reading: boolean; disabled?: boolean; onRefresh?: () => void }) {
+  return <div className="updated-at"><span role="status">{reading ? t("Checking for changes…") : t("Updated {time}", { time: readAt(at) })}</span>
+    {onRefresh && <button className="button small ghost" onClick={onRefresh} disabled={reading || disabled}><Icon name="refresh" size={13} spin={reading} />{t("Refresh")}</button>}</div>;
+}
+
+/** The time alone for today, with the date for any other day. */
+export function readAt(at: number, now = new Date()): string {
+  const date = new Date(at);
+  return date.toLocaleString(dateLocale(), { ...(date.toDateString() === now.toDateString() ? {} : { dateStyle: "medium" }), timeStyle: "short" } as Intl.DateTimeFormatOptions);
 }
 
 /** Marks what runs on an API that Microsoft still calls beta or preview: `names` as in engine/previews.json. */

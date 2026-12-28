@@ -149,7 +149,7 @@ Cases to work on as an analyst in a security operations center (SOC), over the s
 
 ### Web app attack and defense
 
-Needs the OWASP Juice Shop option.
+Needs the OWASP Juice Shop option. The page shows at once what it last read, with the time, and reads again after a day, after a change or a Perception run, and with **Refresh**.
 
 - **With Defender EASM** ([details](perception.md#defender-easm-lab-option)), the page lists the lab's web hosts with where each comes from (made by Hydrate, found by EASM), their owner check and last Perception run, and below them what EASM was given to start from. It starts Perception's playbooks, after it asks, because Perception bills each run: **Start the pen test** on one host, **Test both hosts** to compare Juice Shop with and without the WAF, and **Start Protect web app** on the host behind the WAF.
 - **Without Defender EASM**, the page gives the host names, and you start the playbooks on **Perception playbooks**.

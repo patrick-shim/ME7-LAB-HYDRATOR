@@ -2,11 +2,14 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { keepRead, recallRead } from "./kept";
 import { useOneRead } from "./one-read";
 import { desktop, engineError } from "./ui";
 import type { DesktopAccess, LabProfile, LabStatus, Operation, ScenarioView } from "./types";
 
 const EVERY_MS = 30_000;
+/** A VM read this short a time ago still shows when you come back to a page, until the new answer is there. */
+const VM_KEPT_MS = 5 * 60_000;
 
 /**
  * The lab's record on this computer (no sign-in needed). Read again while a
@@ -35,13 +38,17 @@ export function useLabStatus(lab: LabProfile, operation: Operation | null) {
  * Read even with the VM option off: a VM from an earlier run still costs money.
  */
 export function useLabVm(lab: LabProfile, signedIn: boolean) {
-  const [vm, setVm] = useState<DesktopAccess | undefined>(undefined);
+  const [vm, setVm] = useState<DesktopAccess | undefined>(() => signedIn ? recallRead<DesktopAccess>(`vm.${lab.labId}`, VM_KEPT_MS)?.value : undefined);
   const [problem, setProblem] = useState<string | null>(null);
   const [reading, setReading] = useState(false);
   const read = useOneRead(useCallback(async () => {
     if (!signedIn) return;
     setReading(true);
-    try { setVm(await invoke<DesktopAccess>("vm_access", { labId: lab.labId })); setProblem(null); }
+    try {
+      const answer = await invoke<DesktopAccess>("vm_access", { labId: lab.labId });
+      keepRead(`vm.${lab.labId}`, answer);
+      setVm(answer); setProblem(null);
+    }
     catch (value) { setProblem(engineError(value)); }
     finally { setReading(false); }
   }, [signedIn, lab.labId]));

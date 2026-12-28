@@ -244,7 +244,7 @@ const PATIENCE: Duration = Duration::from_secs(25);
 /// How long it waits for a session's own details; the session's state shows
 /// without them.
 const DETAILS: Duration = Duration::from_secs(10);
-const NO_ANSWER: &str = "Microsoft did not answer in time. Choose Read again.";
+const NO_ANSWER: &str = "Microsoft did not answer in time. Choose Refresh.";
 
 /// An answer that came within `limit`; none after a note in the lab's log
 /// that names what is missing from the panel.
@@ -405,7 +405,7 @@ pub async fn view(api: &dyn Api, lab: &LabContext, endpoint: Option<String>) -> 
             let reads: Vec<_> = last.found.into_iter().map(|(host, row)| details(api, &lab.lab_id, host, row)).collect();
             let (runs, complete): (Vec<_>, Vec<bool>) = futures_util::future::join_all(reads).await.into_iter().unzip();
             if last.incomplete || complete.contains(&false) {
-                view.perception_problem = Some("Perception did not answer every question, so a run may be missing here, or not show as it is now. Choose Read again.".into());
+                view.perception_problem = Some("Perception did not answer every question, so a run may be missing here, or not show as it is now. Choose Refresh.".into());
             }
             runs
         }

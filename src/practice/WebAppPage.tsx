@@ -1,20 +1,20 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import { tokenProblem } from "../components/DnsRecords";
 import { invoke } from "@tauri-apps/api/core";
-import { dateLocale, t, tx } from "../i18n";
-import { useOneRead } from "../one-read";
+import { dateLocale, sentences, t, tx } from "../i18n";
 import { Icon, useCopy, engineError, openLink } from "../ui";
 import { KeyText } from "../components/KeyText";
 import { EasmSeeds, Path, SourceLegend, Sources, seedCount } from "./EasmSeeds";
 import { OpeningProblems, OpensChip } from "./Opening";
 import { OwnerSteps } from "./OwnerSteps";
-import { NeedSignIn, ReadProblem } from "../components/PageParts";
+import { NeedSignIn, ReadProblem, UpdatedAt, readAt } from "../components/PageParts";
 import { Confirm, NotBuilt, OptionOff, Part, PracticeHeading, Row, StateChip, type PracticeProps } from "../components/Practice";
 import { juiceHostName, juiceWafHostName, targetsZone, toolAddressProblem } from "../lab-options";
 import { type RunOperation } from "../lab-view";
 import { useLabStatus, useScenario } from "../lab-reads";
 import { sessionPage } from "../threat-articles";
 import { DEFENDER_URL, groupUrl } from "../lab-links";
+import { lastStepAt, optionsMark, readExposure, untilRead, useReading } from "./exposure";
 import { practiceState, type PracticeState } from "./states";
 import type { ExposureHost, ExposureView, LabOptions, LabProfile, PerceptionRun, WafView } from "../types";
 
@@ -74,17 +74,6 @@ function discoveryText(view: ExposureView): { value: string; note: string } {
   return { value: t("Running"), note: t("Can take a few hours") };
 }
 
-/** Whether something the page shows still goes on: a Perception run or a discovery. */
-export function working(view: ExposureView | null): boolean {
-  const discovery = view?.discovery?.state ?? "";
-  return !!view && (view.hosts.some(h => h.lastRun?.holds) || (!!discovery && !["completed", "failed"].includes(discovery)));
-}
-
-/** Whether a host has its token, but public DNS does not show the record yet. */
-export function waitsForDns(view: ExposureView | null): boolean {
-  return !!view?.hosts.some(h => h.owner === "missing" && !!h.record?.value);
-}
-
 /** Whether the host is there to test and no run holds it. */
 export function free(host: ExposureHost): boolean {
   return !host.stopped && !host.lastRun?.holds;
@@ -94,9 +83,6 @@ export function free(host: ExposureHost): boolean {
 export function unproven(host: ExposureHost, verified: string[], perceptionRead: boolean): boolean {
   return !verified.includes(host.host) && (host.owner === "missing" || (perceptionRead && (!host.lastRun || !!host.lastRun.noWork)));
 }
-
-/** How often the page reads by itself while something goes on. */
-const EVERY_MS = 60_000;
 
 /** Hosts EASM found by itself that Perception has not tested yet. */
 export function newHosts(hosts: ExposureHost[]): ExposureHost[] {
@@ -115,37 +101,36 @@ function Said({ outcome, by }: { outcome: Outcome | null; by: Action[] }) {
 
 /**
  * What Defender EASM and Perception know of the lab's hosts, and the actions
- * on them. Read when the page opens, when an operation ends (it may have made
- * the workspace or a host), after each action, and every minute while a run
- * or a discovery goes on, or a record is on its way.
+ * on them. The last answer shows at once; it is read again after each action,
+ * after a run or another change, every minute while a run or a discovery goes
+ * on or a record is on its way, and otherwise once a day (exposure.ts).
  */
-function useExposure(lab: LabProfile, on: boolean, locked: boolean, onLab: (lab: LabProfile) => void, onError: (value: unknown) => void, onStarted: () => void) {
-  const [view, setView] = useState<ExposureView | null>(null);
+function useExposure(lab: LabProfile, on: boolean, locked: boolean, stepAt: number, onLab: (lab: LabProfile) => void, onError: (value: unknown) => void, onStarted: () => void) {
+  const state = useReading(lab.labId);
+  const { kept, reading, problem: unread } = state;
+  const view = kept?.view ?? null;
   const [busy, setBusy] = useState<Action | null>(null);
-  const [reading, setReading] = useState(false);
-  // Why the page could not be read, apart from what a button's action said.
-  const [unread, setUnread] = useState<string | null>(null);
   const [outcome, setOutcome] = useState<Outcome | null>(null);
   // An action can take a minute: once you left the page, App says that it failed.
   const gone = useRef(false);
   useEffect(() => { gone.current = false; return () => { gone.current = true; }; }, []);
+  // The newest options: an action can change them before it reads.
+  const latest = useRef(lab);
+  latest.current = lab;
+  const read = useCallback(() => readExposure(latest.current), []);
 
-  const read = useOneRead(useCallback(async () => {
-    setReading(true);
-    try { setView(await invoke<ExposureView>("exposure_view", { labId: lab.labId })); setUnread(null); } catch (value) { setUnread(engineError(value)); } finally { setReading(false); }
-  }, [lab.labId]));
-  useEffect(() => { if (on) void read(); }, [on, read]);
-  const wasLocked = useRef(locked);
+  const options = optionsMark(lab.options);
+  const opened = useRef(false);
   useEffect(() => {
-    if (on && wasLocked.current && !locked) void read();
-    wasLocked.current = locked;
-  }, [on, locked, read]);
-  const follow = on && (working(view) || waitsForDns(view));
-  useEffect(() => {
-    if (!follow) return;
-    const timer = window.setInterval(() => void read(true), EVERY_MS);
-    return () => window.clearInterval(timer);
-  }, [follow, read]);
+    if (!on || busy || reading) return;
+    // While the lab is built every step changes it: that is read once the run ends.
+    const wait = untilRead(state, { options, stepAt: locked ? 0 : stepAt, opening: !opened.current, at: Date.now() });
+    opened.current = true;
+    if (wait === null) return;
+    if (wait === 0) { void readExposure(latest.current, true); return; }
+    const timer = window.setTimeout(() => void readExposure(latest.current, true), wait);
+    return () => window.clearTimeout(timer);
+  }, [on, busy, reading, locked, state, options, stepAt]);
 
   const call = (action: "discover" | "set-aside" | "pen-test" | "protect" | "stop" | "start", host?: string) =>
     invoke("exposure_action", { labId: lab.labId, action, host: host ?? null, session: null }).then(() => { if (action === "pen-test" || action === "protect") onStarted(); });
@@ -161,7 +146,7 @@ function useExposure(lab: LabProfile, on: boolean, locked: boolean, onLab: (lab:
       if (gone.current) onError(text); else setOutcome({ action, text, failed: true });
     }
     setBusy(null);
-    if (!gone.current) await read();
+    await read();
   }
 
   const discover = () => act("discover", async () => {
@@ -208,7 +193,7 @@ function useExposure(lab: LabProfile, on: boolean, locked: boolean, onLab: (lab:
       return t("Perception started a pen test on both hosts. In a few minutes each shows its test plan in the Defender portal, under Perception > Sessions: approve both and the tests begin. When both are done, compare their reports: what only {open} shows is what the WAF stops.", { open: openHost });
     }, reason => started.length > 0 ? t("The pen test on {host} started; the one on {other} did not: {reason}", { host: started[0], other: openHost, reason }) : reason);
   };
-  return { view, busy, reading, unread, outcome, read, discover, setAside, own, penTest, protect, testBoth, run, letToolIn };
+  return { view, at: kept?.at ?? 0, busy, reading, unread, outcome, read, discover, setAside, own, penTest, protect, testBoth, run, letToolIn };
 }
 
 type Exposure = ReturnType<typeof useExposure>;
@@ -223,7 +208,7 @@ export function WebAppPage({ lab, signedIn, operation, locked, why, runOperation
   const { status } = useLabStatus(lab, operation);
   const easm = !!lab.options?.easm;
   // Without EASM it is read for DVWA and WebGoat: which of them run.
-  const exposure = useExposure(lab, signedIn && (easm || !!targetsZone(lab.options)), locked, onLab, onError, onStarted);
+  const exposure = useExposure(lab, signedIn && (easm || !!targetsZone(lab.options)), locked, lastStepAt(status), onLab, onError, onStarted);
   // The host the pen test is for: chosen there, or with a host's own button above it.
   const [picked, setPicked] = useState("");
   const prepare = (host: string) => {
@@ -239,7 +224,7 @@ export function WebAppPage({ lab, signedIn, operation, locked, why, runOperation
     {heading}
     {!signedIn && <NeedSignIn onGo={onConnect} />}
     {scenarioProblem && <ReadProblem text={tx(scenarioProblem)} onAgain={() => void readScenario()} />}
-    <Part name="ready">
+    <Part name="ready" side={signedIn && exposure.view && <UpdatedAt at={exposure.at} reading={exposure.reading} disabled={!!exposure.busy} onRefresh={() => void exposure.read()} />}>
       {easm ? signedIn ? <Hosts options={lab.options} exposure={exposure} locked={locked} why={why} onPrepare={prepare} onHydrate={onHydrate} onOptions={onOptions} onError={onError} /> : <KeyText className="panel-copy">{t("Sign in on Connect to see what Defender EASM found.")}</KeyText>
         : <PlainHosts lab={lab} state={practiceState("webapp", lab, status, scenario)} waf={scenario ? !!waf : undefined} exposure={exposure} locked={locked} why={why} onError={onError} />}
       {(lab.options.dvwa || lab.options.webgoat) && <OtherTool address={lab.options.targetsCallback ?? ""} exposure={exposure} locked={locked} why={why} />}
@@ -366,7 +351,7 @@ export function Hosts({ options, exposure, locked, why, onPrepare, onHydrate, on
   const notAllowed = <span className="faint" role="status">{t("This computer did not allow copying. Select the text and copy it yourself.")}</span>;
   return <>
     {view.workspace && <KeyText className="panel-copy">{t("Defender EASM looks at the lab from the internet, starting from what is the lab's. The marks say what Hydrate made and what EASM found.")}</KeyText>}
-    {unread && <ReadProblem text={tx(unread)} reading={reading} onAgain={() => void read()} />}
+    {unread && <ReadProblem text={sentences(tx(unread), t("The page still shows what it read before ({time}).", { time: readAt(exposure.at) }))} reading={reading} onAgain={() => void read()} />}
     {!view.workspace && <NotBuilt text={t("The Defender EASM workspace is not built yet. Hydrate builds it, and shows the cost first.")} onHydrate={onHydrate} />}
     {[view.easmProblem, view.perceptionProblem].filter(Boolean).map((text, index) => <div key={index} className="notice turn" role="status"><Icon name="warning" size={17} /><KeyText as="div">{tx(text!)}</KeyText></div>)}
     {(view.workspace || view.hosts.length > 0) && <div className="exposure-summary">
@@ -408,7 +393,6 @@ export function Hosts({ options, exposure, locked, why, onPrepare, onHydrate, on
     </div>}
     <Said outcome={exposure.outcome} by={["stop", "start"]} />
     <div className="form-actions">
-      <button className="button ghost" onClick={() => void read()} disabled={!!exposure.busy || reading}><Icon name="refresh" size={15} spin={reading} />{t("Read again")}</button>
       {view.hosts.length > 0 && <button className="button ghost" onClick={() => copy("hosts", view.hosts.map(h => h.host).join("\n"))}>{copied === "hosts" ? t("Copied") : t("Copy the host list")}</button>}
       {refused === "hosts" && notAllowed}
     </div>

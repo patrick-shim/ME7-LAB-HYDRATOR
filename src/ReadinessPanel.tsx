@@ -5,6 +5,7 @@ import { checksForScenario, countsForChecks, filterChecks, isUnverified, type St
 import type { CheckCategory, CheckStatus, ReadinessCheck, ScanReport, ScenarioId } from "./types";
 import { Icon, openLink, readableDate, type IconName } from "./ui";
 import { KeyText } from "./components/KeyText";
+import { useKept } from "./kept";
 import { BetaTag } from "./components/PageParts";
 
 const scenarios: { id: ScenarioId; name: string; products: string; icon: IconName }[] = [
@@ -61,7 +62,9 @@ export function CheckRow({ check, openLink }: { check: ReadinessCheck; openLink:
 
 /** Read-only readiness scan for the signed-in lab tenant and its subscription. */
 export function ReadinessPanel({ tenantId, subscriptionId, onError }: { tenantId: string; subscriptionId: string; onError: (value: unknown) => void }) {
-  const [report, setReport] = useState<ScanReport | null>(null);
+  // Still there when you come back to the page; it says when it was scanned.
+  const [kept, setReport] = useKept<ScanReport>(`readiness.${tenantId} ${subscriptionId}`);
+  const report = kept?.value ?? null;
   const [busy, setBusy] = useState(false);
   const [scenario, setScenario] = useState<ScenarioId | "all">("all");
   const [filter, setFilter] = useState<StatusFilter>("all");

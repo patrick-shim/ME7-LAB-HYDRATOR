@@ -4,9 +4,10 @@ import { t, tx } from "../i18n";
 import { Icon, engineError, openLink, useCopy } from "../ui";
 import { ADVANCED_HUNTING } from "../components/HuntingQueries";
 import { KeyText } from "../components/KeyText";
-import { NeedSignIn, ReadProblem } from "../components/PageParts";
+import { NeedSignIn, ReadProblem, readAt } from "../components/PageParts";
 import { Part, PracticeHeading, Row, StateChip, type PracticeProps } from "../components/Practice";
 import { ProductChip } from "../components/SignalItems";
+import { useKept } from "../kept";
 import { useScenario } from "../lab-reads";
 import { recall, remember } from "../remembered";
 import { EasmConnectionRow, type EasmData } from "./EasmConnection";
@@ -41,7 +42,9 @@ export function HuntingPractice({ labId, view, locked, why, onOptions, onHydrate
   const cases = view.hunting ?? [];
   const [open, setOpen] = useState<string | null>(first);
   const [done, setDone] = useState<string[]>(() => (recall(`huntingDone.${labId}`) ?? "").split(",").filter(Boolean));
-  const [records, setRecords] = useState<CaseRecords[] | null>(null);
+  // Still there when you come back to the page, until a new set of signals is sent.
+  const [kept, setRecords] = useKept<CaseRecords[]>(`hunting.${labId} ${view.signalsAt} ${view.identity?.signalsAt}`);
+  const records = kept?.value ?? null;
   const finish = (id: string) => {
     const next = done.includes(id) ? done.filter(item => item !== id) : [...done, id];
     setDone(next);
@@ -53,7 +56,7 @@ export function HuntingPractice({ labId, view, locked, why, onOptions, onHydrate
       <SignalsRow title={t("Threat signals")} off={!view.chosen} sentAt={view.signalsAt} cases={numbers(cases, "signals")} label={t("Open Threat signals")} onOpen={onSignals} />
       <SignalsRow title={t("Active Directory signals")} off={!view.identity} sentAt={view.identity?.signalsAt ?? null} cases={numbers(cases, "identity")} label={t("Open Active Directory")} onOpen={onIdentity} />
       {view.easm !== undefined && <EasmConnectionRow easm={view.easm} data={easmData(cases, records)} cases={numbers(cases, "easm")} onOptions={onOptions} onHydrate={onHydrate} />}
-      <RecordsCheck cases={cases} labId={labId} records={records} onRecords={setRecords} disabled={locked} why={why} />
+      <RecordsCheck cases={cases} labId={labId} records={records} checkedAt={kept?.at} onRecords={setRecords} disabled={locked} why={why} />
     </Part>
     <Part name="try">
       <div className="hunt-how">
@@ -91,7 +94,7 @@ function SignalsRow({ title, off, sentAt, cases, label, onOpen }: { title: strin
 }
 
 /** Asks Defender whether it holds records for the cases, so nobody hunts for what has not arrived yet. */
-function RecordsCheck({ cases, labId, records, onRecords, disabled, why }: { cases: HuntingCase[]; labId: string; records: CaseRecords[] | null; onRecords: (value: CaseRecords[]) => void; disabled: boolean; why?: string }) {
+function RecordsCheck({ cases, labId, records, checkedAt, onRecords, disabled, why }: { cases: HuntingCase[]; labId: string; records: CaseRecords[] | null; checkedAt?: number; onRecords: (value: CaseRecords[]) => void; disabled: boolean; why?: string }) {
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   async function check() {
@@ -104,7 +107,7 @@ function RecordsCheck({ cases, labId, records, onRecords, disabled, why }: { cas
       <button className="button small" onClick={check} disabled={disabled || busy} title={why ?? t("Runs the cases' queries in Defender and counts what they find. Changes nothing.")}><Icon name={busy ? "refresh" : "search"} size={13} spin={busy} />{busy ? t("Checking…") : t("Check the records in Defender")}</button>
       {records && !busy && <KeyText as="span" className="field-hint" role="status">{found === cases.length
         ? t("Defender holds records for all {total} cases.", { total: cases.length })
-        : t("Defender holds records for {found} of {total} cases. New signals can take up to an hour to show, new data from EASM up to 32 hours.", { found, total: cases.length })}</KeyText>}
+        : t("Defender holds records for {found} of {total} cases. New signals can take up to an hour to show, new data from EASM up to 32 hours.", { found, total: cases.length })}{checkedAt && <> {t("Updated {time}", { time: readAt(checkedAt) })}</>}</KeyText>}
     </div>
     {problem && <div className="notice turn" role="status"><Icon name="warning" size={17} /><KeyText as="div">{tx(problem)}</KeyText></div>}
   </div>;

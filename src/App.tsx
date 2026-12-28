@@ -42,6 +42,8 @@ import { DehydratePage } from "./DehydratePage";
 import { computerNeedsYou } from "./computer-view";
 import { isCleanup } from "./cleanup";
 import { usePlaybookRuns, waitsForYou } from "./playbook-runs";
+import { behind, exposureChanged, forgetExposure, keepExposureOf, readingOf, runsMark } from "./practice/exposure";
+import { dropReads } from "./kept";
 import { sessionPage, useThreatArticles } from "./threat-articles";
 
 const VERSION: string = pkg.version;
@@ -115,6 +117,14 @@ export default function App() {
   const playbookRuns = usePlaybookRuns(signedIn ? lab.labId : null, page === "playbooks", useCallback((run: PlaybookRun) => {
     notify(run.status === "succeeded" && !run.noReport ? t("{playbook} is done. See the result in Perception.", { playbook: run.playbook }) : t("{playbook} stopped before it was done. See why in Perception.", { playbook: run.playbook }));
   }, []), useCallback((run: PlaybookRun) => notify(t("Perception waits for your approval: {playbook}", { playbook: run.name || run.playbook })), []));
+  // Web app attack and defense shows the same runs: once one of them moves on, it is read again there.
+  const webRuns = playbookRuns.runs && lab ? `${lab.labId} ${runsMark(playbookRuns.runs)}` : null;
+  useEffect(() => {
+    const view = lab && readingOf(lab.labId).kept?.view;
+    if (view && playbookRuns.runs && behind(view, playbookRuns.runs)) exposureChanged(lab.labId);
+    // Only when a run changed, not each time the list is read.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [webRuns]);
   const [closing, setClosing] = useState<string | null>(null);
   useEvent<string>("closing-after-run", useCallback(label => setClosing(label), []));
   const signInWait = useSignInWait();
@@ -129,6 +139,7 @@ export default function App() {
   const plansFrom = useRef(0);
   const dropPlans = useCallback(() => { plansFrom.current = Date.now(); setPlans({}); }, []);
   useLayoutEffect(dropPlans, [session, dropPlans]);
+  useLayoutEffect(dropReads, [session]);
   const runsOn = operation?.labId;
   useLayoutEffect(() => runsOn === undefined ? undefined : dropPlans, [runsOn, dropPlans]);
   const savePlan = useCallback((id: string, plan: CachedPlan, readFrom: number) => {
@@ -164,6 +175,7 @@ export default function App() {
     const list = await invoke<LabProfile[]>("list_labs");
     // A lab that reads the same stays the object it was: nothing that follows it starts over.
     setLabs(previous => keepUnchanged(previous, list));
+    keepExposureOf(list.map(item => item.labId));
     return list;
   }, []);
 
@@ -172,11 +184,16 @@ export default function App() {
   // to the same file. Read them again when an operation ends and when the
   // window comes back to the front, so a later save here never writes an
   // old copy of the options over the new one.
-  const hadOperation = useRef(false);
+  const hadOperation = useRef(operation);
   useEffect(() => {
     if (!desktop) return;
-    if (hadOperation.current && !operation) refreshLabs().catch(() => {});
-    hadOperation.current = !!operation;
+    const before = hadOperation.current;
+    if (before && !operation) {
+      // What was read of the lab's web apps is from before the run.
+      if (before.kind === "dehydrate") forgetExposure(before.labId); else if (before.kind !== "update") exposureChanged(before.labId);
+      refreshLabs().catch(() => {});
+    }
+    hadOperation.current = operation;
   }, [operation, refreshLabs]);
   useEffect(() => {
     if (!desktop) return;

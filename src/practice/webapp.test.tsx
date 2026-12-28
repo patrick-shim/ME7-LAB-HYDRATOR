@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
-import { OtherTool, PlainHosts, WebAppPage, free, newHosts, runTone, unproven, waitsForDns, working } from "./WebAppPage";
+import { OtherTool, PlainHosts, WebAppPage, free, newHosts, runTone, unproven } from "./WebAppPage";
+import { waitsForDns, working } from "./exposure";
 import { EasmSeeds, Path, Sources, seedCount } from "./EasmSeeds";
 import { OpeningProblems, OpensChip, notHere } from "./Opening";
 import { OwnerSteps, stepsDone } from "./OwnerSteps";
