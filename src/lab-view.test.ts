@@ -171,10 +171,9 @@ describe("run status", () => {
     }
   });
 
-  it("tells what the portal step is doing once it reports", () => {
+  it("names the portal step under way", () => {
     const status = runStatus(plan, {}, { ...op, kind: "portal" });
-    expect(runHeadline(status)).toBe("Sign in to the Defender window the app opened, then leave it open");
-    expect(runHeadline(status, null, "Turning on the connector")).toBe("Working in Defender: session-host");
+    expect(runHeadline(status)).toBe("Working in Defender: session-host");
   });
 
   it("shows a cleanup, a portal sign-in or a read error rather than a hydrate step", () => {

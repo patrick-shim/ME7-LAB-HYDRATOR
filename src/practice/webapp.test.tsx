@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { OtherTool, PlainHosts, WebAppPage, free, newHosts, runTone, unproven, waitsForDns, working } from "./WebAppPage";
 import { EasmSeeds, Path, Sources, seedCount } from "./EasmSeeds";
+import { OpeningProblems, OpensChip, notHere } from "./Opening";
 import { OwnerSteps, stepsDone } from "./OwnerSteps";
 import { labDomainProblems, optionProblems, toolAddressProblem } from "../lab-options";
 import type { ExposureHost, ExposureView, LabOptions, LabProfile, PerceptionRun } from "../types";
@@ -52,6 +53,14 @@ describe("Web app attack and defense", () => {
     expect(unproven(host({ owner: "missing" }), [], false)).toBe(true);
   });
 
+  it("does not take a run whose agent never began for one that goes on, or as proof", () => {
+    const dead = { ...run("running"), noWork: true };
+    expect(runTone(dead)).toBe("bad");
+    expect(unproven(host({ lastRun: dead }), [], true)).toBe(true);
+    // Perception still holds the host with it.
+    expect(free(host({ lastRun: dead }))).toBe(false);
+  });
+
   it("ticks each step once it is done, and looks for a record on its way", () => {
     expect(stepsDone(host({ owner: "missing" }), "", false)).toBe(0);
     expect(stepsDone(host({ owner: "missing" }), "t", false)).toBe(1);
@@ -64,6 +73,19 @@ describe("Web app attack and defense", () => {
   });
 
   const text = (node: Parameters<typeof renderToStaticMarkup>[0]) => renderToStaticMarkup(node).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+
+  it("says why a host does not open here, once for each name to forward", () => {
+    const opens = (state: string, forward = "") => ({ state, forward, why: "" });
+    const rows = [host({ opens: opens("here") }), host({ host: "dvwa.lab.contoso.com", origin: "dvwa", opens: opens("notHere", "lab.contoso.com") }), host({ host: "webgoat.lab.contoso.com", origin: "webgoat", opens: opens("notHere", "lab.contoso.com") })];
+    expect(notHere(rows)).toEqual([{ forward: "lab.contoso.com", hosts: ["dvwa.lab.contoso.com", "webgoat.lab.contoso.com"] }]);
+    const said = text(<OpeningProblems hosts={rows} />);
+    expect(said).toContain("server=/lab.contoso.com/1.1.1.1");
+    expect(said.match(/not on this computer/g)).toHaveLength(1);
+    expect(text(<OpeningProblems hosts={[rows[0], host()]} />).trim()).toBe("");
+    expect(text(<OpeningProblems hosts={[host({ opens: opens("wrong") })]} />)).toContain("does not show its page");
+    const chip = (row: ExposureHost) => text(<OpensChip row={row} onError={() => {}} />);
+    expect([chip(rows[0]), chip(rows[1]), chip(host())].map(s => s.trim())).toEqual(["Open the site", "Not on this computer", ""]);
+  });
 
   it("marks where each host comes from, and how it got there", () => {
     expect(text(<Sources row={host()} />).trim()).toBe("Hydrate EASM");

@@ -7,6 +7,7 @@ mod closing;
 pub mod cli;
 mod computer;
 mod portal;
+mod portal_sign_in;
 pub mod engine;
 pub mod models;
 pub(crate) mod profiles;
@@ -313,6 +314,9 @@ pub fn run() {
             }
             updater::on_start(app.handle().clone());
             notices::on_start(app.handle().clone());
+            // A Defender sign-in forgotten while its files were still in use.
+            let sweeping = app.handle().clone();
+            tauri::async_runtime::spawn(async move { portal_sign_in::sweep(&sweeping).await });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

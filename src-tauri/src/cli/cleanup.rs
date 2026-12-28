@@ -175,6 +175,7 @@ pub(super) async fn dehydrate(state: &AppState, args: &Args, id: String) -> Resu
     save_rotated(state, &id).await?;
     let report = report.inspect_err(|e| crate::activitylog::write(&id, "error", "", &format!("Stopped: {e}")))?;
     let mut report = crate::after_dehydrate(&ctx, &api, &state.journal, report).await?;
+    let _ = crate::portal_sign_in::forget(&ctx.lab_id);
     // The engine words each reason for the window: here the way on is a command, in the result and in the closing lines.
     super::output::cleanup_said_here(&mut report, "dehydrate", &id);
     let value = serde_json::to_value(report).unwrap_or_default();

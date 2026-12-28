@@ -169,6 +169,18 @@ pub async fn resolve(name: &str, kind: &str) -> Option<Answer> {
     None
 }
 
+/// Whether this computer finds an address for `host` that public DNS gives too.
+#[cfg(not(test))]
+pub async fn leads_to_public_address(host: &str) -> bool {
+    let (Ok(here), Some(there)) = (tokio::net::lookup_host((host, 443)).await, resolve(host, "A").await) else { return false };
+    here.into_iter().any(|a| there.addresses.contains(&a.ip().to_string()))
+}
+
+#[cfg(test)]
+pub async fn leads_to_public_address(_host: &str) -> bool {
+    false
+}
+
 #[cfg(test)]
 pub async fn resolve(_name: &str, _kind: &str) -> Option<Answer> {
     None

@@ -143,6 +143,26 @@ async fn a_service_that_does_not_answer_is_named_and_the_rest_shows() {
     assert_eq!(view.hosts[1].waf.as_deref(), Some("Could not be read"), "an unread policy is not the same as no WAF");
 }
 
+/// As Perception left the runs of 28 December 2026: refused, "running" for
+/// hours, and changed by nobody.
+#[tokio::test]
+async fn a_run_whose_agent_never_began_is_told_from_one_at_work() {
+    let read = |status: &str, hours: i64, agent: Value| {
+        let api = FakeApi::new();
+        api.expect(Method::Get, "sessions/s-1", 200, json!({ "id": "s-1", "status": status, "createdDateTime": hours_ago(hours) }));
+        api.expect(Method::Get, "sessions/s-1/agentRuns", 200, json!({ "value": [agent] }));
+        async move { exposure::session(&api, "s-1").await.unwrap() }
+    };
+    let made = "2026-12-28T05:03:29.9Z";
+    let untouched = || json!({ "status": "running", "createdDateTime": made, "lastModifiedDateTime": made });
+    let dead = read("running", 1, untouched()).await;
+    assert!(dead.no_work && dead.holds, "the host is not free until it is stopped");
+    assert!(read("failed", 1, json!({ "status": "failed", "createdDateTime": made, "lastModifiedDateTime": made })).await.no_work);
+    // It has only just started.
+    assert!(!read("running", 0, untouched()).await.no_work);
+    assert!(!read("running", 1, json!({ "status": "running", "createdDateTime": made, "lastModifiedDateTime": "2026-12-28T05:03:31Z" })).await.no_work);
+}
+
 /// One session Perception does not answer for does not hide the others.
 #[tokio::test(start_paused = true)]
 async fn the_sessions_read_in_time_show_when_another_is_not() {
@@ -392,8 +412,30 @@ async fn a_host_perception_has_not_verified_says_what_to_do() {
         json!({ "id": 2, "result": { "structuredContent": { "value": [pen_test_playbook()] } } }),
         json!({ "id": 3, "result": { "isError": true, "content": [{ "type": "text", "text": "HTTP request failed with status code BadRequest: {\"ErrorCode\":\"McpInvalidArgument\",\"ErrorMessage\":\"A playbook target is not a verified authorized domain.\"}" }] } }),
     ]);
+    api.expect(Method::Get, "agenticSecurity/sessions?$top=15", 200, json!({ "value": [] }));
     let refused = exposure::start(&api, &starting_lab(), exposure::PEN_TEST, "juice.contoso.com", None).await.unwrap_err();
     assert!(refused.starts_with("Perception does not show juice.contoso.com as Verified yet") && refused.contains("Approved targets, add juice.contoso.com if it is not there, choose Verify") && !refused.contains('{'), "{refused}");
+}
+
+/// 28 December 2026: "forbidden", and a session that then ran for 18 hours without an agent.
+#[tokio::test]
+async fn a_refused_start_names_the_run_it_left() {
+    let refused = |left: Value| {
+        let [first, second] = hello();
+        let api = mcp_api(vec![
+            first,
+            second,
+            json!({ "id": 2, "result": { "structuredContent": { "value": [pen_test_playbook()] } } }),
+            json!({ "id": 3, "result": { "isError": true, "content": [{ "type": "text", "text": "Perception request was forbidden." }] } }),
+        ]);
+        api.expect(Method::Get, "agenticSecurity/sessions?$top=15", 200, json!({ "value": left }));
+        api.expect(Method::Get, "sessions/s-9/inputs", 200, json!({ "value": [{ "kind": "target", "value": "juice.contoso.com" }] }));
+        async move { exposure::start(&api, &starting_lab(), exposure::PEN_TEST, "juice.contoso.com", None).await.unwrap_err() }
+    };
+    let left = refused(json!([{ "id": "s-9", "displayName": "Run web pen test", "status": "running", "createdDateTime": hours_ago(0) }])).await;
+    assert!(left.contains("session s-9") && left.contains("First stop it") && left.contains("as Verified"), "{left}");
+    let none = refused(json!([])).await;
+    assert!(none.contains("was forbidden") && none.contains("show juice.contoso.com as Verified"), "{none}");
 }
 
 #[tokio::test]

@@ -65,6 +65,7 @@ pub mod playbooks;
 pub mod preflight;
 pub mod previews;
 mod probe;
+pub mod reach;
 pub mod mcp;
 pub mod naming;
 pub mod perception;

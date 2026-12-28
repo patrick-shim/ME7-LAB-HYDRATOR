@@ -20,7 +20,7 @@ const SEEN_KEY: &str = "easmExposureWorkspace";
 const PORTAL: &str = "https://security.microsoft.com/";
 /// The app can do it and check it, in its own Defender window only: the usual
 /// request for a step nobody can check does not fit.
-const ASK: &str = "Choose Do it for me: the app connects the lab's workspace and checks it. If you prefer to do it yourself, follow the steps below, then choose I've done it.";
+const ASK: &str = "The app can connect the lab's workspace to Exposure Management and check it: choose Do it for me.";
 const UNDO: &str = "Exposure Management keeps the name of the lab's Defender EASM workspace after the workspace is deleted. The next lab's Hydrate puts its own in that place. To change it yourself: Defender portal > Exposure management > Initiatives > External Attack Surface Protection > Switch data source.";
 
 /// The lab's workspace, by the four values the Defender portal asks for.

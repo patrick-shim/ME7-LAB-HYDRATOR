@@ -40,7 +40,7 @@ The lab picker switches labs; its last entry opens the Labs page, which has no m
 - **Overview** (`src/OverviewPage.tsx`): six figures, one card for each practice page with its state, the portal links, and Perception's cost this month.
 - **Practice pages** (Try the lab, `src/practice/`): every page has the same three numbered parts in the same order (`src/components/Practice.tsx`): what is ready, try it, see the results and undo. Overview's cards and the pages take the state from one place (`src/practice/states.ts`), so they always agree.
 - **Live log**: a terminal-style log of every action and check, kept across pages. Connect and Dehydrate show the same log for setup and cleanup.
-- **Timeline**: steps grouped by stop, each with its official service icon, its monthly cost when it has one, why it exists, what it will change and, when it needs you, numbered clicks with exact labels and a **Do it for me** button on steps the app can do in its own Defender window.
+- **Timeline**: steps grouped by stop, each with its official service icon, its monthly cost when it has one, why it exists, what it will change and, when it needs you, numbered clicks with exact labels and a **Do it for me** button on steps the app can do in its own Defender window. While it works, the card shows its stages; the window stays hidden until it needs you.
 - **Status pill** in the top bar on every page: Idle, or what is running now.
 
 ## Tokens

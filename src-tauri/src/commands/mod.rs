@@ -145,7 +145,7 @@ pub(crate) async fn control_command(app: tauri::AppHandle, command: String, args
         "remove-setup" if args.get("yes").and_then(Value::as_bool) != Some(true) => Err(crate::cli::REMOVE_SETUP_NEEDS_YES.into()),
         "forget-lab" | "remove-setup" => {
             let id = lab()?;
-            let done = if command == "forget-lab" { forget_lab(id.clone(), state()).await } else { remove_tenant_setup(id.clone(), app.clone(), state()).await };
+            let done = if command == "forget-lab" { forget_lab(id.clone(), app.clone(), state()).await } else { remove_tenant_setup(id.clone(), app.clone(), state()).await };
             if done.is_ok() {
                 let _ = app.emit("lab-forgotten", &id);
             }
@@ -184,6 +184,7 @@ pub(crate) async fn control_command(app: tauri::AppHandle, command: String, args
             let here = state().session.lock().await.as_ref().map(|s| s.lab_id.clone());
             if here.as_deref() != Some(lab.as_str()) {
                 // The window is on another lab (or signed out): only this lab's kept sign-in goes.
+                crate::portal::forget(&app, &lab)?;
                 crate::cli::forget_refresh(&lab)?;
                 return Ok(json!({ "signedOut": false, "forgotten": lab }));
             }

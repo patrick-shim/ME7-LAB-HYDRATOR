@@ -265,9 +265,11 @@ fn load_chunks(service: &str, lab_id: &str) -> Result<Option<String>, String> {
 /// Forgets the kept sign-in. An error when the credential store kept any of
 /// it: nothing may then say that it is forgotten.
 pub(crate) fn forget_refresh(lab_id: &str) -> Result<(), String> {
+    // The Defender window's own sign-in goes with it.
+    let defender = crate::portal_sign_in::forget(lab_id);
     WRITES
         .store(lab_id, WRITES.ticket(), || first_error([KEYRING_SERVICE, EARLIER_SERVICE].into_iter().map(|service| forget_in(service, lab_id))).map(|()| true))
-        .map(|_| ())
+        .and(defender)
 }
 
 fn forget_in(service: &str, lab_id: &str) -> Result<(), String> {

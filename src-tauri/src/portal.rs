@@ -1,8 +1,8 @@
 //! Defender portal actions that Microsoft exposes only to the portal itself.
 //!
-//! The app opens its own window on security.microsoft.com. The operator signs
-//! in there once (until the window closes). The app then runs a fixed
-//! script in that page, which calls the portal's own endpoints with the
+//! The app opens its own window on security.microsoft.com, unseen. It shows
+//! itself only while Microsoft asks for a sign-in, which is kept for the lab
+//! (`portal_sign_in`). The app then runs a fixed script in that page, which calls the portal's own endpoints with the
 //! portal's session, exactly as the portal's buttons do. The script reports
 //! back through the page's title, so the remote page is never given access to
 //! the app's commands. Tokens and cookies never leave the page.
@@ -10,7 +10,8 @@
 //! These endpoints are undocumented and can change; every action is verified
 //! afterwards through a supported API, and the guided steps stay as fallback.
 
-use serde::Deserialize;
+use crate::{engine, portal_sign_in};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::time::Duration;
 use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
@@ -18,12 +19,19 @@ use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
 const WINDOW: &str = "defender-portal";
 const ORIGIN: &str = "https://security.microsoft.com";
 const RESULT_PREFIX: &str = "ME7RESULT:";
+/// `ME7STAGE:<script>:<stage>`: how far a script is.
+const STAGE_PREFIX: &str = "ME7STAGE:";
 /// How the readiness probe's answer starts.
 const READY_PREFIX: &str = "ME7READY-";
 const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(300);
 /// How long the app asks again when the signed-in portal does not name its tenant.
 const TENANT_TIMEOUT: Duration = Duration::from_secs(45);
 const ACTION_TIMEOUT: Duration = Duration::from_secs(300);
+/// A kept sign-in passes Microsoft's sign-in pages by itself within this time:
+/// only one that takes longer needs you, and the window shows.
+const PASSES_BY: Duration = Duration::from_secs(4);
+/// A portal that does not answer for this long may be asking something itself.
+const SHOW_PORTAL: Duration = Duration::from_secs(40);
 
 /// Everything the workspace connect needs, read from Azure beforehand.
 #[derive(Clone, Debug)]
@@ -299,6 +307,7 @@ const URBAC_SCRIPT: &str = r#"
     }
   }
   // Wait until the portal shows what was just activated.
+  __stage("verify");
   let info = before;
   for (let i = 0; i < 12 && activated.some(c => !enabledFor(info, c.toLowerCase())); i++) {
     await new Promise(r => setTimeout(r, 5000));
@@ -322,6 +331,7 @@ const EASM_SCRIPT: &str = r#"
   if (same(now, easm.id)) return { ok: true, changed: false };
   if (now && !same(now, easm.replace)) return { ok: false, changed: false, other: now.slice(0, 300) };
   await __call("POST", BASE + "/easm/resourceId", { vendorId: easm.id, vendorName: easm.name, onboardingDate: new Date().toISOString(), isPremium: true });
+  __stage("verify");
   for (let i = 0; i < 12; i++) {
     if (same(connected((await read()) || {}), easm.id)) return { ok: true, changed: true };
     await new Promise(r => setTimeout(r, 5000));
@@ -340,6 +350,7 @@ pub fn script(id: &str, tenant: &str, action: &Action) -> String {
   const status = async () => (await __call("GET", "/apiproxy/mtp/responseApiPortal/onboarding/intune/status")) === 1;
   if (await status()) return { ok: true, changed: false };
   await __call("POST", "/apiproxy/mtp/responseApiPortal/onboarding/intune/provision", {});
+  __stage("verify");
   return { ok: await status(), changed: true };
 "#
         .to_owned(),
@@ -359,6 +370,7 @@ pub fn script(id: &str, tenant: &str, action: &Action) -> String {
   const connect = {{}};
   connect[ws.id] = {{ WorkspaceName: ws.name, SubscriptionId: ws.sub, WorkspaceId: ws.id, ResourceGroup: ws.rg, WorkspaceRegion: ws.region, WorkspaceType: type, WorkspaceStatus: null }};
   await __call("PUT", "/apiproxy/mtp/sentinelOnboarding/sentinel/onboarding/usercontext", {{ workspacesToConnect: connect, workspacesToDisconnect: [], importIncidentCreationRules: false, isocOnboarding: false }});
+  __stage("verify");
   for (let i = 0; i < 48; i++) {{
     const now = (await list()).find(w => (w.workspaceId || "").toLowerCase() === ws.id.toLowerCase());
     if (now) return {{ ok: true, changed: true, primary: type === "Primary" }};
@@ -370,16 +382,20 @@ pub fn script(id: &str, tenant: &str, action: &Action) -> String {
         }
     };
     format!(
-        "(async () => {{ {PRELUDE}\n try {{ const out = await (async () => {{ {body} }})(); __reply({id:?}, out); }} catch (e) {{ __reply({id:?}, Object.assign({{ ok: false }}, __why(e))); }} }})();",
+        "(async () => {{ {PRELUDE}\n const __stage = s => {{ document.title = '{STAGE_PREFIX}{id}:' + s; }};\n try {{ const out = await (async () => {{ {body} }})(); __reply({id:?}, out); }} catch (e) {{ __reply({id:?}, Object.assign({{ ok: false }}, __why(e))); }} }})();",
     )
 }
 
 /// The last answer a script gave through the page's title.
 static ANSWER: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+/// The last stage a script said it is at.
+static STAGE: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
 /// Keeps a page title that is a script's answer; the portal's own are none.
 fn hear(title: String) {
-    if title.starts_with(READY_PREFIX) || title.starts_with(RESULT_PREFIX) {
+    if title.starts_with(STAGE_PREFIX) {
+        *STAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = title;
+    } else if title.starts_with(READY_PREFIX) || title.starts_with(RESULT_PREFIX) {
         *ANSWER.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = title;
     }
 }
@@ -389,108 +405,241 @@ fn answer_to(marker: &str) -> Option<String> {
     ANSWER.lock().unwrap_or_else(std::sync::PoisonError::into_inner).strip_prefix(marker).map(str::to_owned)
 }
 
-/// The tenant the open Defender window was signed in to.
-static WINDOW_TENANT: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+/// The lab whose sign-in the open Defender window has.
+static WINDOW_LAB: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
 
-/// How a Defender window error ends when the change may or may not have
-/// been made; run_in_portal adds what to do for that step.
+/// The end of every message about an action whose result never arrived. What
+/// to do next depends on the step's buttons, so the caller adds that.
 pub const UNSURE: &str = "so the app does not know whether the change was made.";
 
-/// Close the Defender window (sign-out, removed setup, another tenant). It is
-/// private (no stored cookies), so its sign-in ends with it.
+/// Close the Defender window (sign-out, removed setup, another lab). The
+/// lab's kept sign-in stays: [`forget`] removes it.
 pub fn close(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window(WINDOW) {
         let _ = window.destroy();
     }
-    WINDOW_TENANT.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+    WINDOW_LAB.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
+}
+
+/// Closes the window and removes the lab's kept sign-in, in the background
+/// while the browser still holds its files.
+pub fn forget(app: &tauri::AppHandle, lab_id: &str) -> Result<(), String> {
+    if *WINDOW_LAB.lock().unwrap_or_else(std::sync::PoisonError::into_inner) == lab_id {
+        close(app);
+    }
+    let marked = portal_sign_in::forget(lab_id);
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move { portal_sign_in::sweep(&app).await });
+    marked
+}
+
+/// How far an action is, for the card in the app's window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Stage {
+    SignIn,
+    Tenant,
+    Change,
+    Verify,
+}
+
+/// Whom an action is for, and who hears about it.
+pub struct Run<'a> {
+    pub lab_id: &'a str,
+    /// The lab's tenant id (a GUID): the action runs only after the portal
+    /// itself reports that same tenant.
+    pub tenant: &'a str,
+    /// The account the app is signed in with, offered on Microsoft's sign-in page.
+    pub account: &'a str,
+    pub log: &'a (dyn Fn(&str) + Sync),
+    /// The stage, and whether the window shows because it needs you.
+    pub tell: &'a (dyn Fn(Stage, bool) + Sync),
+}
+
+/// The sign-in page with the lab's account filled in: Microsoft's own
+/// `login_hint`. None for any other page, and for one that has it.
+fn with_account(url: &tauri::Url, account: &str) -> Option<tauri::Url> {
+    let asks = url.scheme() == "https" && url.host_str() == Some("login.microsoftonline.com") && url.path().ends_with("/authorize") && !url.query_pairs().any(|(key, _)| key == "login_hint");
+    if !asks || !account.contains('@') {
+        return None;
+    }
+    let mut filled = url.clone();
+    filled.query_pairs_mut().append_pair("login_hint", account);
+    Some(filled)
+}
+
+/// The window's title, seen while you sign in.
+fn title(lang: Option<&str>) -> &'static str {
+    match lang {
+        Some("ko") => r"로그인하세요. 끝나면 이 창은 저절로 사라집니다 (Microsoft ME7 Lab Hydrator)",
+        Some("ja") => r"サインインしてください。終わるとこのウィンドウは自動で消えます (Microsoft ME7 Lab Hydrator)",
+        _ => r"Sign in. This window goes away by itself (Microsoft ME7 Lab Hydrator)",
+    }
+}
+
+fn open(app: &tauri::AppHandle, run: &Run<'_>) -> Result<tauri::WebviewWindow, String> {
+    *WINDOW_LAB.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = run.lab_id.to_owned();
+    let url = format!("{ORIGIN}/homepage?tid={}", urlencoding(run.tenant));
+    let (handle, account) = (app.clone(), run.account.to_owned());
+    // Once: a page that drops the account again is left as it is.
+    let offered = std::sync::atomic::AtomicBool::new(false);
+    let window = WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::External(url.parse().map_err(|_| "Bad portal address.")?))
+        .title(title(crate::window_language().as_deref()))
+        .inner_size(SIGN_IN_SIZE.0, SIGN_IN_SIZE.1)
+        .center()
+        .visible(false)
+        // A page in a window nobody sees goes on working (macOS).
+        .background_throttling(tauri::utils::config::BackgroundThrottlingPolicy::Disabled)
+        .on_navigation(move |url| {
+            let Some(filled) = with_account(url, &account).filter(|_| !offered.swap(true, std::sync::atomic::Ordering::SeqCst)) else { return true };
+            let app = handle.clone();
+            // Not from inside the browser's own question about this page.
+            tauri::async_runtime::spawn(async move {
+                if let Some(window) = app.get_webview_window(WINDOW) {
+                    let _ = window.navigate(filled);
+                }
+            });
+            false
+        })
+        // The page answers in its title. The window keeps its own title, so
+        // the answer is taken from the page here.
+        .on_document_title_changed(|_, title| hear(title));
+    portal_sign_in::sign_in_with(window, portal_sign_in::folder(run.lab_id).as_deref())
+        .build()
+        .map_err(|e| format!("Could not open the Defender window: {e}"))
+}
+
+const SIGN_IN_SIZE: (f64, f64) = (560.0, 720.0);
+
+fn show(window: &tauri::WebviewWindow, size: (f64, f64)) {
+    if !window.is_visible().unwrap_or(false) {
+        let _ = window.set_size(tauri::LogicalSize::new(size.0, size.1));
+        let _ = window.center();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+/// Out of sight, and the app's own window in front: what goes on is said there.
+fn hide(app: &tauri::AppHandle, window: &tauri::WebviewWindow) {
+    if window.is_visible().unwrap_or(true) {
+        let _ = window.hide();
+        if let Some(main) = app.get_webview_window("main") {
+            let _ = main.set_focus();
+        }
+    }
 }
 
 /// Run one action in the app's Defender window, signing in first if needed.
-/// `tenant` is the lab's tenant id (a GUID); the action runs only after the
-/// portal itself reports that same tenant.
-pub async fn run(app: &tauri::AppHandle, tenant: &str, action: Action, log: &(dyn Fn(&str) + Sync)) -> Result<Outcome, String> {
-    // Never act in a window signed in to another lab's tenant.
-    if *WINDOW_TENANT.lock().unwrap_or_else(std::sync::PoisonError::into_inner) != tenant {
+pub async fn run(app: &tauri::AppHandle, run: &Run<'_>, action: Action) -> Result<Outcome, String> {
+    let (lab_id, tenant) = (run.lab_id, run.tenant);
+    let now = tokio::time::Instant::now;
+    // Never act in a window signed in for another lab.
+    if *WINDOW_LAB.lock().unwrap_or_else(std::sync::PoisonError::into_inner) != lab_id {
         close(app);
     }
+    (run.tell)(Stage::SignIn, false);
     let window = match app.get_webview_window(WINDOW) {
         Some(window) => window,
         None => {
-            *WINDOW_TENANT.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = tenant.to_owned();
-            let url = format!("{ORIGIN}/homepage?tid={}", urlencoding(tenant));
-            WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::External(url.parse().map_err(|_| "Bad portal address.")?))
-                .title("Microsoft Defender — sign in, then leave this window open; Microsoft ME7 Lab Hydrator closes it")
-                .inner_size(1100.0, 780.0)
-                // No cookies kept on disk: the sign-in ends with the window.
-                .incognito(true)
-                // The page answers in its title. The window keeps its own
-                // title, so the answer is taken from the page here.
-                .on_document_title_changed(|_, title| hear(title))
-                .build()
-                .map_err(|e| format!("Could not open the Defender window: {e}"))?
+            portal_sign_in::sweep(app).await;
+            open(app, run)?
         }
     };
-    let _ = window.show();
-    let _ = window.set_focus();
 
     // Wait until the portal itself is loaded (not the Microsoft sign-in page).
-    let deadline = tokio::time::Instant::now() + SIGN_IN_TIMEOUT;
+    let mut deadline = now() + SIGN_IN_TIMEOUT;
     // One marker for every round, so a slow portal's late answer still counts.
     let probe = format!("{READY_PREFIX}{}", uuid::Uuid::new_v4().simple());
     let working = banner(leave_open(crate::window_language().as_deref()));
+    let (mut signing_in, mut on_portal_since): (Option<tokio::time::Instant>, Option<tokio::time::Instant>) = (None, None);
     let mut unnamed: Option<tokio::time::Instant> = None;
     let signed_in_to;
     loop {
+        if app.get_webview_window(WINDOW).is_none() {
+            return Err("You closed the sign-in window, so the app changed nothing. Choose Do it for me to try again, or do the step by hand.".into());
+        }
+        if engine::stop::requested(lab_id) {
+            close(app);
+            return Err("Stopped at your request. The app changed nothing in Defender.".into());
+        }
+        if now() > deadline {
+            close(app);
+            return Err("Nobody signed in within 5 minutes, so the app closed the window and changed nothing. Choose Do it for me to try again.".into());
+        }
         let on_portal = window.url().ok().is_some_and(|u| u.origin().ascii_serialization() == ORIGIN && !u.path().starts_with("/login"));
         if on_portal {
+            signing_in = None;
+            let since = *on_portal_since.get_or_insert_with(now);
+            if since.elapsed() < SHOW_PORTAL {
+                hide(app, &window);
+                (run.tell)(Stage::Tenant, false);
+            } else {
+                show(&window, (1100.0, 780.0));
+                (run.tell)(Stage::Tenant, true);
+            }
             let _ = window.eval(&working);
             let _ = window.eval(readiness_probe(&probe));
             tokio::time::sleep(Duration::from_secs(3)).await;
             if let Some(answer) = answer_to(&format!("{probe}:")) {
                 let (seen, facts) = answer.split_once('|').unwrap_or((&answer, ""));
-                let since = *unnamed.get_or_insert_with(tokio::time::Instant::now);
+                let since = *unnamed.get_or_insert_with(now);
                 if !seen.is_empty() || since.elapsed() >= TENANT_TIMEOUT {
                     if seen.is_empty() {
                         // Names only, never values: they show when Microsoft changed an answer.
-                        log(&format!(r"defender tenant answers: {facts}"));
+                        (run.log)(&format!(r"defender tenant answers: {facts}"));
                     }
                     signed_in_to = seen.to_owned();
                     break;
                 }
             }
+        } else {
+            on_portal_since = None;
+            if signing_in.get_or_insert_with(now).elapsed() >= PASSES_BY && !window.is_visible().unwrap_or(false) {
+                show(&window, SIGN_IN_SIZE);
+                (run.tell)(Stage::SignIn, true);
+                deadline = now() + SIGN_IN_TIMEOUT;
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
         }
-        if app.get_webview_window(WINDOW).is_none() {
-            return Err("You closed the Defender window, so the app changed nothing. To try again, choose Do it for me, sign in and leave the window open until the app closes it. Or do the step by hand with the steps below.".into());
-        }
-        if tokio::time::Instant::now() > deadline {
-            return Err("Sign in to Microsoft Defender in the window the app opened within 5 minutes, then choose Do it for me again.".into());
-        }
-        tokio::time::sleep(Duration::from_secs(2)).await;
     }
+    hide(app, &window);
 
     if !same_tenant(&signed_in_to, tenant) {
-        close(app);
-        return Err(if signed_in_to.is_empty() {
-            format!("The Defender window could not confirm which tenant it is signed in to, so the app changed nothing. The lab is in tenant {tenant}; do this step by hand with the steps below.")
-        } else {
-            format!("The Defender window is signed in to tenant {signed_in_to}, but the lab is in tenant {tenant}. The app changed nothing and closed the window; choose Do it for me again and sign in with an account of the lab's tenant.")
-        });
+        if signed_in_to.is_empty() {
+            return Err(format!("The Defender window could not confirm which tenant it is signed in to, so the app changed nothing. The lab is in tenant {tenant}; do this step by hand."));
+        }
+        // An account of another tenant: the next try asks for one again.
+        let _ = forget(app, lab_id);
+        return Err(format!("The Defender window is signed in to tenant {signed_in_to}, but the lab is in tenant {tenant}. The app changed nothing and forgot that sign-in; choose Do it for me again and sign in with an account of the lab's tenant."));
     }
+    (run.tell)(Stage::Change, false);
     let id = uuid::Uuid::new_v4().simple().to_string();
     window.eval(script(&id, tenant, &action)).map_err(|e| format!("Could not run the portal action: {e}"))?;
     let marker = format!("{RESULT_PREFIX}{id}:");
-    let deadline = tokio::time::Instant::now() + ACTION_TIMEOUT;
+    let deadline = now() + ACTION_TIMEOUT;
+    let mut verifying = false;
     loop {
         if let Some(raw) = answer_to(&marker) {
             let answer: Answer = serde_json::from_str(&raw).map_err(|_| "The portal returned an unreadable answer.".to_string())?;
-            let _ = window.hide();
+            if answer.ok {
+                (run.tell)(Stage::Verify, false);
+            }
             return Ok(Outcome { ok: answer.ok, changed: answer.changed, message: said(&action, &answer), active: answer.active, fields: answer.fields, other: answer.other, tenant: signed_in_to });
+        }
+        if !verifying && *STAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner) == format!("{STAGE_PREFIX}{id}:verify") {
+            verifying = true;
+            (run.tell)(Stage::Verify, false);
+        }
+        if engine::stop::requested(lab_id) {
+            // With its window the script ends, wherever it is.
+            close(app);
+            return Err(format!("You stopped it before Defender answered, {UNSURE}"));
         }
         if app.get_webview_window(WINDOW).is_none() {
             return Err(format!("The Defender window was closed before it reported back, {UNSURE}"));
         }
-        if tokio::time::Instant::now() > deadline {
-            let _ = window.hide();
+        if now() > deadline {
             return Err(format!("The Defender portal did not answer in five minutes, {UNSURE}"));
         }
         tokio::time::sleep(Duration::from_millis(500)).await;
@@ -527,6 +676,18 @@ mod tests {
         assert!(!same_tenant("", lab), "an unknown tenant is never assumed");
         assert!(!same_tenant("22222222-2222-2222-2222-222222222222", lab));
         assert!(readiness_probe("ME7READY-x").contains("TenantContext"));
+    }
+
+    #[test]
+    fn only_microsofts_sign_in_page_gets_the_account_and_only_once() {
+        let url = |text: &str| tauri::Url::parse(text).unwrap();
+        let filled = with_account(&url("https://login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id=x&state=a%2Bb"), "admin@contoso.onmicrosoft.com").unwrap();
+        assert_eq!(filled.as_str(), "https://login.microsoftonline.com/common/oauth2/v2.0/authorize?client_id=x&state=a%2Bb&login_hint=admin%40contoso.onmicrosoft.com");
+        assert_eq!(with_account(&filled, "admin@contoso.onmicrosoft.com"), None);
+        for other in ["https://security.microsoft.com/authorize", "http://login.microsoftonline.com/common/authorize", "https://login.microsoftonline.com.contoso.com/authorize", "https://login.microsoftonline.com/common/login"] {
+            assert_eq!(with_account(&url(other), "admin@contoso.onmicrosoft.com"), None, "{other}");
+        }
+        assert_eq!(with_account(&url("https://login.microsoftonline.com/common/authorize"), ""), None);
     }
 
     /// A window keeps the title it was made with: without the handler no
@@ -705,7 +866,7 @@ const __call = async (m, p, b) => {{ calls.push(m + " " + p + (b ? " " + JSON.st
   if (p.includes("/enablement/")) {{ if (refuse.includes(w)) throw Object.assign(new Error("HTTP 400"), {{ status: 400 }}); enabled.add(w); }}
   if (p.includes("tenantinfo")) return {{ workloads: ["Mde", "Mdo", "Mdi", "Mda"].map(x => ({{ workload: x, isEnabled: enabled.has(x) }})) }};
   if (m === "GET" && p.includes("importedRoleDefinitions")) return {pending}; return {{}}; }};
-const setTimeout = f => f();
+const setTimeout = f => f(); const __stage = () => {{}};
 (async () => {{ {URBAC_SCRIPT} }})().then(r => console.log(JSON.stringify({{ r, calls }})));
 "#);
         let out = std::process::Command::new("node").arg("-e").arg(harness).output().ok()?;
@@ -759,7 +920,7 @@ mod easm_behaviour {
 const easm = {{ id: "s/rg/mine/eastus", name: "mine", replace: {replace}, tenant: "t1" }};
 let record = {record}; const calls = [];
 const __call = async (m, p, b) => {{ calls.push(m + " " + p); if (m === "POST") record = {{ tenantId: "t1", easmData: b }}; return record; }};
-const setTimeout = f => f();
+const setTimeout = f => f(); const __stage = () => {{}};
 (async () => {{ {EASM_SCRIPT} }})().then(r => console.log(JSON.stringify({{ r, calls, record }})));
 "#
         );

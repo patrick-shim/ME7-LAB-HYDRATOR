@@ -14,7 +14,8 @@ import { ScenarioTreeLoader } from "./components/ScenarioTree";
 import { StepIcon } from "./components/StepIcon";
 import { RecordRows } from "./components/DnsRecords";
 import { WEB_ADDRESS_STEPS, WebAddressCard } from "./components/WebAddresses";
-import { TurnBox, YourTurn, type TurnActions } from "./components/YourTurn";
+import { PortalDone, TurnBox, YourTurn, type TurnActions } from "./components/YourTurn";
+import { portalHeard, type PortalProgress, type PortalRun } from "./portal-run";
 import { Icon, engineError, openLink, useCopy, type IconName } from "./ui";
 import { KeyText } from "./components/KeyText";
 import { BetaTag } from "./components/PageParts";
@@ -56,6 +57,9 @@ interface Props {
   onLabSaved: (lab: LabProfile) => void;
   /** Opens a playbook on the Perception playbooks page (the scenario tree's chips). */
   onPlaybook?: (name: string) => void;
+  /** The account the app is signed in with, offered for the Defender window. */
+  account?: string;
+  onHunting?: () => void;
 }
 
 /** How often the card asks public DNS while it waits for your records. */
@@ -102,7 +106,7 @@ function useWebAddresses(lab: LabProfile, plan: PlannedStep[] | null, states: Re
 }
 
 /** Hydrate: the journey, one mission deck that always says what is happening, a live log, and the steps by area. */
-export function HydratePage({ lab, operation, log, stepStarted, cached, onPlan, onDone, onDehydrate, onError, runOperation, onLabSaved, onPlaybook }: Props) {
+export function HydratePage({ lab, operation, log, stepStarted, cached, onPlan, onDone, onDehydrate, onError, runOperation, onLabSaved, onPlaybook, account, onHunting }: Props) {
   const [rawPlan, setPlan] = useState<PlannedStep[] | null>(cached?.plan ?? null);
   const [readAt, setReadAt] = useState<number>(cached?.at ?? 0);
   const [live, setLive] = useState<Record<string, { state: StepState; message: string }>>({});
@@ -155,6 +159,12 @@ export function HydratePage({ lab, operation, log, stepStarted, cached, onPlan, 
   }, []));
   useEvent<PlanProgress>("plan-progress", useCallback(update => setProgress(update), []));
 
+  // Do it for me, also one started from the command line.
+  const [auto, setAuto] = useState<PortalRun | null>(null);
+  useEvent<PortalProgress>("portal-progress", useCallback(news => {
+    if (news.labId === lab.labId) setAuto(previous => portalHeard(previous, news, Date.now()));
+  }, [lab.labId]));
+
   // The page is made again when the lab changes (a Hydrate after a full
   // Dehydrate builds the lab under a new id): what the old page still
   // awaits must not read the plan of a lab that is no more.
@@ -198,13 +208,12 @@ export function HydratePage({ lab, operation, log, stepStarted, cached, onPlan, 
     await loadPlan();
   }
 
-  /** The step Do it for me did not finish: its steps by hand stand open. */
-  const [byHand, setByHand] = useState<string | null>(null);
   async function runInPortal(stepId: string) {
-    setBusy(stepId); setNote(null); setByHand(null);
+    setBusy(stepId); setNote(null);
+    setAuto({ stepId, stage: "sign-in", waiting: false, since: Date.now() });
     const result = await runOperation(lab.labId, "portal", () => invoke<string>("run_in_portal", { labId: lab.labId, stepId }));
-    if (result.ok && typeof result.value === "string") setNote({ text: result.value });
-    if (!result.ok) setByHand(stepId);
+    const text = result.ok ? String(result.value ?? "") : result.error.replace(/^Not confirmed yet: /, "");
+    setAuto(run => run?.stepId === stepId ? { ...run, end: { ok: result.ok, text } } : run);
     setBusy(null);
     await loadPlan();
   }
@@ -315,7 +324,13 @@ export function HydratePage({ lab, operation, log, stepStarted, cached, onPlan, 
   // The step that waits for you is shown in full under the deck, one at a
   // time. During a run: once the run has left it to you.
   const yours = plan ? journeyOrder(plan).filter(step => stepStatus(step, states) === "waiting" && (!looksBack || !!stepStarted[step.info.id])) : [];
-  const turn = (run.kind === "turn" && yours.find(step => step.info.id === run.step?.info.id)) || yours[0] || null;
+  // What came of a Do it for me stays until the next operation; a failed one also until its step is done. One started elsewhere leaves only its stages: its step says the rest.
+  const autoStep = auto ? (plan ?? []).find(step => step.info.id === auto.stepId) ?? null : null;
+  const autoDone = !!autoStep && stepStatus(autoStep, states) === "done";
+  const autoOver = !!auto && (auto.end ? !auto.end.ok && autoDone && !busy : !running && !busy);
+  useEffect(() => { if (autoOver || (running && running.kind !== "portal")) setAuto(null); }, [autoOver, running]);
+  const autoShown = auto && !auto.end?.ok ? autoStep : null;
+  const turn = autoShown ?? ((run.kind === "turn" && yours.find(step => step.info.id === run.step?.info.id)) || yours[0]) ?? null;
 
   // The three steps that ask for DNS records are one task, in one card. It
   // stays after they are done until you have chosen Verify in Perception.
@@ -379,7 +394,7 @@ export function HydratePage({ lab, operation, log, stepStarted, cached, onPlan, 
     setWebFirst(!!stepId && WEB_ADDRESS_STEPS.includes(stepId));
     turnBox.current?.scrollIntoView({ behavior: scrollBehavior(), block: "start" });
   };
-  const actions: TurnActions = { busy, byHand, checking: checkingStep, locked, hydrating: looksBack, held, onPortal: runInPortal, onVerify: verify, onHydrate: startHydrate, onError,
+  const actions: TurnActions = { busy, auto, account, now, checking: checkingStep, locked, hydrating: looksBack, held, onPortal: runInPortal, onVerify: verify, onHydrate: startHydrate, onError,
     after: run.canContinue ? "continue" : run.total - run.done === 1 ? "finished" : null };
 
   const jump = (id: string) => id === turn?.info.id || (webOpen && WEB_ADDRESS_STEPS.includes(id)) ? showTurn(id) : rows.current[id]?.scrollIntoView({ behavior: scrollBehavior(), block: "center" });
@@ -398,10 +413,11 @@ export function HydratePage({ lab, operation, log, stepStarted, cached, onPlan, 
   return <>
     <JourneyRail areas={journey} onSelect={item => item.area.id === "isoc" ? jumpArea("isoc") : item.focus ? jump(item.focus) : jumpArea(item.area.id)} />
     <RunDeck deckRef={deck} cost={cost} run={run} plan={plan} states={states} live={live} operation={running} otherLab={otherLab} progress={progress} reading={reading} log={log} planError={planError} onRecheck={loadPlan}
-      stepStarted={stepStarted} now={now} busy={busy} locked={locked} nextCheck={watched && !locked ? nextCheck : 0} checkError={watched && !locked ? checkError : null} readAt={readAt}
+      stepStarted={stepStarted} now={now} busy={busy} locked={locked} portal={auto && !auto.end ? auto : null} nextCheck={watched && !locked ? nextCheck : 0} checkError={watched && !locked ? checkError : null} readAt={readAt}
       onHydrate={startHydrate} yours={tasks} yourSteps={yours.length} onJump={jump} onDone={onDone} onDiagnostics={saveDiagnostics} />
-    {showWeb && run.kind !== "cleanup" && <div ref={turnBox}>{webCard}</div>}
-    {turn && !showWeb && run.kind !== "cleanup" && <div ref={turnBox}><YourTurn key={turn.info.id} step={turn} count={tasks} lab={lab} message={tx(shownMessage(live[turn.info.id]?.message || turn.message))}
+    {auto?.end?.ok && autoStep && <PortalDone run={auto} title={tx(autoStep.info.title)} onHunting={onHunting} onDismiss={() => setAuto(null)} />}
+    {showWeb && !autoShown && run.kind !== "cleanup" && <div ref={turnBox}>{webCard}</div>}
+    {turn && (!showWeb || autoShown) && run.kind !== "cleanup" && <div ref={turnBox}><YourTurn key={turn.info.id} step={turn} count={tasks} lab={lab} message={tx(shownMessage(live[turn.info.id]?.message || turn.message))}
       checkedAt={checks[turn.info.id] ?? 0} checkLocked={checkLocked} actions={actions} /></div>}
     {/* The domain is asked beside another step that waits for you: the lab goes on, and it can be entered at any time. */}
     {asksDomain && !showWeb && run.kind !== "cleanup" && webCard}
@@ -411,7 +427,7 @@ export function HydratePage({ lab, operation, log, stepStarted, cached, onPlan, 
     {note && <div className="notice success" role="status"><Icon name="check" size={17} /><KeyText as="div">{note.file ? t("Diagnostics saved: {file}", { file: note.file }) : tx(note.text)}</KeyText></div>}
     <ActivityLog lines={log} live={!!running} />
     {plan && <Timeline plan={plan} states={states} live={live} lab={lab} run={run} rows={rows} areas={areas} stepStarted={stepStarted} now={now} checks={checks}
-      busy={busy} locked={locked} checkLocked={checkLocked} actions={actions} atTop={run.kind === "cleanup" ? [] : [...(webOpen ? WEB_ADDRESS_STEPS : []), ...(turn && !showWeb ? [turn.info.id] : [])]} onShowTurn={showTurn} onDomain={asksDomain || changing ? undefined : () => { setChanging(true); window.setTimeout(() => showTurn(WEB_ADDRESS_STEPS[0])); }} reading={reading} journey={journey} onHydrate={startHydrate} onRecheck={loadPlan} onError={onError} onDiagnostics={saveDiagnostics} onDehydrate={onDehydrate} onSaveLenders={saveLenders} onPlaybook={onPlaybook} />}
+      busy={busy} locked={locked} checkLocked={checkLocked} actions={actions} atTop={run.kind === "cleanup" ? [] : [...(webOpen ? WEB_ADDRESS_STEPS : []), ...(turn && (!showWeb || autoShown) ? [turn.info.id] : [])]} onShowTurn={showTurn} onDomain={asksDomain || changing ? undefined : () => { setChanging(true); window.setTimeout(() => showTurn(WEB_ADDRESS_STEPS[0])); }} reading={reading} journey={journey} onHydrate={startHydrate} onRecheck={loadPlan} onError={onError} onDiagnostics={saveDiagnostics} onDehydrate={onDehydrate} onSaveLenders={saveLenders} onPlaybook={onPlaybook} />}
   </>;
 }
 
@@ -459,6 +475,8 @@ export function RunDeck(props: {
   /** Why the last automatic check of a portal step could not look, if it could not. */
   checkError?: string | null;
   deckRef: MutableRefObject<HTMLElement | null>; cost: { steps: { title: string; usd: number }[]; total: number };
+  /** The Do it for me under way: its card under the deck says how far it is. */
+  portal?: PortalRun | null;
   /** How many tasks wait for you: the first one is shown in full under the deck. */
   yours: number;
   /** How many steps they are: the DNS records of the web apps are one task for up to three steps. */
@@ -479,7 +497,7 @@ export function RunDeck(props: {
 
   // A run first looks at all that is built, at once, and once more before it ends: no single step is worked on then.
   const looking = run.kind === "running" && !!lastLine && LOOKING_AT_BUILT.includes(lastLine) && !(plan ?? []).some(item => stepStatus(item, states) === "running");
-  let headline = looking ? t("Checking what is already built") : runHeadline(run, operation?.label ?? null, stepMessage);
+  let headline = looking ? t("Checking what is already built") : runHeadline(run, operation?.label ?? null);
   let detail = "";
   let countdown = "";
   let checkFailed = "";
@@ -508,9 +526,9 @@ export function RunDeck(props: {
       </>;
       break;
     case "portal":
-      detail = stepMessage ? tx(stepMessage)
-        : title ? t("The app is waiting for you to sign in there to finish: {step}. It gives up after 5 minutes.", { step: title })
-        : t("The app is waiting for you to sign in there. It gives up after 5 minutes.");
+      headline = props.portal && !props.portal.waiting ? (title ? t("Working in Defender: {step}", { step: title }) : t("Working in Defender")) : t("Sign in in the window the app opened");
+      if (!props.portal) headline = t("Working in Defender");
+      detail = props.portal?.waiting ? t("The app goes on by itself once you are signed in. It gives up after 5 minutes.") : t("The card below shows how far it is.");
       break;
     case "cleanup":
       detail = lastLine ? tx(lastLine) : t("Removing what the lab created.");

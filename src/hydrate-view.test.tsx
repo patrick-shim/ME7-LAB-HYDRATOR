@@ -4,6 +4,7 @@ import { HydratePage, Timeline } from "./HydratePage";
 import { areaProgress } from "./journey";
 import { runStatus } from "./lab-view";
 import { TurnBox, type TurnActions } from "./components/YourTurn";
+import { portalHeard, type PortalRun } from "./portal-run";
 import type { DnsRecord, LabProfile, Operation, PlannedStep } from "./types";
 
 const lab = { labId: "abc123", tenant: "contoso.onmicrosoft.com", defaultDomain: "contoso.onmicrosoft.com", options: null } as LabProfile;
@@ -220,17 +221,51 @@ describe("a step that uses a Microsoft preview feature", () => {
   });
 });
 
-it("opens the steps by hand once Do it for me did not finish", () => {
+describe("Do it for me", () => {
   const step: PlannedStep = {
     info: { id: "easm-exposure", stage: "Security operations", title: "Connect Defender EASM to Exposure Management", why: "", mode: "guided", reversibility: "partial", learnUrl: "", portalUrl: null, dependsOn: [], estMonthlyUsd: 0 },
     inspection: { status: "needed", changes: [] }, state: "waiting_for_user", selfAttested: true, message: "",
     guide: [{ action: "Enter", control: "Subscription ID", value: "{subscription}", expect: null, url: null }],
   };
-  const box = (byHand: string | null) => renderToStaticMarkup(<TurnBox step={step} lab={{ ...lab, subscriptionId: "sub-1" }} message="" checkedAt={0} checkLocked={false} actions={actions({ byHand })} />);
-  expect(box(null)).toContain("Do it for me");
-  expect(box(null)).toContain('<details class="turn-manual"><summary>');
-  expect(box("easm-exposure")).toContain('<details class="turn-manual" open="">');
-  expect(box("easm-exposure")).toContain("<code>sub-1</code>");
+  const box = (auto: PortalRun | null) => renderToStaticMarkup(<TurnBox step={step} lab={lab} message="Why it waits" checkedAt={0} checkLocked={false} actions={actions({ auto, account: "admin@contoso.onmicrosoft.com", now: 12_500 })} />);
+  const at = (stage: PortalRun["stage"], set: Partial<PortalRun> = {}): PortalRun => ({ stepId: "easm-exposure", stage, waiting: false, since: 500, ...set });
+  const marks = (html: string) => [...html.matchAll(/<li class="(done|now|stopped|todo)">/g)].map(found => found[1]).join(" ");
+
+  it("names the account before it starts, with the way by hand beside it", () => {
+    const html = box(null);
+    expect(html).toContain("admin@contoso.onmicrosoft.com");
+    expect(html).toContain("Do it for me");
+    expect(html).toContain("Do it by hand");
+    expect(html).toContain("Why it waits");
+    expect(marks(html)).toBe("");
+  });
+
+  it("shows how far it is, and Cancel instead of the start button", () => {
+    const html = box(at("change"));
+    expect(marks(html)).toBe("done done now todo");
+    expect(html).toContain("12 s");
+    expect(html).toContain("Cancel");
+    expect(html).not.toContain("Do it for me");
+    expect(html).not.toContain("Why it waits");
+    expect(box(at("sign-in", { waiting: true }))).toContain("Sign in in the window the app opened.");
+  });
+
+  it("says where and why it stopped, once, with Try again and the way by hand", () => {
+    const html = box(at("change", { end: { ok: false, text: "Defender did not make the change." } }));
+    expect(marks(html)).toBe("done done stopped todo");
+    expect(html.split("Defender did not make the change.")).toHaveLength(2);
+    expect(html).toContain("Try again");
+    expect(html).toContain("Do it by hand");
+    expect(html).not.toContain("Why it waits");
+  });
+
+  it("starts a stage's clock when the stage begins, and starts over for a new run", () => {
+    const news = (stage: PortalRun["stage"]) => ({ labId: "abc123", stepId: "easm-exposure", stage, waiting: false });
+    const first = portalHeard(null, news("sign-in"), 1000);
+    expect(portalHeard(first, news("sign-in"), 5000).since).toBe(1000);
+    expect(portalHeard(first, news("tenant"), 5000).since).toBe(5000);
+    expect(portalHeard({ ...first, end: { ok: false, text: "x" } }, news("sign-in"), 9000)).toEqual(at("sign-in", { since: 9000 }));
+  });
 });
 
 it("says why Do it for me is off while the lab is in use", () => {
@@ -242,8 +277,8 @@ it("says why Do it for me is off while the lab is in use", () => {
   expect(reason({ locked: true, held: true })).toBe("Another operation is still running. You can choose Do it for me once it has ended.");
   expect(reason({ locked: true })).toBe("The app is reading the lab. You can choose Do it for me in a moment.");
   expect(reason({})).toBe("");
-  // Its own work in the Defender window: the button says so itself.
-  expect(reason({ locked: true, held: true, busy: "easm-exposure" })).toBe("");
+  // Its own work: the stages say so.
+  expect(reason({ locked: true, held: true, auto: { stepId: "easm-exposure", stage: "tenant", waiting: false, since: 0 } })).not.toContain("still running");
   // The app does check this one, so the steps by hand do not say that nothing can.
   expect(box({})).not.toContain("Microsoft offers no way");
 });

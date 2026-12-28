@@ -15,6 +15,7 @@ use super::easm::{self, Discovery};
 use super::juice_waf;
 use super::ownership::{self, Proof};
 use super::perception_mcp;
+use super::reach::{self, App, Shown};
 use super::targets;
 use super::{LabContext, OrNoted};
 use crate::api::{Api, ApiError, GRAPH};
@@ -80,6 +81,30 @@ pub struct HostRow {
     /// DVWA or WebGoat, stopped by you: it answers nobody.
     #[serde(default)]
     pub stopped: bool,
+    /// Whether it opens, on the internet and on this computer; none for one
+    /// that is stopped or that only EASM knows.
+    #[serde(default)]
+    pub opens: Option<Shown>,
+}
+
+/// Whether the lab's own hosts open, all looked at at once.
+async fn see_what_opens(lab: &LabContext, rows: &mut [HostRow]) {
+    let zone = targets::zone_name(&lab.options).unwrap_or_default();
+    let looks: Vec<_> = rows.iter().map(|row| {
+        let (host, stopped, zone) = (row.host.clone(), row.stopped, &zone);
+        let app = match row.origin.as_str() {
+            "juice" | "juice-waf" => Some((App::JuiceShop, host.clone())),
+            id => targets::Target::all().into_iter().find(|t| t.id == id).map(|t| (App::Target(t), zone.clone())),
+        };
+        async move {
+            let (app, forward) = app.filter(|_| !stopped)?;
+            Some(reach::shown(reach::of(app, &host, 8).await, &forward))
+        }
+    }).collect();
+    let seen = futures_util::future::join_all(looks).await;
+    for (row, seen) in rows.iter_mut().zip(seen) {
+        row.opens = seen;
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -102,7 +127,15 @@ pub struct RunRow {
     /// Perception works on the host with it, so no other run starts there.
     #[serde(default)]
     pub holds: bool,
+    /// No agent of it ever did anything, although Perception can call it
+    /// running for hours: so it was with hosts Perception refused.
+    #[serde(default)]
+    pub no_work: bool,
 }
+
+/// An agent at work changes its run within a second or two. This long without
+/// any change since the start, it is not coming.
+const NO_SIGN: chrono::TimeDelta = chrono::TimeDelta::minutes(5);
 
 /// A run ends within hours. One that Perception still calls running a day
 /// after its start was left behind, and must not keep its host for ever.
@@ -126,6 +159,7 @@ pub(super) fn session_row(session: &Value) -> RunRow {
     let mut row = RunRow {
         no_report: false,
         holds: false,
+        no_work: false,
         // Perception names a session after the playbook and its target.
         protects: super::playbooks::of_playbook(session, PROTECT, playbook_title(PROTECT)),
         id: text(session, "/id"),
@@ -149,6 +183,14 @@ pub(super) fn by_agent_runs(row: &mut RunRow, runs: &[Value]) {
         row.status_detail = "inProgress".into();
     }
     row.holds = row.running() && row.recent();
+    // Perception leaves an agent's run as it was made when the agent never begins.
+    let untouched = |r: &Value| {
+        let of = |graph: &str, mcp: &str| Some(text(r, graph)).filter(|t| !t.is_empty()).unwrap_or_else(|| text(r, mcp));
+        let (made, changed) = (of("/createdDateTime", "/createdAt"), of("/lastModifiedDateTime", "/updatedAt"));
+        !made.is_empty() && made == changed && text(r, "/status") != "succeeded"
+    };
+    let long_enough = !row.running() || chrono::DateTime::parse_from_rfc3339(&row.created).is_ok_and(|at| chrono::Utc::now().signed_duration_since(at) > NO_SIGN);
+    row.no_work = row.status != "succeeded" && long_enough && !runs.is_empty() && runs.iter().all(untouched);
     if row.running() && working.iter().any(|r| text(r, "/statusDetail") == "pendingInput") {
         row.status_detail = "waitingForInput".into();
     }
@@ -279,7 +321,7 @@ pub(super) async fn without_report(api: &dyn Api, id: &str) -> Result<bool, ApiE
 async fn details(api: &dyn Api, lab_id: &str, host: String, mut row: RunRow) -> ((String, RunRow), bool) {
     let agents = format!("{GRAPH}{SESSIONS}/{}/agentRuns", row.id);
     let mut complete = true;
-    if row.running() || row.status == "succeeded" {
+    if !row.status.is_empty() {
         match answered(lab_id, DETAILS, r"the agents of a Perception session; the session's own state is shown", api.list(&agents)).await {
             Some(runs) => by_agent_runs(&mut row, &runs),
             // A running session runs, whatever its agents say.
@@ -384,16 +426,18 @@ pub async fn view(api: &dyn Api, lab: &LabContext, endpoint: Option<String>) -> 
                 first_seen: found.map(|h| h.first_seen.clone()).unwrap_or_default(),
                 seed: view.discovery.as_ref().and_then(|d| d.leads_to(&host)).unwrap_or_default(),
                 stopped: built.iter().any(|app| app.stopped && app.host == host),
-                owner: owner_id(lab, &host, &record, last_run.is_some() || view.perception_problem.is_some()).to_owned(),
+                owner: owner_id(lab, &host, &record, last_run.as_ref().is_some_and(|r| !r.no_work) || view.perception_problem.is_some()).to_owned(),
                 waf: policy.map(|(summary, _)| summary.clone()),
                 waf_unchanged: policy.is_some_and(|(_, as_made)| *as_made) && last_run.as_ref().is_some_and(protected),
                 last_run,
                 record: Some(record),
                 origin: origin.to_owned(),
                 host,
+                opens: None,
             }
         })
         .collect();
+    see_what_opens(lab, &mut view.hosts).await;
     view
 }
 
@@ -401,7 +445,9 @@ pub async fn view(api: &dyn Api, lab: &LabContext, endpoint: Option<String>) -> 
 /// run, and which you stopped.
 pub async fn targets_only(api: &dyn Api, lab: &LabContext) -> Vec<HostRow> {
     let built = targets::built(api, lab).await;
-    built.into_iter().map(|app| HostRow { host: app.host, origin: app.id.to_owned(), stopped: app.stopped, owner: "unchecked".into(), ..Default::default() }).collect()
+    let mut rows: Vec<HostRow> = built.into_iter().map(|app| HostRow { host: app.host, origin: app.id.to_owned(), stopped: app.stopped, owner: "unchecked".into(), ..Default::default() }).collect();
+    see_what_opens(lab, &mut rows).await;
+    rows
 }
 
 pub fn playbook_title(unique: &str) -> &'static str {
@@ -517,8 +563,26 @@ pub async fn start(api: &dyn Api, lab: &LabContext, playbook: &str, host: &str, 
     }
     let _starting = Starting::on(lab, host)?;
     refuse_if_running(api, host).await?;
-    let session = perception_mcp::start(api, playbook, playbook_title(playbook), host).await.map_err(|said| if ownership::refused_for_owner(&said) { ownership::not_verified(host) } else { said })?;
-    Ok(session_row(&session))
+    let session = perception_mcp::start(api, playbook, playbook_title(playbook), host);
+    match session.await {
+        Ok(session) => Ok(session_row(&session)),
+        Err(said) => Err(refused(api, host, &said).await),
+    }
+}
+
+/// Why Perception did not start a test, and what to do. It can refuse a start
+/// and still leave a session that says it runs and does nothing (seen
+/// 2026-12-28), which keeps the host from the next test.
+async fn refused(api: &dyn Api, host: &str, said: &str) -> String {
+    let for_owner = ownership::refused_for_owner(said);
+    if !for_owner && !said.to_ascii_lowercase().contains("forbidden") {
+        return said.to_owned();
+    }
+    match timeout(PATIENCE, run_that_holds(api, host)).await {
+        Ok(Ok(Some(run))) => format!("Perception refused to test {host}, but left a run that does nothing: {} (session {}). First stop it in the Defender portal, under Perception > Sessions. Then check under Perception > Agents that the Web App Pen Test Agent is Active and that its Approved targets show {host} as Verified, and start again.", run.name, run.id),
+        _ if for_owner => ownership::not_verified(host),
+        _ => format!("Perception refused to test {host} ({said}). In the Defender portal, check under Perception > Agents that the Web App Pen Test Agent is Active and that its Approved targets show {host} as Verified, and start again. If it refuses again, check under Permissions that your account may start Perception's agents."),
+    }
 }
 
 /// One session's status now. Reads only.
@@ -569,6 +633,8 @@ pub fn lines(view: &ExposureView) -> Vec<String> {
     for row in &view.hosts {
         let run = row.last_run.as_ref().map(|r| if r.no_report {
             format!("{} finished with no report: open it in the Defender portal to see why", r.name)
+        } else if r.no_work {
+            format!(r"{} {}: no agent has done anything since it started. Stop it, check that Approved targets shows the host as Verified, then start again", r.name, r.status)
         } else {
             format!("{} {} ({})", r.name, r.status, or_dash(&r.status_detail))
         }).unwrap_or_else(|| if view.perception_problem.is_some() { r"could not be read now".into() } else { "no Perception run yet".into() });
@@ -582,6 +648,12 @@ pub fn lines(view: &ExposureView) -> Vec<String> {
             run,
             row.waf.as_ref().map(|w| format!(" WAF: {w}")).unwrap_or_default()
         ));
+        match row.opens.as_ref().map(|o| (o.state.as_str(), o)) {
+            Some(("here", _)) => out.push(format!("OPENS {}", row.host)),
+            Some(("notHere", o)) => out.push(format!(r"OPENS ON THE INTERNET ONLY {}: this computer's DNS does not find it. Have your DNS server ask public DNS for {} (Pi-hole: server=/{}/1.1.1.1).", row.host, o.forward, o.forward)),
+            Some((_, o)) => out.push(format!("DOES NOT OPEN {}: {}", row.host, o.why)),
+            None => {}
+        }
         if row.waf_unchanged {
             out.push(format!(r"WAF UNCHANGED {}: Protect web app ended, and the WAF policy has no rule from it. Open the run in the Defender portal to read why.", row.host));
         }

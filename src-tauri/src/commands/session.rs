@@ -349,7 +349,7 @@ pub(crate) fn stop_operation(lab_id: String) -> Result<String, String> {
 #[tauri::command]
 pub(crate) async fn sign_out(app: tauri::AppHandle, lab_id: String, state: State<'_, AppState>) -> Result<(), String> {
     ensure_idle(&state)?;
-    portal::close(&app);
+    portal::forget(&app, &lab_id)?;
     // Signing out forgets the sign-in kept on this computer (the window's,
     // and cli sign-in --remember), so nothing of it stays here. The lab is
     // named by the caller: when the credential store refuses, Sign out again

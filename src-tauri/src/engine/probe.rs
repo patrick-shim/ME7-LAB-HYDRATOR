@@ -9,6 +9,9 @@ pub enum Dns {
     Public,
 }
 
+/// How a reason starts when something answered, only not the app.
+pub const ANSWERED: &str = "answered ";
+
 /// The answer of `https://{host}{path}` as its status and body, waiting at
 /// most `seconds`. Redirects are not followed: only the address itself counts.
 #[cfg(not(test))]

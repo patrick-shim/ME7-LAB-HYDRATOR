@@ -225,17 +225,25 @@ pub struct AgentRun {
     pub status: String,
 }
 
-/// Each startable playbook's last run. Reads only.
+/// Each startable playbook's last run, and after it the others of it that still
+/// go on: each of them can wait for your approval. Reads only.
 pub async fn runs(api: &dyn Api) -> Result<Vec<PlaybookRun>, String> {
     let mut perception = Perception::connect(api).await?;
     let sessions = perception.sessions().await?;
     let mut runs = Vec::new();
     for playbook in &STARTABLE {
-        let Some(mut last) = newest(&mut perception, &sessions, playbook).await? else { continue };
-        if playbook.takes == Takes::Host && last.run.status == "succeeded" {
-            last.run.no_report = exposure::without_report(api, &last.run.id).await?;
+        let mut its: Vec<&Value> = sessions.iter().filter(|s| of_playbook(s, playbook.unique, playbook.name)).collect();
+        its.sort_by_key(|s| std::cmp::Reverse((exposure::session_row(s).holds, text(s, "/createdAt"))));
+        for (at, session) in its.into_iter().enumerate() {
+            if at > 0 && !exposure::session_row(session).holds {
+                break;
+            }
+            let mut one = read_run(&mut perception, session, playbook).await?;
+            if at == 0 && playbook.takes == Takes::Host && one.run.status == "succeeded" {
+                one.run.no_report = exposure::without_report(api, &one.run.id).await?;
+            }
+            runs.push(one);
         }
-        runs.push(last);
     }
     Ok(runs)
 }
@@ -253,22 +261,26 @@ pub(super) fn of_playbook(session: &Value, unique: &str, name: &str) -> bool {
 async fn newest(perception: &mut Perception<'_>, sessions: &[Value], playbook: &Startable) -> Result<Option<PlaybookRun>, ApiError> {
     let its = sessions.iter().filter(|s| of_playbook(s, playbook.unique, playbook.name));
     let Some(session) = its.max_by_key(|s| (exposure::session_row(s).holds, text(s, "/createdAt"))) else { return Ok(None) };
+    read_run(perception, session, playbook).await.map(Some)
+}
+
+async fn read_run(perception: &mut Perception<'_>, session: &Value, playbook: &Startable) -> Result<PlaybookRun, ApiError> {
     let mut run = exposure::session_row(session);
     let mut agents = Vec::new();
-    if run.recent() && run.status != "failed" {
+    if run.recent() {
         let mut read = perception.agent_runs(&run.id).await?;
         read.sort_by_key(|r| text(r, "/createdAt"));
         exposure::by_agent_runs(&mut run, &read);
         agents = read.iter().map(|r| AgentRun { name: text(r, "/agent/displayName"), status: text(r, "/status") }).filter(|a| !a.name.is_empty()).collect();
     }
-    Ok(Some(PlaybookRun { playbook: playbook.name.into(), run, agents }))
+    Ok(PlaybookRun { playbook: playbook.name.into(), run, agents })
 }
 
 /// The line the command line prints for a run.
 pub fn run_line(run: &PlaybookRun) -> String {
     let agents: Vec<String> = run.agents.iter().map(|a| format!("{} {}", a.name, a.status)).collect();
     let agents = if agents.is_empty() { String::new() } else { format!(" | {}", agents.join(", ")) };
-    let status = if run.run.no_report { r"ended without a test report" } else { run.run.status.as_str() };
+    let status = if run.run.no_work { r"has done nothing since it started" } else if run.run.no_report { r"ended without a test report" } else { run.run.status.as_str() };
     format!("RUN {} | {status} ({}) | started {} | changed {} | session {}{agents}", run.playbook, run.run.status_detail, run.run.created, run.run.modified, run.run.id)
 }
 

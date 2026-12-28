@@ -513,14 +513,19 @@ pub(super) async fn version_at(_host: &str, _seconds: u64, dns: Dns) -> Result<S
     if dns == Dns::ThisComputer { Ok(VERSION.into()) } else { Err(String::new()) }
 }
 
-/// Waits until `host` answers with Juice Shop's version (it starts, or DNS and the certificate settle).
-async fn wait_for_version(ctx: &StepCtx<'_>, host: &str, tries: u32, waiting: &str) -> Result<(), String> {
+/// Waits until `host` answers with Juice Shop's version (it starts, or DNS and
+/// the certificate settle), and says through whose DNS it did.
+async fn wait_for_version(ctx: &StepCtx<'_>, host: &str, tries: u32, waiting: &str) -> Result<Dns, String> {
     let mut last = String::new();
     for _ in 0..tries {
         match version_at(host, 30, Dns::ThisComputer).await {
-            Ok(v) if v == VERSION => return Ok(()),
+            Ok(v) if v == VERSION => return Ok(Dns::ThisComputer),
             Ok(v) => last = format!("answered version {v:?}"),
             Err(e) => last = e,
+        }
+        // A DNS server on your network may not know the name: the internet does.
+        if matches!(version_at(host, 30, Dns::Public).await, Ok(v) if v == VERSION) {
+            return Ok(Dns::Public);
         }
         ctx.note(waiting);
         super::stop::pause(&ctx.lab.lab_id, super::POLL).await?;
@@ -878,6 +883,9 @@ impl Step for JuiceDomain {
         let others: Vec<String> = app.iter().flat_map(custom_domains).map(|d| text(&d, "/name")).filter(|n| !n.eq_ignore_ascii_case(&host)).collect();
         let bound = app.as_ref().is_some_and(|a| host_bound(a, &host));
         if bound && others.is_empty() {
+            if super::reach::of(super::reach::App::JuiceShop, &host, 10).await == super::reach::Reach::NotHere {
+                return Ok(Inspection::Done { evidence: super::reach::not_here("OWASP Juice Shop", &host, &host) });
+            }
             return Ok(Inspection::Done { evidence: format!("In Azure, {host} is connected to Juice Shop with its free certificate. Before its first pen test, use the Verify button on {host} in Perception > Approved targets.") });
         }
         let mut changes: Vec<String> = others.iter().map(|o| format!("Disconnect the earlier host name {o}")).collect();
@@ -953,7 +961,9 @@ impl Step for JuiceDomain {
         }
         remove_unused_certificates(ctx, &home, &host).await;
         ctx.set_output("juiceShopHostUrl", &origin)?;
-        wait_for_version(ctx, &host, 30, &format!("Waiting for {origin} to answer…")).await?;
+        if wait_for_version(ctx, &host, 30, &format!("Waiting for {origin} to answer…")).await? == Dns::Public {
+            return Ok(super::reach::not_here("OWASP Juice Shop", &host, &host));
+        }
         Ok(format!("{origin} serves OWASP Juice Shop {VERSION} with Azure's free certificate. Next, in Perception > Approved targets, use the Verify button on {host}, then start the pen test."))
     }
 }

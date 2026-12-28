@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { ended, withRun } from "../playbook-runs";
+import { asked, ended, waitsForYou, withRun } from "../playbook-runs";
 import type { Playbook, PlaybookOffer, PlaybookRun } from "../types";
 import { LastRun, minutes, OfferText, PlaybookStart, type Starting } from "./PlaybookStart";
 
@@ -18,6 +18,14 @@ describe("the runs of the playbooks", () => {
     expect(ended(before, [run("a", "succeeded"), run("b", "succeeded"), run("c", "running")]).map(one => one.id)).toEqual(["a"]);
     expect(ended([run("a", "succeeded")], [run("a", "succeeded")])).toEqual([]);
     expect(withRun([run("a", "failed")], run("b", "notStarted")).map(one => one.id)).toEqual(["b"]);
+  });
+
+  it("says once of each run that it waits for you", () => {
+    const waits = (id: string) => run(id, "running", { statusDetail: "waitingForInput", holds: true });
+    expect(asked([], [waits("a"), run("b", "running", { holds: true })]).map(one => one.id)).toEqual(["a"]);
+    expect(asked([waits("a")], [waits("a"), waits("b")]).map(one => one.id)).toEqual(["b"]);
+    // Stopped, or left behind for a day: there is nothing to approve any more.
+    expect([{ ...waits("a"), status: "failed" }, { ...waits("a"), holds: false }].some(waitsForYou)).toBe(false);
   });
 
   it("counts the minutes until now while it goes on, and until its end after", () => {

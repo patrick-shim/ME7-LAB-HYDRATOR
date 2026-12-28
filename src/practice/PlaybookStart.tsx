@@ -41,7 +41,7 @@ export function minutes(run: PlaybookRun, now = Date.now()): number {
 
 /** The playbook's last run: how it stands and which agents work in it. What it found is read in Perception. */
 export function LastRun({ run, onError }: { run: PlaybookRun; onError: (value: unknown) => void }) {
-  const state = run.noReport ? { text: t("No test report"), tone: "bad" as const, icon: "warning" as const } : runState(run.status, run.statusDetail);
+  const state = run.noWork ? { text: t("Never began"), tone: "bad" as const, icon: "warning" as const } : run.noReport ? { text: t("No test report"), tone: "bad" as const, icon: "warning" as const } : runState(run.status, run.statusDetail);
   const on = goesOn(run);
   return <div className={`playbook-run ${state.tone}`}>
     <span role="status" className={`chip ${state.tone === "bad" ? "turn" : state.tone}`}><Icon name={state.icon} size={state.tone === "run" ? 14 : 12} spin={state.icon === "refresh"} />{state.text}</span>
@@ -51,6 +51,7 @@ export function LastRun({ run, onError }: { run: PlaybookRun; onError: (value: u
       const its = runState(agent.status);
       return <li key={index} className={its.tone}><Icon name={its.icon} size={12} spin={its.icon === "refresh"} /><span lang="en">{agent.name}</span><span className="faint">{its.text}</span></li>;
     })}</ul>}
+    {run.noWork && <p>{t("Perception made this run, but no agent has done anything in it. Open it to stop it. For a web app, check under Approved targets that the host shows as Verified, then start again.")}</p>}
     {run.noReport && <p>{t("Perception finished this run without a report, so it did not test. Open it in the Defender portal to see why, then start it again.")}</p>}
   </div>;
 }

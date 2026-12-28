@@ -313,7 +313,7 @@ export function runStatus(plan: PlannedStep[] | null, live: Record<string, StepS
 }
 
 /** The deck headline. Never ends in an empty step title. */
-export function runHeadline(run: RunStatus, operationLabel: string | null = null, liveMessage = ""): string {
+export function runHeadline(run: RunStatus, operationLabel: string | null = null): string {
   const title = tx(run.step?.info.title ?? "");
   const about = (prefix: string) => title ? t("{state}: {step}", { state: prefix, step: title }) : prefix;
   switch (run.kind) {
@@ -321,8 +321,7 @@ export function runHeadline(run: RunStatus, operationLabel: string | null = null
     case "error": return t("Could not read the tenant");
     case "ready": return run.done === 0 ? t("Ready to build your lab") : t("Ready to continue");
     case "blocked": return about(t("Blocked"));
-    // After sign-in the step reports what it is doing; until then the user has to sign in.
-    case "portal": return liveMessage ? about(t("Working in Defender")) : t("Sign in to the Defender window the app opened, then leave it open");
+    case "portal": return about(t("Working in Defender"));
     case "cleanup": return operationLabel ? tx(operationLabel) : t("Cleaning up");
     case "running": return title || (operationLabel ? tx(operationLabel) : t("Working"));
     case "microsoft": return about(t("Waiting on Microsoft"));

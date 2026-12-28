@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { HelpPage } from "./HelpPage";
 import { AGENTS, CASES, GROUPS, LANES, LEARN, PERCEPTION_LINKS, PLAYS, PRODUCTS, SCOPES } from "./help/content";
+import { BLOCK_NOTES, block, KINDS, LAB_DOMAIN, DOMAIN, PARTS, SEED_LINKS, SIZES, STAGES, WAYS } from "./help/seeds";
 import { entries, find, snippet, type Tab } from "./help/search";
 import { setLang, type Lang } from "./i18n";
 import { reachablePages } from "./lab-view";
@@ -61,6 +62,40 @@ describe("the help page", () => {
       setLang(lang);
       expect(show("overview")).toContain(title[lang]);
       expect(find(entries(), words[lang]).map(entry => entry.id)).toContain("Triage Agent");
+    }
+  });
+});
+
+describe("the help on EASM's seeds", () => {
+  it("counts a block's addresses from its start", () => {
+    expect(SIZES.map(size => [size, block(size)])).toEqual([[32, { count: 1, from: 10 }], [30, { count: 4, from: 8 }], [28, { count: 16, from: 0 }], [24, { count: 256, from: 0 }]]);
+  });
+
+  it("says what the engine does", () => {
+    const seeds: string = readFileSync("src-tauri/src/engine/easm_seeds.rs", "utf8");
+    // The app gives one address as /32, and the whole of a domain only when you entered it.
+    expect(seeds).toContain('format!("{address}/32")');
+    expect(KINDS.filter(kind => kind.lab === "app").map(kind => kind.id)).toEqual(["host", "ip"]);
+    expect(KINDS.filter(kind => kind.lab === "you").map(kind => kind.id)).toEqual(["domain", "contact", "organization"]);
+  });
+
+  it("shows examples only, never a real domain or address", () => {
+    const shown = JSON.stringify([STAGES, KINDS, WAYS, BLOCK_NOTES, PARTS]);
+    const domains = shown.match(/\b[a-z][\w-]*\.(?:com|net|org|kr|co\.kr)\b/g) ?? [];
+    expect(domains.filter(name => name !== DOMAIN && name !== LAB_DOMAIN)).toEqual([]);
+    expect((shown.match(/\b\d+\.\d+\.\d+\.\d+\b/g) ?? []).filter(address => !address.startsWith("203.0.113."))).toEqual([]);
+    for (const [, path] of SEED_LINKS) expect(path).toMatch(/^[a-z][\w/-]+$/);
+  });
+
+  it("is in the page and in the search, in each language", () => {
+    const words: Record<Lang, [string, string]> = { en: ["Why is the IP address given as /32?", "router"], ko: ["IP는 왜 /32로 넣나요?", "공유기"], ja: ["IP アドレスはなぜ /32 で渡すのか", "ルーター"] };
+    for (const lang of ["en", "ko", "ja"] as Lang[]) {
+      setLang(lang);
+      const page = show("seeds");
+      expect(page).toContain(words[lang][0]);
+      for (const kind of KINDS) expect(page).toContain(kind.form);
+      expect(find(entries(), words[lang][1]).map(entry => entry.id)).toContain("ip");
+      expect(find(entries(), "/32").map(entry => entry.id)).toContain("ip");
     }
   });
 });

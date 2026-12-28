@@ -157,7 +157,9 @@ pub(crate) async fn dehydrate_lab(lab_id: String, undo: Option<Vec<String>>, sho
     let report = dehydrate_everything(&lab, &api, &state.journal, &keep, unread_before(&adopted), progress).await;
     mark.end().await;
     let report = report.inspect_err(|e| activitylog::write(&lab_id, engine::stop::log_kind(e), "", &format!("Stopped: {e}")))?;
-    after_dehydrate(&lab, &api, &state.journal, report).await
+    let report = after_dehydrate(&lab, &api, &state.journal, report).await?;
+    let _ = portal::forget(&app, &lab_id);
+    Ok(report)
 }
 
 /// Grants only you can check in Entra, and lab resource groups that could
@@ -356,7 +358,7 @@ pub(crate) async fn remove_tenant_setup(lab_id: String, app: tauri::AppHandle, s
     cancel_sign_in(state.clone()).await?;
     // Its app is deleted: a sign-in the credential store would not remove opens nothing.
     let _ = cli::forget_refresh(&lab_id);
-    portal::close(&app);
+    let _ = portal::forget(&app, &lab_id);
     drop_after_setup_removal(&state, &lab_id)?;
     Ok(kept)
 }

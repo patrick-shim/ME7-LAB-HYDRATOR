@@ -183,6 +183,21 @@ async fn each_playbook_shows_its_newest_run_and_its_agents() {
 }
 
 #[tokio::test]
+async fn a_second_run_that_goes_on_is_not_hidden_by_the_newest() {
+    let pen = find(WEB_PEN_TEST).unwrap();
+    let earlier = (chrono::Utc::now() - chrono::TimeDelta::hours(1)).to_rfc3339();
+    let waits = json!({ "value": [{ "status": "running", "statusDetail": "pendingInput", "createdAt": earlier, "agent": { "displayName": "Web App Pen Test Agent" } }] });
+    let api = perception(vec![
+        json!({ "value": [session("s-1", pen.unique, "running", &earlier), session("s-2", pen.unique, "running", &just_now()), session("s-0", pen.unique, "succeeded", &earlier)] }),
+        json!({ "value": [] }),
+        waits,
+    ]);
+    let runs = runs(&api).await.unwrap();
+    assert_eq!(runs.iter().map(|r| r.run.id.as_str()).collect::<Vec<_>>(), ["s-2", "s-1"]);
+    assert_eq!(runs[1].run.status_detail, "waitingForInput");
+}
+
+#[tokio::test]
 async fn a_web_test_that_left_no_report_is_not_shown_as_done() {
     let protect = find(PROTECT_WEB).unwrap();
     let api = perception(vec![json!({ "value": [session("s-1", protect.unique, "succeeded", "2026-12-20T00:00:00Z")] })]);

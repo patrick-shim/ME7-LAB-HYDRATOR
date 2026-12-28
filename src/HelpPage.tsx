@@ -5,13 +5,15 @@ import { BrandIcon } from "./brand/icons";
 import { AGENT_GLYPHS, TEAMS } from "./components/AgentChip";
 import { KeyText } from "./components/KeyText";
 import { BrandChip, Heading } from "./components/PageParts";
-import { AGENTS, CASES, GROUPS, LANES, LEARN, PERCEPTION_LINKS, PLAYS, PRODUCTS, SCOPES, type Link, type Team } from "./help/content";
+import { AGENTS, CASES, GROUPS, LANES, PERCEPTION_LINKS, PLAYS, PRODUCTS, SCOPES, type Link, type Team } from "./help/content";
+import { calm, Example, PlayPause, References } from "./help/parts";
 import { entries, find, searchWords, snippet, type Tab } from "./help/search";
+import { SeedsTab } from "./help/SeedsTab";
 import { mark, t, useLang } from "./i18n";
 import type { Page } from "./lab-view";
 import { menuItem } from "./menu";
 import { scrollBehavior } from "./scroll";
-import { Icon, openLink } from "./ui";
+import { Icon } from "./ui";
 
 /** Where the page stands; `n` counts the jumps, so a second jump to the same item shows it again. */
 interface At { tab: Tab; id?: string; n: number }
@@ -20,6 +22,7 @@ interface Leave { reachable: Set<Page>; onGo: (page: Page) => void; onPlaybook: 
 
 const TABS: { id: Tab; name: string; count?: number }[] = [
   { id: "overview", name: mark("Overview of the technologies") },
+  { id: "seeds", name: mark("EASM seeds") },
   { id: "products", name: mark("Products"), count: PRODUCTS.length },
   { id: "agents", name: mark("Perception agents"), count: AGENTS.length },
   { id: "playbooks", name: mark("Playbooks"), count: PLAYS.length },
@@ -39,8 +42,6 @@ const SETUP_STEPS = [
 const EXAMPLES = mark("Try a product name or one short word, such as MDI, alert or WAF.");
 
 const agentOf = (name: string) => AGENTS.find(agent => agent.name === name)!;
-/** Less motion was asked for in the system's settings. */
-const calm = () => typeof window !== "undefined" && !!window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
 const order = (values: Record<string, number>) => values as CSSProperties;
 
 function Tile({ name, size = "" }: { name: string; size?: "" | "mid" | "big" }) {
@@ -50,16 +51,9 @@ function Tile({ name, size = "" }: { name: string; size?: "" | "mid" | "big" }) 
 
 const Preview = () => <span className="help-preview">{t("Preview")}</span>;
 
-function References({ links, onError }: { links: Link[]; onError: (value: unknown) => void }) {
-  return <div className="help-refs"><span>{t("References")}</span>{links.map(([name, path]) =>
-    <button key={path} type="button" className="link-button" lang="en" title={LEARN + path} onClick={() => openLink(LEARN + path).catch(onError)}>{name}<Icon name="external" size={12} /></button>)}</div>;
-}
-
 function Facts({ rows }: { rows: [string, ReactNode][] }) {
   return <dl className="help-facts">{rows.map(([name, value]) => <div key={name}><dt>{name}</dt>{typeof value === "string" ? <KeyText as="dd">{value}</KeyText> : <dd>{value}</dd>}</div>)}</dl>;
 }
-
-const Example = ({ title, text }: { title: string; text: string }) => <div className="help-example"><strong>{title}</strong><KeyText>{text}</KeyText></div>;
 
 /** Opens a page of the app, or says what it waits for. */
 function OpenPage({ page, leave, onOpen }: { page: Page; leave: Leave; onOpen?: () => void }) {
@@ -67,9 +61,6 @@ function OpenPage({ page, leave, onOpen }: { page: Page; leave: Leave; onOpen?: 
   return <button type="button" className="button small" disabled={!open} title={open ? undefined : t("Opens once a lab's options are saved.")} onClick={onOpen ?? (() => leave.onGo(page))}>
     {t("Open {page}", { page: t(menuItem(page)!.name) })}<Icon name="arrow" size={13} /></button>;
 }
-
-const PlayPause = ({ paused, onChange }: { paused: boolean; onChange: (paused: boolean) => void }) =>
-  <button type="button" className="button small" onClick={() => onChange(!paused)}>{paused && <Icon name="play" size={13} />}{paused ? t("Play") : t("Pause")}</button>;
 
 const LANE_MS = 4500;
 
@@ -105,13 +96,14 @@ function OverviewTab({ jump }: { jump: Jump }) {
   </>;
 }
 
-function ProductsTab({ at, onError }: { at: At; onError: (value: unknown) => void }) {
+function ProductsTab({ at, jump, onError }: { at: At; jump: Jump; onError: (value: unknown) => void }) {
   return <>{GROUPS.map(group => <section key={group.id} className="help-group"><h2>{t(group.name)}</h2>
     <div className="help-cards">{PRODUCTS.filter(item => item.group === group.id).map(item => <article key={at.id === item.id ? `${item.id} ${at.n}` : item.id} id={`help-${item.id}`} className={`panel help-card ${at.id === item.id ? "hit" : ""}`}>
       <header><BrandChip brand={item.brand} icon={item.icon} /><div><h3 lang="en">{item.name}{!item.name.includes(item.short) && ` (${item.short})`}</h3><p>{t(item.what)}</p></div></header>
       <KeyText>{t(item.more)}</KeyText>
       <Facts rows={[[t("What it sees"), t(item.sees)], [t("In this lab"), t(item.lab)]]} />
       <Example title={t("Example")} text={t(item.example)} />
+      {item.id === "easm" && <div><button type="button" className="button small" onClick={() => jump("seeds")}>{t("What can be a seed?")}<Icon name="arrow" size={13} /></button></div>}
       <References links={item.links} onError={onError} />
     </article>)}</div></section>)}</>;
 }
@@ -260,22 +252,23 @@ export function HelpPage({ onError, start = "overview", ...leave }: Leave & { on
   const jump: Jump = (tab, id) => { setQuery(""); setAt(now => ({ tab, id, n: now.n + 1 })); };
   useEffect(() => {
     if (!at.n) return;
-    const target = at.id && document.getElementById(at.tab === "agents" ? "help-agent" : `help-${at.id}`);
+    const target = at.id && document.getElementById(at.tab === "agents" ? "help-agent" : at.id.startsWith("kind-") ? "help-kinds" : `help-${at.id}`);
     if (target) target.scrollIntoView({ block: "start" }); else tabs.current?.scrollIntoView({ block: "nearest" });
   }, [at]);
   return <div className="help">
     <Heading kicker={t("Help")} title={t("What this lab's technologies are, and how Perception works")} text={t("What each product and each Perception agent in this lab does, what it reads and what it changes, with examples from the lab.")} />
     <div className="help-search"><Icon name="search" size={20} /><input type="text" value={query} onChange={event => setQuery(event.target.value)} onKeyDown={event => { if (event.key === "Escape") setQuery(""); }}
-      placeholder={t("Search products, agents, playbooks and use cases")} aria-label={t("Search the help")} />
+      placeholder={t("Search products, EASM seeds, agents, playbooks and use cases")} aria-label={t("Search the help")} />
       {query && <button type="button" onClick={() => setQuery("")} aria-label={t("Clear the search")}><Icon name="cross" size={18} /></button>}</div>
     {searchWords(query).length > 0 ? <Results query={query} jump={jump} /> : <>
       <div className="help-tabs" ref={tabs} role="group" aria-label={t("Help")}>{TABS.map(tab => <button key={tab.id} type="button" aria-pressed={at.tab === tab.id} onClick={() => jump(tab.id)}>{t(tab.name)}{tab.count && <small>{tab.count}</small>}</button>)}</div>
       {at.tab === "overview" && <OverviewTab jump={jump} />}
-      {at.tab === "products" && <ProductsTab at={at} onError={onError} />}
+      {at.tab === "products" && <ProductsTab at={at} jump={jump} onError={onError} />}
+      {at.tab === "seeds" && <SeedsTab key={`seeds ${at.n}`} id={at.id} onError={onError} />}
       {at.tab === "agents" && <AgentsTab key={`agents ${at.n}`} at={at} jump={jump} onError={onError} />}
       {at.tab === "playbooks" && <PlaybooksTab key={`playbooks ${at.n}`} at={at} jump={jump} leave={leave} onError={onError} />}
       {at.tab === "cases" && <CasesTab at={at} jump={jump} leave={leave} onError={onError} />}
     </>}
-    <footer className="help-checked">{t("Checked against Microsoft Learn on 27 December 2026. Preview features can change.")}</footer>
+    <footer className="help-checked">{at.tab === "seeds" ? t("Checked against Microsoft Learn on 28 December 2026. Preview features can change.") : t("Checked against Microsoft Learn on 27 December 2026. Preview features can change.")}</footer>
   </div>;
 }

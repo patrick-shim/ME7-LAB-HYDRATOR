@@ -21,6 +21,7 @@ use super::container_apps::{self, APP_API};
 use super::dns::{self, DnsRecord, RecordStatus};
 use super::juice::{self, Home};
 use super::probe::Dns;
+use super::reach::{self, App, Reach};
 use super::journal::Change;
 use super::naming::{self, named};
 use super::{Inspection, LabOptions, Reversibility, Step, StepCtx, StepInfo, StepMode};
@@ -938,25 +939,24 @@ async fn copy_from(ctx: &StepCtx<'_>, image: &Image, registry: &str, name: &str)
 
 /// Whether `target` shows its page at `host`.
 #[cfg(not(test))]
-async fn shows_its_page(target: &Target, host: &str, dns: Dns) -> Result<(), String> {
-    let (status, body) = super::probe::get(host, target.page, 30, dns).await?;
+pub(super) async fn shows_its_page(target: &Target, host: &str, seconds: u64, dns: Dns) -> Result<(), String> {
+    let (status, body) = super::probe::get(host, target.page, seconds, dns).await?;
     if target.is_page(status.is_success(), &body) { Ok(()) } else { Err(format!("answered {status} without the page the app expects")) }
 }
 
 #[cfg(test)]
-async fn shows_its_page(_target: &Target, _host: &str, _dns: Dns) -> Result<(), String> {
+pub(super) async fn shows_its_page(_target: &Target, _host: &str, _seconds: u64, _dns: Dns) -> Result<(), String> {
     Ok(())
 }
 
-/// Waits until the app shows its page at `host`, up to about 6 minutes.
-async fn wait_for_page(ctx: &StepCtx<'_>, target: &Target, host: &str) -> Result<(), String> {
+/// Waits until the app shows its page at `host`, up to about 6 minutes, and
+/// says whether it opens on this computer too.
+async fn wait_for_page(ctx: &StepCtx<'_>, target: &'static Target, host: &str) -> Result<Reach, String> {
     let mut last = String::new();
     for attempt in 0..36 {
-        for dns in [Dns::ThisComputer, Dns::Public] {
-            match shows_its_page(target, host, dns).await {
-                Ok(()) => return Ok(()),
-                Err(e) => last = e,
-            }
+        match reach::of(App::Target(target), host, 30).await {
+            Reach::Wrong(why) | Reach::Unknown(why) => last = why,
+            opens => return Ok(opens),
         }
         if attempt % 6 == 0 {
             ctx.note(format!("Waiting for {} to answer at https://{host}…", target.name));
@@ -1088,8 +1088,15 @@ impl Step for RunTarget {
         if !self.records_to_write(ctx, &app).await?.is_empty() {
             return Ok(Inspection::Needed { changes: vec![format!("Write the DNS records of {host} in the lab's own DNS zone")] });
         }
+        // Connected in Azure is not the same as open: the page itself is looked at.
+        let reach = if stopped(&app) { Reach::Here } else { reach::of(App::Target(target), &host, 10).await };
+        if let Reach::Wrong(why) = &reach {
+            return Ok(Inspection::Needed { changes: vec![format!("Start {} again: https://{host} {why}", target.name)] });
+        }
         Ok(Inspection::Done {
-            evidence: if stopped(&app) {
+            evidence: if reach == Reach::NotHere {
+                reach::not_here(target.name, &host, &zone_name(&ctx.lab.options).unwrap_or_default())
+            } else if stopped(&app) {
                 format!("{} is stopped and costs nothing now. Start it again on the Web app attack and defense page.", target.name)
             } else if target.token(&ctx.lab.options).is_empty() {
                 format!("In Azure, {host} is connected to {} with its free certificate. For a pen test by Perception, add {host} in Perception > Approved targets and paste its token on Web app attack and defense: the app writes the record.", target.name)
@@ -1131,8 +1138,21 @@ impl Step for RunTarget {
         for (record, properties, label) in self.records_to_write(ctx, &app).await? {
             write_record(ctx, record, properties, label).await?;
         }
+        let zone = zone_name(&ctx.lab.options).unwrap_or_default();
         if bound {
-            return Ok(format!("The DNS records of {host} are up to date."));
+            if stopped(&app) {
+                return Ok(format!("The DNS records of {host} are up to date."));
+            }
+            if let Reach::Wrong(_) = reach::of(App::Target(target), &host, 30).await {
+                ctx.note(format!("{} does not show its page. Starting it again…", target.name));
+                set_running(ctx.api, &base, false).await?;
+                set_running(ctx.api, &base, true).await?;
+                wait_ready(ctx, &url, target.name, 5).await?;
+            }
+            return Ok(match wait_for_page(ctx, target, &host).await? {
+                Reach::NotHere => reach::not_here(target.name, &host, &zone),
+                _ => format!("https://{host} shows {}, and its DNS records are up to date.", target.name),
+            });
         }
         wait_for_page(ctx, target, &fqdn).await?;
         ctx.note(format!("Checking that Azure sees the DNS records for {host}…"));
@@ -1146,9 +1166,12 @@ impl Step for RunTarget {
         }
         let issued = container_apps::wait_certificate(ctx, &certificate, &host, NOT_ISSUED).await?;
         self.put_app(ctx, &environment, &[json!({ "name": host, "bindingType": "SniEnabled", "certificateId": text(&issued, "/id") })]).await?;
-        wait_for_page(ctx, target, &host).await?;
+        let opens = wait_for_page(ctx, target, &host).await?;
         super::easm::find_targets(ctx, target.name).await;
-        Ok(format!("https://{host} serves {} with Azure's free certificate.", target.name))
+        Ok(match opens {
+            Reach::NotHere => reach::not_here(target.name, &host, &zone),
+            _ => format!("https://{host} serves {} with Azure's free certificate.", target.name),
+        })
     }
 
     fn verify_timeout(&self) -> Duration {

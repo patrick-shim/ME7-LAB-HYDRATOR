@@ -1,7 +1,7 @@
 //! Labs on this computer: the list, adding and forgetting one, the tenant
 //! setup, a lab's own client ID, and copying an access pass.
 
-use crate::{activitylog, auth, bootstrap, cli, engine, lablock, secretclip};
+use crate::{portal, activitylog, auth, bootstrap, cli, engine, lablock, secretclip};
 use crate::auth::AuthConfig;
 use crate::profiles::LabProfile;
 use crate::lablock::Work;
@@ -26,12 +26,13 @@ pub(crate) fn start_lab(tenant: String, state: State<'_, AppState>) -> Result<La
 /// Forgets a lab on this computer: its saved settings and any remembered
 /// sign-in. Nothing in the tenant changes. Refused only while the lab runs.
 #[tauri::command]
-pub(crate) async fn forget_lab(lab_id: String, state: State<'_, AppState>) -> Result<String, String> {
+pub(crate) async fn forget_lab(lab_id: String, app: tauri::AppHandle, state: State<'_, AppState>) -> Result<String, String> {
     if let Some(running) = running_operation(&state).filter(|op| op.lab_id == lab_id) {
         return Err(format!("{} is still running. Stop it or wait for it to finish, then forget the lab.", running.label));
     }
     crate::state::end_automatic_check(&state).await;
     let _lock = lablock::acquire(&lab_id, Work::Other, &format!("Forgetting lab {lab_id} on this computer"))?;
+    portal::forget(&app, &lab_id)?;
     forget_here(&state, &lab_id).await
 }
 

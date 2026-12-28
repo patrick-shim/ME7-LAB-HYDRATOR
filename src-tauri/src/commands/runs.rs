@@ -10,7 +10,7 @@ use crate::lablock::Work;
 use crate::state::{end_automatic_check, engine_api, running_operation, AutomaticCheck, take_busy, AppState, Operation};
 use serde_json::json;
 use std::sync::Arc;
-use tauri::{Emitter, Manager, State};
+use tauri::{Emitter, State};
 
 /// The commands that remove the lab's Front Door (a value: the sentence
 /// around it is a text the window knows).
@@ -315,20 +315,24 @@ pub(crate) async fn run_in_portal(lab_id: String, step_id: String, app: tauri::A
         portal::Action::IntuneConnection | portal::Action::UnifiedRbac | portal::Action::ConnectEasm(_) => None,
     };
     let urbac = matches!(action, portal::Action::UnifiedRbac);
+    let account = state.session.lock().await.as_ref().filter(|s| s.lab_id == lab_id).map(|s| s.info.user_principal_name.clone()).unwrap_or_default();
     let log = |line: &str| activitylog::write(&lab_id, "portal", &step_id, line);
-    let mut result = portal::run(&app, &tenant, action, &log).await;
+    let tell = |stage: portal::Stage, waiting: bool| {
+        let _ = app.emit("portal-progress", serde_json::json!({ "labId": lab_id, "stepId": step_id, "stage": stage, "waiting": waiting }));
+    };
+    let run = portal::Run { lab_id: &lab_id, tenant: &tenant, account: &account, log: &log, tell: &tell };
+    // A stop asked of an earlier run is not for this one, nor this one's for the next.
+    engine::stop::clear(&lab_id);
+    let mut result = portal::run(&app, &run, action).await;
     // Another workspace is connected: replaced only when Azure no longer has it.
     let other = result.as_ref().ok().filter(|outcome| !outcome.ok).map(|outcome| outcome.other.clone()).unwrap_or_default();
     if let Some(easm) = easm.as_ref().filter(|_| !other.is_empty()) {
         if engine::exposure_graph::gone(&api, &lab, &other).await {
             activitylog::write(&lab_id, "portal", &step_id, "Exposure Management still names a Defender EASM workspace that was deleted. The app puts the lab's in its place.");
-            result = portal::run(&app, &tenant, connect_easm(easm, Some(other)), &log).await;
+            result = portal::run(&app, &run, connect_easm(easm, Some(other))).await;
         }
     }
-    // The Defender window is gone: what came of it is said in the app's own.
-    if let Some(window) = app.get_webview_window("main") {
-        let _ = window.set_focus();
-    }
+    engine::stop::clear(&lab_id);
     let outcome = match result {
         Ok(outcome) if outcome.ok => outcome,
         Ok(outcome) => {

@@ -41,7 +41,7 @@ import { Boundary } from "./components/Boundary";
 import { DehydratePage } from "./DehydratePage";
 import { computerNeedsYou } from "./computer-view";
 import { isCleanup } from "./cleanup";
-import { usePlaybookRuns } from "./playbook-runs";
+import { usePlaybookRuns, waitsForYou } from "./playbook-runs";
 import { sessionPage, useThreatArticles } from "./threat-articles";
 
 const VERSION: string = pkg.version;
@@ -114,7 +114,7 @@ export default function App() {
   }, []));
   const playbookRuns = usePlaybookRuns(signedIn ? lab.labId : null, page === "playbooks", useCallback((run: PlaybookRun) => {
     notify(run.status === "succeeded" && !run.noReport ? t("{playbook} is done. See the result in Perception.", { playbook: run.playbook }) : t("{playbook} stopped before it was done. See why in Perception.", { playbook: run.playbook }));
-  }, []));
+  }, []), useCallback((run: PlaybookRun) => notify(t("Perception waits for your approval: {playbook}", { playbook: run.name || run.playbook })), []));
   const [closing, setClosing] = useState<string | null>(null);
   useEvent<string>("closing-after-run", useCallback(label => setClosing(label), []));
   const signInWait = useSignInWait();
@@ -335,7 +335,7 @@ export default function App() {
         </KeyText><button className="dismiss" onClick={() => setUpdateSeen(true)} aria-label={t("Dismiss")}><Icon name="cross" size={15} /></button></div>}
         {notices.filter(notice => !noticesSeen.includes(notice.id)).map(notice => <MaintainerNotice key={notice.id} notice={notice} titles={titles} onDismiss={() => setNoticesSeen([...noticesSeen, notice.id])} />)}
         {operation && (page !== "hydrate" || operation.kind === "update") && <OperationBanner operation={operation} step={step} titles={titles} waits={waits} needYou={operation.kind === "hydrate" && page !== "hydrate" ? needYou : []} onOpen={openOperation} />}
-        {!operation && ended && endNotice && <div ref={endedRef} tabIndex={-1} className={`notice ${endNotice.tone === "error" ? "error" : endNotice.tone === "done" ? "success" : "turn"}`} role="status">
+        {!operation && ended && endNotice && !(ended.kind === "portal" && !ended.outside && page === "hydrate" && ended.labId === lab?.labId) && <div ref={endedRef} tabIndex={-1} className={`notice ${endNotice.tone === "error" ? "error" : endNotice.tone === "done" ? "success" : "turn"}`} role="status">
           <Icon name={endNotice.tone === "done" ? "check" : endNotice.tone === "turn" ? "hand" : endNotice.tone === "error" ? "warning" : "info"} size={17} />
           <KeyText as="div">{endNotice.text}
             {endNotice.items.length > 0 && <ul>{endNotice.items.map((item, index) => <li key={index}>{item}</li>)}</ul>}
@@ -350,6 +350,10 @@ export default function App() {
             ? sentences(t("The app asked Perception to start Protect against a threat on a new article: {title}", { title: articleRun.look.article.title }), tx(articleRun.look.problem))
             : <>{t("Perception started Protect against a threat on a new article: {title}", { title: articleRun.look.article.title })} <button className="button small ghost" onClick={() => openLink(sessionPage(articleRun.look.sessionId)).catch(fail)}>{t("Open the run")} <Icon name="external" size={12} /></button></>}</KeyText>
           <button className="dismiss" onClick={() => setArticleRun(null)} aria-label={t("Dismiss")}><Icon name="cross" size={15} /></button></div>}
+        {/* Web app attack and defense says it beside the host. */}
+        {!(page === "webapp" && lab?.options?.easm) && (playbookRuns.runs ?? []).filter(waitsForYou).map(run => <div key={run.id} className="notice turn" role="status"><Icon name="hand" size={17} /><KeyText as="div">
+          <strong>{t("Perception waits for your approval: {playbook}", { playbook: run.name || run.playbook })}</strong> {t("Nothing is tested until you open the run and approve what it asks, such as its test plan.")}{" "}
+          <button className="button small" onClick={() => openLink(sessionPage(run.id)).catch(fail)}>{t("Open the run")} <Icon name="external" size={12} /></button></KeyText></div>)}
         {closing && <div className="notice turn" role="status"><Icon name="hourglass" size={17} /><div>{t("The window closes by itself when {operation} ends.", { operation: operationWords(closing).name })}</div></div>}
         {resuming && !session && <div className="notice" role="status"><Icon name="refresh" size={17} spin /><KeyText as="div">{t("Signing in with the sign-in kept on this computer…")}</KeyText></div>}
         {signInWait && <SignInDialog key={signInWait.id} waiting={signInWait} />}
@@ -378,7 +382,7 @@ export default function App() {
           </>}
           {page === "options" && lab && <OptionsPage key={lab.labId} lab={lab} running={operation && operation.where !== "elsewhere" ? operation : null} onSaved={profile => { acceptLab(profile); go("hydrate"); }} onError={fail} />}
           {page === "hydrate" && lab && (signedIn
-            ? <HydratePage key={lab.labId} lab={lab} operation={operation} log={log} stepStarted={stepStarted} cached={plans[lab.labId] ?? null} onPlan={savePlan} onDone={() => go("overview")} onDehydrate={() => go("dehydrate")} onError={fail} runOperation={runOperation} onLabSaved={acceptLab} onPlaybook={name => { setPlaybookFocus(name); go("playbooks"); }} />
+            ? <HydratePage key={lab.labId} lab={lab} operation={operation} log={log} stepStarted={stepStarted} cached={plans[lab.labId] ?? null} onPlan={savePlan} onDone={() => go("overview")} onDehydrate={() => go("dehydrate")} onError={fail} runOperation={runOperation} onLabSaved={acceptLab} onPlaybook={name => { setPlaybookFocus(name); go("playbooks"); }} account={signedIn ? session!.info.userPrincipalName : undefined} onHunting={() => go("hunting")} />
             : <><Heading kicker={t("Hydrate")} title={t("Build the lab.")} text={t("Sign in to see the plan.")} /><NeedSignIn onGo={() => go("connect")} /></>)}
           {page === "hydrate" && lab && <BuildRecord key={`record ${lab.labId}`} lab={lab} titles={titles} operation={operation} />}
           {page === "overview" && lab && <OverviewPage key={lab.labId} lab={lab} signedIn={signedIn} stepCount={Object.keys(titles).length} operation={operation} onGo={go} onError={fail} />}
@@ -386,7 +390,7 @@ export default function App() {
           {page === "agent" && lab && <AgentPage {...practice} key={lab.labId} lab={lab} chat={agentChat(lab.labId)} />}
           {page === "signals" && lab && <SignalsPage {...practice} key={lab.labId} lab={lab} runOperation={runOperation} onIdentity={() => go("identity")} />}
           {page === "hunting" && lab && <HuntingPage {...practice} key={lab.labId} lab={lab} onSignals={() => go("signals")} onIdentity={() => go("identity")} onPlaybook={name => { setPlaybookFocus(name); go("playbooks"); }} />}
-          {page === "webapp" && lab && <WebAppPage {...practice} key={lab.labId} lab={lab} runOperation={runOperation} onLab={acceptLab} />}
+          {page === "webapp" && lab && <WebAppPage {...practice} key={lab.labId} lab={lab} runOperation={runOperation} onLab={acceptLab} onStarted={() => { void askToNotify(); void playbookRuns.read(); }} />}
           {page === "identity" && lab && <IdentityPage {...practice} key={lab.labId} lab={lab} runOperation={runOperation} />}
           {page === "playbooks" && lab && <PlaybooksPage {...practice} key={lab.labId} lab={lab} runs={{ ...playbookRuns, started: run => { void askToNotify(); playbookRuns.started(run); } }} focus={playbookFocus} onFocused={clearPlaybookFocus} />}
           {page === "settings" && <SettingsPage lang={lang} theme={theme} version={VERSION} updates={updates} busy={!!operation} onTheme={setTheme} onUpdates={setUpdates} />}

@@ -759,6 +759,8 @@ export interface ExposureHost {
   wafUnchanged?: boolean;
   /** DVWA or WebGoat, stopped by you: it answers nobody. */
   stopped?: boolean;
+  /** Whether it opens, on the internet and on this computer (engine/reach.rs); null when nobody looked. */
+  opens?: { state: "here" | "notHere" | "wrong" | "unknown"; forward: string; why: string } | null;
 }
 
 /** One Perception session (Microsoft Graph security/agenticSecurity/sessions). */
@@ -774,6 +776,8 @@ export interface PerceptionRun {
   noReport?: boolean;
   /** Perception works on the host with it, so no other run starts there. A run left behind for a day does not count. */
   holds?: boolean;
+  /** No agent of it ever did anything (engine/exposure.rs), although Perception can call it running for hours. */
+  noWork?: boolean;
 }
 
 /** A playbook's last run (engine/playbooks.rs PlaybookRun). */

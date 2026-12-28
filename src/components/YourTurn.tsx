@@ -1,9 +1,12 @@
-import { useCopy, openLink, Icon } from "../ui";
+import { useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { useCopy, openLink, engineError, Icon } from "../ui";
 import { KeyText } from "./KeyText";
 import { dateLocale, sentences, t, tx } from "../i18n";
 import { checkNote, fillGuide, fillValue } from "../lab-view";
 import type { LabProfile, PlannedStep } from "../types";
 import { HuntingQueries } from "./HuntingQueries";
+import { portalStages, type PortalRun } from "../portal-run";
 import { StepIcon } from "./StepIcon";
 
 /** Steps the app can finish in its own Defender window (PORTAL_STEPS in commands/runs.rs). */
@@ -12,8 +15,11 @@ export const IN_APP_PORTAL_STEPS = ["defender-intune", "defender-portal", "defen
 /** What a step that waits for you needs from the page: its state, and what its buttons do. */
 export interface TurnActions {
   busy: string | null;
-  /** The step Do it for me did not finish: its steps by hand stand open. */
-  byHand?: string | null;
+  /** The Do it for me under way, or the last one. */
+  auto?: PortalRun | null;
+  /** The account the app is signed in with. */
+  account?: string;
+  now?: number;
   checking: string | null; locked: boolean;
   /** A Hydrate of this lab is going: the run checks this step, not the page. */
   hydrating: boolean;
@@ -30,7 +36,7 @@ export function TurnBox({ step, lab, message, checkedAt, checkLocked, actions }:
   /** Check now and I've done it: open beside a Hydrate this window runs once that run has left this step to you, off while anything else holds the lab. */
   checkLocked: boolean; actions: TurnActions;
 }) {
-  const { busy, byHand, checking, locked, hydrating, held, after, onPortal, onVerify, onHydrate, onError } = actions;
+  const { auto, account, now = 0, checking, locked, hydrating, held, after, onPortal, onVerify, onHydrate, onError } = actions;
   // The app goes on with this step itself once your part is done. One that only checks has nothing to go on with: Check now is all it takes.
   const appBuilt = step.info.mode !== "guided" && !step.onlyChecks;
   const inApp = IN_APP_PORTAL_STEPS.includes(step.info.id);
@@ -43,7 +49,8 @@ export function TurnBox({ step, lab, message, checkedAt, checkLocked, actions }:
     {checkedAt > 0 && <span className="check-result" role="status">{t("Not done yet (checked {time}). Microsoft can take a minute or two to show a change.", { time: new Date(checkedAt).toLocaleTimeString(dateLocale(), { hour: "2-digit", minute: "2-digit" }) })}</span>}
   </>;
   // Why Do it for me is off, said beside it: it works in the lab, and one operation does that at a time.
-  const waitsFor = !locked || busy === step.info.id ? null
+  const run = inApp && auto?.stepId === step.info.id ? auto : null;
+  const waitsFor = !locked || (run && !run.end) ? null
     : hydrating ? t("Hydrate is still running. You can choose Do it for me once it has ended.")
     : held ? t("Another operation is still running. You can choose Do it for me once it has ended.")
     : t("The app is reading the lab. You can choose Do it for me in a moment.");
@@ -61,17 +68,62 @@ export function TurnBox({ step, lab, message, checkedAt, checkLocked, actions }:
     </>}
     <div className="turn-actions">{buttons}</div>
   </div>;
+  const [open, setOpen] = useState(false);
+  if (inApp) return <div className="turn-box">
+    {run && <PortalStages run={run} title={tx(step.info.title)} account={account} now={now} />}
+    {run?.end ? <div className="callout turn" role="status"><Icon name="warning" size={16} /><KeyText as="div">{tx(run.end.text)}</KeyText></div>
+      : !run && message && <p className="turn-why"><Icon name="info" size={15} /><KeyText as="span">{message}</KeyText></p>}
+    {run && !run.end ? <div className="turn-actions"><StopPortal labId={lab.labId} />
+      <KeyText as="span" className="turn-waits">{run.waiting
+        ? run.stage === "sign-in" ? t("Sign in in the window the app opened. It goes away by itself. If Microsoft asks whether to stay signed in, choose Yes: the app then does not ask again for this lab.") : t("Defender takes longer than usual, so the app shows its window. If the page asks you something, answer it.")
+        : t("This usually takes less than a minute.")}</KeyText></div>
+      : <>
+        {!run && <p className="turn-account">{account && <><span>{t("Account")}</span><strong>{account}</strong></>}
+          <span>{t("The app does this for you. Microsoft's sign-in window shows only when it needs you.")}</span></p>}
+        {after === "continue" && !run && <p className="turn-waits">{t("Then choose Continue hydrating for the steps that are left.")}</p>}
+        <div className="turn-actions">
+          <button className="button primary" onClick={() => onPortal(step.info.id)} disabled={locked}><Icon name={run ? "refresh" : "play"} size={14} />{run ? t("Try again") : t("Do it for me")}</button>
+          <button className="button ghost" aria-expanded={open} onClick={() => setOpen(!open)}>{t("Do it by hand")}</button>
+          {waitsFor && <KeyText as="span" className="turn-waits" role="status">{waitsFor}</KeyText>}
+        </div>
+        {open && clicks}
+      </>}
+  </div>;
   return <div className="turn-box">
     {found.length > 0 ? <div className="turn-found"><strong>{t("What the app found")}</strong><ul>{found.map(line => <KeyText as="li" key={line}>{tx(line)}</KeyText>)}</ul></div>
       : message && <p className="turn-why"><Icon name="info" size={15} /><KeyText as="span">{message}</KeyText></p>}
-    {inApp && <div className="turn-primary">
-      <div><strong>{t("The app can do this for you.")}</strong> {sentences(t("It opens Microsoft Defender in its own window. Sign in there and leave the window open: the app makes this change, checks it and closes the window."),
-        after === "continue" ? t("Then choose Continue hydrating for the steps that are left.") : after === "finished" ? t("That finishes the lab.") : null)}</div>
-      <button className="button primary small" onClick={() => onPortal(step.info.id)} disabled={locked}><Icon name={busy === step.info.id ? "refresh" : "play"} size={13} spin={busy === step.info.id} />{busy === step.info.id ? t("Working in Defender…") : t("Do it for me")}</button>
-      {waitsFor && <KeyText as="span" className="turn-waits" role="status">{waitsFor}</KeyText>}
-    </div>}
-    {inApp && step.guide.length > 0 ? <details className="turn-manual" open={byHand === step.info.id}><summary>{t("Or do it yourself in the portal")}</summary>{clicks}</details> : clicks}
+    {clicks}
   </div>;
+}
+
+/** The stages of Do it for me, as far as they are. */
+function PortalStages({ run, title, account, now }: { run: PortalRun; title: string; account?: string; now: number }) {
+  return <ol className="portal-stages" aria-live="polite">{portalStages(run, title).map(stage => <li key={stage.id} className={stage.mark}>
+    <i aria-hidden="true">{stage.mark === "done" ? <Icon name="check" size={13} /> : stage.mark === "stopped" ? "!" : stage.mark === "now" ? <Icon name="refresh" size={13} spin /> : null}</i>
+    <span>{stage.id === "change" ? stage.text : t(stage.text)}</span>
+    <small>{stage.mark === "stopped" ? t("Stopped") : stage.mark === "now" && run.since > 0 && now > run.since ? t("{seconds} s", { seconds: Math.floor((now - run.since) / 1000) })
+      : stage.id === "sign-in" && stage.mark === "done" ? account : null}</small>
+  </li>)}</ol>;
+}
+
+function StopPortal({ labId }: { labId: string }) {
+  const [state, setState] = useState<{ stopping: boolean; error: string }>({ stopping: false, error: "" });
+  const stop = () => {
+    setState({ stopping: true, error: "" });
+    invoke("stop_operation", { labId }).catch(value => setState({ stopping: false, error: engineError(value) }));
+  };
+  return <><button className="button ghost" onClick={stop} disabled={state.stopping}>{state.stopping ? t("Stopping…") : t("Cancel")}</button>
+    {state.error && <span className="chip bad">{tx(state.error)}</span>}</>;
+}
+
+/** What Do it for me finished, where its card was. */
+export function PortalDone({ run, title, onHunting, onDismiss }: { run: PortalRun; title: string; onHunting?: () => void; onDismiss: () => void }) {
+  return <section className="your-turn portal-done" role="status">
+    <header><Icon name="check" size={22} /><div><h2>{t("Done: {step}", { step: title })}</h2></div>
+      <button className="dismiss" onClick={onDismiss} aria-label={t("Dismiss")}><Icon name="cross" size={15} /></button></header>
+    <KeyText as="p">{tx(run.end?.text ?? "")}</KeyText>
+    {run.stepId === "easm-exposure" && onHunting && <div className="turn-actions"><button className="button small" onClick={onHunting}>{t("Open Defender hunting")}</button></div>}
+  </section>;
 }
 
 /** The step that waits for you, in full at the top of the page: one at a time, the next one follows when it is done. */
