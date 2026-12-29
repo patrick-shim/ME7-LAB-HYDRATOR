@@ -264,6 +264,8 @@ describe("Do it for me", () => {
     const first = portalHeard(null, news("sign-in"), 1000);
     expect(portalHeard(first, news("sign-in"), 5000).since).toBe(1000);
     expect(portalHeard(first, news("tenant"), 5000).since).toBe(5000);
+    const ended = at("change", { end: { ok: false, text: "x" } });
+    expect(portalHeard(ended, { ...news("change"), opensAt: 7 }, 9000)).toEqual({ ...ended, opensAt: 7 });
     expect(portalHeard({ ...first, end: { ok: false, text: "x" } }, news("sign-in"), 9000)).toEqual(at("sign-in", { since: 9000 }));
   });
 });
@@ -279,6 +281,14 @@ it("says why Do it for me is off while the lab is in use", () => {
   expect(reason({})).toBe("");
   // Its own work: the stages say so.
   expect(reason({ locked: true, held: true, auto: { stepId: "easm-exposure", stage: "tenant", waiting: false, since: 0 } })).not.toContain("still running");
+  // Microsoft makes it wait: off until then, with the time, and never called stopped.
+  const early = box({ now: 1_000, auto: { stepId: "easm-exposure", stage: "change", waiting: false, since: 0, opensAt: 61_000, end: { ok: false, text: "x" } } });
+  expect(early).toContain("The button turns on by itself then.");
+  expect(early).toMatch(/<button class="button primary" disabled="">.*?Do it for me<\/button>/);
+  expect(early).not.toContain("Stopped");
+  const open = renderToStaticMarkup(<TurnBox step={{ ...step, opensAt: 61_000 }} lab={lab} message="" checkedAt={0} checkLocked={false} actions={actions({ now: 61_000 })} />);
+  expect(open).toContain("Defender allows the change now.");
+  expect(open).not.toMatch(/<button class="button primary" disabled/);
   // The app does check this one, so the steps by hand do not say that nothing can.
   expect(box({})).not.toContain("Microsoft offers no way");
 });

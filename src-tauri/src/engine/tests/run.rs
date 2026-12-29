@@ -928,6 +928,7 @@ fn the_command_line_summary_counts_each_place_and_never_deletes() {
         state: StepState::Pending,
         self_attested: false,
         previews: vec![],
+        opens_at: 0,
         only_checks: false,
         guide: vec![],
         queries: vec![],

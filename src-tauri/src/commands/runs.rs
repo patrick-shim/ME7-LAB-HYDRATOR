@@ -337,12 +337,19 @@ pub(crate) async fn run_in_portal(lab_id: String, step_id: String, app: tauri::A
         Ok(outcome) if outcome.ok => outcome,
         Ok(outcome) => {
             activitylog::write(&lab_id, "portal", &step_id, &format!("Not done: {}", outcome.message));
+            if !outcome.detail.is_empty() {
+                activitylog::write(&lab_id, "portal", &step_id, &format!("defender's reason: {}", outcome.detail));
+            }
             if !outcome.fields.is_empty() {
                 // Names only, never values: they show when Microsoft changed the answer.
                 activitylog::write(&lab_id, "portal", &step_id, &format!(r"defender answer fields: {}", outcome.fields));
             }
-            // Not made: the way by hand is open below it. Taken but not shown yet: it only needs time.
-            let message = if outcome.changed { outcome.message } else { [outcome.message.as_str(), "You can do it by hand with the steps below."].join(" ") };
+            // Not made: the way by hand is open below it. Taken but not shown yet, or too soon: it only needs time.
+            if let Some(held) = &outcome.held {
+                held.keep(&state.journal, &lab_id)?;
+                let _ = app.emit("portal-progress", serde_json::json!({ "labId": lab_id, "stepId": step_id, "stage": portal::Stage::Change, "waiting": false, "opensAt": held.opens_at() }));
+            }
+            let message = if outcome.changed || outcome.held.is_some() { outcome.message } else { [outcome.message.as_str(), "You can do it by hand with the steps below."].join(" ") };
             let _ = state.journal.set_step(&lab_id, &step_id, engine::journal::StepState::WaitingForUser, &message);
             return Err(format!("{NOT_CONFIRMED}{message}"));
         }

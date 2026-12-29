@@ -5,7 +5,7 @@ use super::errors::{closed, readable_message, summarize_error};
 use super::journal::{Journal, StepState};
 use super::runner::mark_interrupted;
 use super::tenant_wide::TENANT_WIDE_STEPS;
-use super::{dns, guides, hunting, identity, juice, juice_waf, preflight, scenarios, web_addresses, Inspection, LabContext, Step, StepCtx, StepInfo, StepMode};
+use super::{dns, exposure_graph, guides, hunting, identity, juice, juice_waf, preflight, scenarios, web_addresses, Inspection, LabContext, Step, StepCtx, StepInfo, StepMode};
 use crate::api::Api;
 use serde::Serialize;
 
@@ -40,6 +40,9 @@ pub struct PlannedStep {
     /// The Microsoft preview features the step uses, by name: Microsoft can
     /// change them without notice.
     pub previews: Vec<&'static str>,
+    /// When Do it for me can do this step (ms since 1970), where Microsoft
+    /// makes it wait: 0 for every other step.
+    pub opens_at: i64,
 }
 
 /// What hydrating does to one step's part of the tenant or subscription.
@@ -325,7 +328,11 @@ where
         }
         let left_behind = matches!(&inspection, Inspection::Done { evidence } if left_behind(evidence));
         let previews = super::previews::of_step(info.id);
-        planned.push(PlannedStep { info, inspection, state, self_attested: step.self_attested(), only_checks: step.only_checks(), guide, queries, message, scope, tenant_wide, effect, records, left_behind, previews });
+        // Said by its time, whatever a later run left as the message.
+        let held = if info.id == exposure_graph::STEP && state == StepState::WaitingForUser { exposure_graph::held(journal, &lab.lab_id)? } else { None };
+        let message = held.as_ref().map_or(message, |held| held.text(chrono::Utc::now().timestamp_millis()));
+        let opens_at = held.map_or(0, |held| held.opens_at());
+        planned.push(PlannedStep { info, inspection, state, self_attested: step.self_attested(), only_checks: step.only_checks(), guide, queries, message, scope, tenant_wide, effect, records, left_behind, previews, opens_at });
     }
     Ok(planned)
 }

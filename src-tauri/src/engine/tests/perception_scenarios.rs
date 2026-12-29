@@ -319,7 +319,7 @@ async fn a_size_azure_refuses_before_building_moves_on_to_the_next_and_the_plan_
         tenant_wide: false,
         effect: Effect::Create,
         records: vec![],
-        left_behind: false,
+        left_behind: false, opens_at: 0,
     };
     assert_eq!(crate::engine::remaining_cost(&[planned], &[]), vec![("Build the cloud scenario for Perception".to_owned(), 91)]);
     api.expect(Method::Put, "resourceGroups/rg-e7lab-abc123-scenario?", 201, json!({}))

@@ -30,6 +30,9 @@ export interface TurnActions {
   onPortal: (stepId: string) => void; onVerify: (stepId: string) => void; onHydrate: () => void; onError: (value: unknown) => void;
 }
 
+/** A day and minute, as this computer's language writes them. */
+const moment = (at: number) => new Date(at).toLocaleString(dateLocale(), { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" });
+
 /** What to do for a step that waits for you, and the one button that finishes it. */
 export function TurnBox({ step, lab, message, checkedAt, checkLocked, actions }: {
   step: PlannedStep; lab: LabProfile; message: string; checkedAt: number;
@@ -50,7 +53,11 @@ export function TurnBox({ step, lab, message, checkedAt, checkLocked, actions }:
   </>;
   // Why Do it for me is off, said beside it: it works in the lab, and one operation does that at a time.
   const run = inApp && auto?.stepId === step.info.id ? auto : null;
-  const waitsFor = !locked || (run && !run.end) ? null
+  const opens = Math.max(run?.opensAt ?? 0, step.opensAt ?? 0);
+  const early = opens > now;
+  const waitsFor = run && !run.end ? null
+    : early ? t("You can choose Do it for me from {time}. The button turns on by itself then.", { time: moment(opens) })
+    : !locked ? opens ? t("Defender allows the change now. Choose Do it for me.") : null
     : hydrating ? t("Hydrate is still running. You can choose Do it for me once it has ended.")
     : held ? t("Another operation is still running. You can choose Do it for me once it has ended.")
     : t("The app is reading the lab. You can choose Do it for me in a moment.");
@@ -71,7 +78,7 @@ export function TurnBox({ step, lab, message, checkedAt, checkLocked, actions }:
   const [open, setOpen] = useState(false);
   if (inApp) return <div className="turn-box">
     {run && <PortalStages run={run} title={tx(step.info.title)} account={account} now={now} />}
-    {run?.end ? <div className="callout turn" role="status"><Icon name="warning" size={16} /><KeyText as="div">{tx(run.end.text)}</KeyText></div>
+    {run?.end ? <div className="callout turn" role="status"><Icon name={run.opensAt ? "hourglass" : "warning"} size={16} /><KeyText as="div">{tx(run.end.text)}</KeyText></div>
       : !run && message && <p className="turn-why"><Icon name="info" size={15} /><KeyText as="span">{message}</KeyText></p>}
     {run && !run.end ? <div className="turn-actions"><StopPortal labId={lab.labId} />
       <KeyText as="span" className="turn-waits">{run.waiting
@@ -82,7 +89,7 @@ export function TurnBox({ step, lab, message, checkedAt, checkLocked, actions }:
           <span>{t("The app does this for you. Microsoft's sign-in window shows only when it needs you.")}</span></p>}
         {after === "continue" && !run && <p className="turn-waits">{t("Then choose Continue hydrating for the steps that are left.")}</p>}
         <div className="turn-actions">
-          <button className="button primary" onClick={() => onPortal(step.info.id)} disabled={locked}><Icon name={run ? "refresh" : "play"} size={14} />{run ? t("Try again") : t("Do it for me")}</button>
+          <button className="button primary" onClick={() => onPortal(step.info.id)} disabled={locked || early}><Icon name={run && !run.opensAt ? "refresh" : "play"} size={14} />{run && !run.opensAt ? t("Try again") : t("Do it for me")}</button>
           <button className="button ghost" aria-expanded={open} onClick={() => setOpen(!open)}>{t("Do it by hand")}</button>
           {waitsFor && <KeyText as="span" className="turn-waits" role="status">{waitsFor}</KeyText>}
         </div>
@@ -99,9 +106,9 @@ export function TurnBox({ step, lab, message, checkedAt, checkLocked, actions }:
 /** The stages of Do it for me, as far as they are. */
 function PortalStages({ run, title, account, now }: { run: PortalRun; title: string; account?: string; now: number }) {
   return <ol className="portal-stages" aria-live="polite">{portalStages(run, title).map(stage => <li key={stage.id} className={stage.mark}>
-    <i aria-hidden="true">{stage.mark === "done" ? <Icon name="check" size={13} /> : stage.mark === "stopped" ? "!" : stage.mark === "now" ? <Icon name="refresh" size={13} spin /> : null}</i>
+    <i aria-hidden="true">{stage.mark === "done" ? <Icon name="check" size={13} /> : stage.mark === "stopped" ? run.opensAt ? <Icon name="hourglass" size={13} /> : "!" : stage.mark === "now" ? <Icon name="refresh" size={13} spin /> : null}</i>
     <span>{stage.id === "change" ? stage.text : t(stage.text)}</span>
-    <small>{stage.mark === "stopped" ? t("Stopped") : stage.mark === "now" && run.since > 0 && now > run.since ? t("{seconds} s", { seconds: Math.floor((now - run.since) / 1000) })
+    <small>{stage.mark === "stopped" ? run.opensAt ? t("From {time}", { time: moment(run.opensAt) }) : t("Stopped") : stage.mark === "now" && run.since > 0 && now > run.since ? t("{seconds} s", { seconds: Math.floor((now - run.since) / 1000) })
       : stage.id === "sign-in" && stage.mark === "done" ? account : null}</small>
   </li>)}</ol>;
 }

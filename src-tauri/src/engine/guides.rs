@@ -83,7 +83,7 @@ pub fn for_step(step_id: &str) -> Vec<GuideItem> {
             GuideItem { control: Some("Resource Group Name"), value: Some("{resourcegroup}"), ..item("Enter the lab's resource group") },
             // The step fills in the value: the region EASM has the workspace in.
             GuideItem { control: Some("Region"), ..item("Enter the workspace's region, in this form") },
-            GuideItem { expect: Some("The page says that the workspace is connected."), ..item("Choose Connect at the end of the form") },
+            GuideItem { expect: Some("The page says that the workspace is connected."), ..item("Choose Connect at the end of the form. It stays off until 24 hours after another workspace was connected") },
             item("Come back here and choose \"I've done it\"."),
         ],
         "defender-urbac" => vec![

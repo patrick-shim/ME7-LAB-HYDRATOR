@@ -362,6 +362,35 @@ async fn the_connection_to_exposure_management_counts_for_the_workspace_it_was_s
     assert_eq!(inspect(lab).await, Inspection::Done { evidence: "Not chosen in Lab options.".into() });
 }
 
+/// Defender does not let a removed lab's workspace go for a day: the plan says
+/// which one, since when and from when on, whatever a later run left as the
+/// message, and nothing of it is left once this lab's is connected.
+#[tokio::test]
+async fn a_connection_defender_still_holds_is_said_with_its_times() {
+    use crate::engine::exposure_graph::{self, EasmExposure, Held};
+    let lab = easm_lab();
+    let journal = Journal::in_memory().unwrap();
+    journal.set_step(&lab.lab_id, easm::WORKSPACE_STEP, StepState::Done, "").unwrap();
+    journal.set_step(&lab.lab_id, exposure_graph::STEP, StepState::WaitingForUser, "Choose Do it for me.").unwrap();
+    let catalog: Vec<Box<dyn Step>> = vec![Box::new(EasmExposure)];
+    let since = (chrono::Utc::now().timestamp_millis() - 3_600_000) / 60_000 * 60_000;
+    let held = Held { name: "easmme7lab0".into(), since: since + 24, opens: since + 24 + 86_400_000 };
+    held.keep(&journal, &lab.lab_id).unwrap();
+    assert_eq!(exposure_graph::held(&journal, &lab.lab_id).unwrap(), Some(held.clone()));
+    let api = FakeApi::lenient();
+    let step = crate::engine::plan(&lab, &api, &journal, &catalog).await.unwrap().remove(0);
+    let local = |ms: i64| chrono::DateTime::from_timestamp_millis(ms).unwrap().with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M").to_string();
+    // The next whole minute: never a time at which it is still closed.
+    assert_eq!(step.opens_at, since + 86_460_000);
+    assert!(step.message.contains("easmme7lab0") && step.message.contains(&format!("made on {}, and Defender lets you change it 24 hours later", local(since))), "{}", step.message);
+    assert!(step.message.contains(&format!("From {} on", local(step.opens_at))), "{}", step.message);
+    assert!(held.text(step.opens_at).starts_with("Defender now lets you replace easmme7lab0"));
+
+    let connection = exposure_graph::connection(&journal, &lab.lab_id, &lab.subscription_id, &lab.options).unwrap().unwrap();
+    connection.keep_seen(&journal, &lab.lab_id).unwrap();
+    assert_eq!(exposure_graph::held(&journal, &lab.lab_id).unwrap(), None);
+}
+
 /// Only a workspace of the lab's own subscription that Azure says is not
 /// there counts as gone.
 #[tokio::test]

@@ -444,6 +444,8 @@ export interface PlannedStep {
   leftBehind?: boolean;
   /** Microsoft preview features the step uses, by name. Missing in plans from before 1.0.70. */
   previews?: string[];
+  /** When Do it for me can do this step (ms), where Microsoft makes it wait. 0 or missing: no such wait. */
+  opensAt?: number;
 }
 
 /** What the app's maintainer says about a change at Microsoft (notices.rs). */

@@ -12,11 +12,14 @@ use super::secops::{attested, attested_key};
 use super::{easm, lab_domain, scenarios, targets, Inspection, LabContext, LabOptions, Reversibility, Step, StepCtx, StepInfo, StepMode};
 use crate::api::{Api, ARM};
 use async_trait::async_trait;
+use chrono::TimeZone;
 use serde::Serialize;
 
 pub const STEP: &str = "easm-exposure";
 /// The workspace the Defender portal showed as connected: "<id> <when>".
 const SEEN_KEY: &str = "easmExposureWorkspace";
+/// A removed lab's workspace that Defender does not let go yet: "<since> <opens> <name>".
+const HELD_KEY: &str = "easmExposureHeld";
 const PORTAL: &str = "https://security.microsoft.com/";
 /// The app can do it and check it, in its own Defender window only: the usual
 /// request for a step nobody can check does not fit.
@@ -67,14 +70,65 @@ impl Connection {
 
     /// The Defender portal shows it as connected now.
     pub fn keep_seen(&self, journal: &Journal, lab_id: &str) -> Result<(), String> {
+        journal.delete_output(lab_id, HELD_KEY)?;
         journal.set_output(lab_id, SEEN_KEY, &format!("{} {}", self.id(), chrono::Local::now().format("%Y-%m-%d %H:%M")))
     }
+}
+
+/// Exposure Management still names a removed lab's workspace, and Defender does
+/// not let it be changed yet: which one, since when, and from when it can be.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Held {
+    pub name: String,
+    /// Both in ms since 1970, as Defender gives them.
+    pub since: i64,
+    pub opens: i64,
+}
+
+/// A minute of this computer's time.
+fn minute(ms: i64) -> String {
+    chrono::Local.timestamp_millis_opt(ms).single().map(|at| at.format("%Y-%m-%d %H:%M").to_string()).unwrap_or_default()
+}
+
+impl Held {
+    /// The whole minute from which it opens: rounded up, so never named too early.
+    pub fn opens_at(&self) -> i64 {
+        (self.opens + 59_999) / 60_000 * 60_000
+    }
+
+    /// What it means, at this time.
+    pub fn text(&self, now: i64) -> String {
+        let Held { name, since, opens } = self;
+        if self.opens_at() <= now {
+            return format!("Defender now lets you replace {name}, the workspace of a removed lab. Choose Do it for me.");
+        }
+        let hours = (opens - since) / 3_600_000;
+        format!(
+            "Exposure Management is still connected to {name}, the Defender EASM workspace of a removed lab. That connection was made on {}, and Defender lets you change it {hours} hours later at the earliest. From {} on, choose Do it for me: the app then connects this lab's workspace. Until then nothing is wrong, and the rest of the lab works.",
+            minute(*since),
+            minute(self.opens_at())
+        )
+    }
+
+    pub fn keep(&self, journal: &Journal, lab_id: &str) -> Result<(), String> {
+        journal.set_output(lab_id, HELD_KEY, &format!("{} {} {}", self.since, self.opens, self.name))
+    }
+}
+
+/// What Defender last said about a removed lab's workspace in this one's
+/// place. None once this lab's is connected.
+pub fn held(journal: &Journal, lab_id: &str) -> Result<Option<Held>, String> {
+    Ok(journal.output(lab_id, HELD_KEY)?.and_then(|kept| {
+        let mut parts = kept.splitn(3, ' ');
+        Some(Held { since: parts.next()?.parse().ok()?, opens: parts.next()?.parse().ok()?, name: parts.next()?.to_owned() })
+    }))
 }
 
 /// The workspace was deleted: what was known about its connection does not
 /// hold for the next one, and Hydrate asks again.
 pub(super) fn forget(journal: &Journal, lab_id: &str) -> Result<(), String> {
     journal.delete_output(lab_id, SEEN_KEY)?;
+    journal.delete_output(lab_id, HELD_KEY)?;
     journal.delete_output(lab_id, &attested_key(STEP))
 }
 

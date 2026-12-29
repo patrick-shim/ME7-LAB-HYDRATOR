@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, 
 import { scrollBehavior } from "./scroll";
 import { invoke } from "@tauri-apps/api/core";
 import { useEvent } from "./events";
-import { clock, isLeftBehind, leftBehind, minutesText, monthlyUsdText, remainingCost, runHeadline, runLooksBack, runStatus, settleInterrupted, shownMessage, stepStatus, tenantQuestion, typicalMinutes, keepNewer, type CommandResult, type RunStatus, type StepStatus } from "./lab-view";
+import { clock, isLeftBehind, leftBehind, minutesText, monthlyUsdText, remainingCost, runHeadline, runLooksBack, runStatus, settleInterrupted, shownMessage, stepStatus, tenantQuestion, tooSoon, typicalMinutes, keepNewer, type CommandResult, type RunStatus, type StepStatus } from "./lab-view";
 import { areaOf, areaProgress, groupByJourney, journeyOrder, journeyArea } from "./journey";
 import { AREA_BRAND, BrandIcon } from "./brand/icons";
 import { BorrowLicenses } from "./components/BorrowLicenses";
@@ -161,8 +161,12 @@ export function HydratePage({ lab, operation, log, stepStarted, cached, onPlan, 
 
   // Do it for me, also one started from the command line.
   const [auto, setAuto] = useState<PortalRun | null>(null);
+  /** The last one ended because Microsoft makes the step wait: the plan then holds until when. */
+  const microsoftWaits = useRef(false);
   useEvent<PortalProgress>("portal-progress", useCallback(news => {
-    if (news.labId === lab.labId) setAuto(previous => portalHeard(previous, news, Date.now()));
+    if (news.labId !== lab.labId) return;
+    if (news.opensAt) microsoftWaits.current = true;
+    setAuto(previous => portalHeard(previous, news, Date.now()));
   }, [lab.labId]));
 
   // The page is made again when the lab changes (a Hydrate after a full
@@ -195,9 +199,12 @@ export function HydratePage({ lab, operation, log, stepStarted, cached, onPlan, 
   // When an operation ends (started here or elsewhere), show the tenant as it is now.
   const runningKind = running?.kind ?? null;
   const previousKind = useRef<string | null>(runningKind);
+  /** Do it for me, started in this window: it reads the plan itself when something changed. */
+  const ownPortal = useRef(false);
   useEffect(() => {
     // A check in flight reads the plan itself when it ends.
-    if (previousKind.current && !runningKind && !busy && !checkingStep) loadPlan();
+    if (previousKind.current && !runningKind && !busy && !checkingStep && !ownPortal.current) loadPlan();
+    if (!runningKind && !busy) ownPortal.current = false;
     previousKind.current = runningKind;
   }, [runningKind, busy, checkingStep, loadPlan]);
 
@@ -209,13 +216,14 @@ export function HydratePage({ lab, operation, log, stepStarted, cached, onPlan, 
   }
 
   async function runInPortal(stepId: string) {
-    setBusy(stepId); setNote(null);
+    setBusy(stepId); setNote(null); ownPortal.current = true; microsoftWaits.current = false;
     setAuto({ stepId, stage: "sign-in", waiting: false, since: Date.now() });
     const result = await runOperation(lab.labId, "portal", () => invoke<string>("run_in_portal", { labId: lab.labId, stepId }));
     const text = result.ok ? String(result.value ?? "") : result.error.replace(/^Not confirmed yet: /, "");
     setAuto(run => run?.stepId === stepId ? { ...run, end: { ok: result.ok, text } } : run);
     setBusy(null);
-    await loadPlan();
+    // Defender left the lab as it was: nothing to read again, so Try again is open at once.
+    if (result.ok || microsoftWaits.current || !/^Not confirmed yet: /.test(result.error)) await loadPlan();
   }
 
   /** Saves an answer given on this page with the lab's options. */
@@ -323,7 +331,8 @@ export function HydratePage({ lab, operation, log, stepStarted, cached, onPlan, 
 
   // The step that waits for you is shown in full under the deck, one at a
   // time. During a run: once the run has left it to you.
-  const yours = plan ? journeyOrder(plan).filter(step => stepStatus(step, states) === "waiting" && (!looksBack || !!stepStarted[step.info.id])) : [];
+  // One that Microsoft makes wait comes after those you can do now.
+  const yours = plan ? journeyOrder(plan).filter(step => stepStatus(step, states) === "waiting" && (!looksBack || !!stepStarted[step.info.id])).sort((a, b) => Number(tooSoon(a, now)) - Number(tooSoon(b, now))) : [];
   // What came of a Do it for me stays until the next operation; a failed one also until its step is done. One started elsewhere leaves only its stages: its step says the rest.
   const autoStep = auto ? (plan ?? []).find(step => step.info.id === auto.stepId) ?? null : null;
   const autoDone = !!autoStep && stepStatus(autoStep, states) === "done";

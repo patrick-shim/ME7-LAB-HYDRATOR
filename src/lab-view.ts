@@ -261,6 +261,9 @@ export function settleInterrupted(plan: PlannedStep[], live: Record<string, Step
   return { plan: settledPlan, live: settledLive };
 }
 
+/** Microsoft does not allow this step's change yet (PlannedStep.opensAt). */
+export const tooSoon = (step: PlannedStep, now: number) => (step.opensAt ?? 0) > now;
+
 export function runStatus(plan: PlannedStep[] | null, live: Record<string, StepState>, operation: Operation | null, planError: string | null = null): RunStatus {
   const empty = { step: null, done: 0, total: 0, remaining: [0, 0] as [number, number] };
   // Dehydrate, Save cost and the leftover search are not about a hydrate step.
@@ -291,7 +294,9 @@ export function runStatus(plan: PlannedStep[] | null, live: Record<string, StepS
   if (preflight) return { ...base, kind: "blocked", step: preflight.step, canContinue: false };
   // A run goes on past steps that need you and stops at the first failure, so the first
   // failed step in order is where it stopped; otherwise the first step that needs you.
-  const stop = statuses.find(item => item.status === "failed") ?? statuses.find(item => item.status === "waiting");
+  // A step Microsoft makes wait comes after the ones you can do now.
+  const waiting = statuses.filter(item => item.status === "waiting");
+  const stop = statuses.find(item => item.status === "failed") ?? waiting.find(item => !tooSoon(item.step, Date.now())) ?? waiting[0];
   // A step the run can build now (all it needs is done), while another waits for you.
   const doneIds = new Set(statuses.filter(item => item.status === "done").map(item => item.step.info.id));
   const inPlan = new Set(plan.map(step => step.info.id));

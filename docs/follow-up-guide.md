@@ -40,11 +40,11 @@ Microsoft Sentinel is activated for each workspace on the same **Workload settin
 
 ## Defender EASM in Exposure Management
 
-With the Defender EASM option. **Do it for me** does this in the app's Defender window: it reads which workspace is connected, connects the lab's and checks that Defender shows it. The values are this lab's own, read when you choose it. The tenant has one such connection. A workspace that was deleted, such as an earlier lab's, is replaced; one that still exists is left alone, and the step says so. When the app cannot make the change, the step stays yours, with these steps and the values to copy:
+With the Defender EASM option. **Do it for me** does this in the app's Defender window: it reads which workspace is connected, connects the lab's and checks that Defender shows it. The values are this lab's own, read when you choose it. The tenant has one such connection. A workspace that was deleted, such as an earlier lab's, is replaced; one that still exists is left alone, and the step says so. Defender lets the connected workspace be changed only 24 hours after it was connected. When you build a new lab sooner, the step says from when it works; the rest of the lab does not need it. When the app cannot make the change, the step stays yours, with these steps and the values to copy:
 
 1. Defender portal > **Exposure management** > **Initiatives** > **External Attack Surface Protection** > **Open initiative page**.
 2. Choose **Connect data source**, then **Connect your MDEASM workspace**. If another workspace is connected and nobody needs it, choose **Switch data source** instead.
-3. Enter the four values the step shows (**Resource Name**, **Subscription ID**, **Resource Group Name**, **Region**) and choose **Connect**. *Resource Not found* means that one of them is mistyped: use the copy buttons.
+3. Enter the four values the step shows (**Resource Name**, **Subscription ID**, **Resource Group Name**, **Region**) and choose **Connect**. *Resource Not found* means that one of them is mistyped: use the copy buttons. **Connect** stays off until 24 hours after another workspace was connected.
 4. In the app, choose **I've done it**.
 
 It needs a Global Administrator or the Defender permission **Core security settings (manage)**.

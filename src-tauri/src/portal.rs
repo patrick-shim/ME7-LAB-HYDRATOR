@@ -10,6 +10,7 @@
 //! These endpoints are undocumented and can change; every action is verified
 //! afterwards through a supported API, and the guided steps stay as fallback.
 
+use crate::engine::exposure_graph::Held;
 use crate::{engine, portal_sign_in};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -84,6 +85,10 @@ pub struct Outcome {
     pub fields: String,
     /// ConnectEasm: the id of the other workspace that is connected.
     pub other: String,
+    /// ConnectEasm: Defender does not let a removed lab's workspace be changed yet, by hand neither.
+    pub held: Option<Held>,
+    /// What Defender wrote with a refusal. For the log: its form is Microsoft's.
+    pub detail: String,
     /// The tenant the window was checked to be signed in to (set by the app, never by the page).
     pub tenant: String,
 }
@@ -105,9 +110,15 @@ struct Answer {
     refused: Vec<Refused>,
     fields: String,
     other: String,
+    /// ConnectEasm: when the other workspace was connected, and when Defender
+    /// lets it be changed (ms since 1970).
+    since: i64,
+    opens: i64,
     /// The script stopped: Defender's HTTP status, or the page's own error.
     status: u16,
     error: String,
+    /// What Defender wrote with a refusal.
+    detail: String,
 }
 
 /// A workload Defender did not switch on.
@@ -137,8 +148,20 @@ fn why(status: u16, error: &str) -> String {
     }
 }
 
+/// The removed lab's workspace Defender does not let go yet: its name from the id the app asked to replace.
+fn held(action: &Action, answer: &Answer) -> Option<Held> {
+    let Action::ConnectEasm(EasmWorkspace { replace: Some(old), .. }) = action else { return None };
+    (answer.opens > 0).then(|| Held { name: old.split('/').nth(2).unwrap_or_default().to_owned(), since: answer.since, opens: answer.opens })
+}
+
 /// The script's answer in whole sentences.
 fn said(action: &Action, answer: &Answer) -> String {
+    if let Some(held) = held(action, answer) {
+        return held.text(chrono::Utc::now().timestamp_millis());
+    }
+    if let (Action::ConnectEasm(easm), 404) = (action, answer.status) {
+        return format!("Defender does not find workspace {} in Azure yet, so it changed nothing. Try again in a few minutes.", easm.name);
+    }
     if answer.status != 0 || !answer.error.is_empty() {
         return ["Defender did not make the change.".to_owned(), why(answer.status, &answer.error)].join(" ");
     }
@@ -250,11 +273,11 @@ const __call = async (method, path, body, extra) => {
   const r = await fetch(path, { method, credentials: "include", headers: Object.assign({ "X-XSRF-TOKEN": __xsrf(), "Accept": "application/json", "Content-Type": "application/json" }, extra || {}), body: body === undefined ? undefined : JSON.stringify(body) });
   const text = await r.text();
   let data = null; try { data = JSON.parse(text); } catch (_) { data = text; }
-  if (r.status >= 400) throw Object.assign(new Error("HTTP " + r.status), { status: r.status });
+  if (r.status >= 400) throw Object.assign(new Error("HTTP " + r.status), { status: r.status, detail: text });
   return data;
 };
 // Why a call failed, as facts: the app makes the sentences.
-const __why = e => ({ status: Number(e && e.status) || 0, error: String(e && e.message || e).slice(0, 300) });
+const __why = e => ({ status: Number(e && e.status) || 0, error: String(e && e.message || e).slice(0, 300), detail: String(e && e.detail || "").replace(/\s+/g, " ").trim().slice(0, 500) });
 const __reply = (id, value) => { const t = "ME7RESULT:" + id + ":" + JSON.stringify(value); let n = 0; const set = () => { document.title = t; if (++n < 40) setTimeout(set, 250); }; set(); };
 "#;
 
@@ -320,6 +343,9 @@ const URBAC_SCRIPT: &str = r#"
 /// Defender EASM in Exposure Management, as the portal's Connect does it (seen
 /// in the portal's own requests, 2026-12-28). `easm` holds the lab's workspace.
 /// An answer that does not name this tenant is not understood: nothing is changed then.
+/// The first connection is a POST; over another workspace it is a PUT, which the
+/// portal offers 24 hours after the last connection (2 where its flags for the
+/// second version are off; read in the portal's own code, 2026-12-29).
 const EASM_SCRIPT: &str = r#"
   const BASE = "/apiproxy/mtp/posture/oversight";
   const same = (a, b) => String(a || "").toLowerCase() === String(b || "").toLowerCase();
@@ -330,7 +356,13 @@ const EASM_SCRIPT: &str = r#"
   const now = connected(before);
   if (same(now, easm.id)) return { ok: true, changed: false };
   if (now && !same(now, easm.replace)) return { ok: false, changed: false, other: now.slice(0, 300) };
-  await __call("POST", BASE + "/easm/resourceId", { vendorId: easm.id, vendorName: easm.name, onboardingDate: new Date().toISOString(), isPremium: true });
+  if (now) {
+    const flags = before.featureFlags || {};
+    const hours = flags.showEasmV2 === false && flags.showEasmV2New === false ? 2 : 24;
+    const opens = Date.parse(before.easmData.onboardingDate) + hours * 3600000;
+    if (opens > Date.now()) return { ok: false, changed: false, since: opens - hours * 3600000, opens };
+  }
+  await __call(now ? "PUT" : "POST", BASE + "/easm/resourceId", { vendorId: easm.id, vendorName: easm.name, onboardingDate: new Date().toISOString(), isPremium: true });
   __stage("verify");
   for (let i = 0; i < 12; i++) {
     if (same(connected((await read()) || {}), easm.id)) return { ok: true, changed: true };
@@ -625,7 +657,8 @@ pub async fn run(app: &tauri::AppHandle, run: &Run<'_>, action: Action) -> Resul
             if answer.ok {
                 (run.tell)(Stage::Verify, false);
             }
-            return Ok(Outcome { ok: answer.ok, changed: answer.changed, message: said(&action, &answer), active: answer.active, fields: answer.fields, other: answer.other, tenant: signed_in_to });
+            let held = held(&action, &answer);
+            return Ok(Outcome { ok: answer.ok, changed: answer.changed, message: said(&action, &answer), active: answer.active, fields: answer.fields, other: answer.other, held, detail: answer.detail, tenant: signed_in_to });
         }
         if !verifying && *STAGE.lock().unwrap_or_else(std::sync::PoisonError::into_inner) == format!("{STAGE_PREFIX}{id}:verify") {
             verifying = true;
@@ -780,9 +813,17 @@ mod sentences {
             (easm(), json!({"ok": true, "changed": false}), "Workspace easmme7lab1 was already connected to Exposure Management."),
             (easm(), json!({"ok": false, "changed": true}), "Exposure Management accepted the connection but does not show workspace easmme7lab1 yet. Check again in a few minutes."),
             (easm(), json!({"ok": false, "changed": false, "fields": "a"}), "The app could not read which workspace Exposure Management is connected to, so it changed nothing."),
+            (easm(), json!({"ok": false, "status": 404, "error": "HTTP 404"}), "Defender does not find workspace easmme7lab1 in Azure yet, so it changed nothing. Try again in a few minutes."),
+            (easm(), json!({"ok": false, "status": 409, "error": "HTTP 409", "detail": "{}"}), "Defender did not make the change. Defender answered with HTTP 409."),
         ] {
             assert_eq!(said(&action, &answer(reply)), says);
         }
+        // A removed lab's workspace that Defender keeps for now: which one, and from when.
+        let replacing = Action::ConnectEasm(EasmWorkspace { id: "s/r/easmme7lab1/eastus".into(), name: "easmme7lab1".into(), replace: Some("s/old/easmme7lab0/eastus".into()) });
+        let early = answer(json!({"ok": false, "changed": false, "since": 4_000_000_000_024_i64, "opens": 4_000_086_400_024_i64}));
+        assert_eq!(held(&replacing, &early), Some(Held { name: "easmme7lab0".into(), since: 4_000_000_000_024, opens: 4_000_086_400_024 }));
+        assert!(said(&replacing, &early).starts_with("Exposure Management is still connected to easmme7lab0, "));
+        assert_eq!(held(&replacing, &answer(json!({"ok": true, "changed": true}))), None);
     }
 }
 
@@ -919,7 +960,7 @@ mod easm_behaviour {
             r#"
 const easm = {{ id: "s/rg/mine/eastus", name: "mine", replace: {replace}, tenant: "t1" }};
 let record = {record}; const calls = [];
-const __call = async (m, p, b) => {{ calls.push(m + " " + p); if (m === "POST") record = {{ tenantId: "t1", easmData: b }}; return record; }};
+const __call = async (m, p, b) => {{ calls.push(m + " " + p); if (m !== "GET") record = {{ tenantId: "t1", easmData: b }}; return record; }};
 const setTimeout = f => f(); const __stage = () => {{}};
 (async () => {{ {EASM_SCRIPT} }})().then(r => console.log(JSON.stringify({{ r, calls, record }})));
 "#
@@ -938,7 +979,22 @@ const setTimeout = f => f(); const __stage = () => {{}};
         let other = r#"{ tenantId: "t1", easmData: { vendorId: "s/rg/other/eastus" } }"#;
         let kept = run(other, "null").unwrap();
         assert!(kept.contains(r#""other":"s/rg/other/eastus""#) && !kept.contains("POST"), "{kept}");
-        assert!(run(other, r#""s/rg/other/eastus""#).unwrap().contains(r#""ok":true,"changed":true"#));
+        let replaced = run(other, r#""s/rg/other/eastus""#).unwrap();
+        assert!(replaced.contains(r#""ok":true,"changed":true"#) && replaced.contains("PUT /apiproxy/mtp/posture/oversight/easm/resourceId") && !replaced.contains("POST"), "{replaced}");
+    }
+
+    /// As the portal does: a workspace connected a short while ago stays.
+    #[test]
+    fn a_workspace_connected_today_is_not_replaced_yet() {
+        let hours_ago = |hours: i64, flags: &str| {
+            let at = (chrono::Utc::now() - chrono::Duration::hours(hours)).format("%Y-%m-%dT%H:%M:%S.0238249Z");
+            format!(r#"{{ tenantId: "t1", featureFlags: {flags}, easmData: {{ vendorId: "s/rg/other/eastus", onboardingDate: "{at}" }} }}"#)
+        };
+        for (hours, flags, changes) in [(23, "{ showEasmV2: true, showEasmV2New: false }", false), (25, "{ showEasmV2: true, showEasmV2New: false }", true), (3, "{ showEasmV2: false, showEasmV2New: false }", true), (3, "null", false)] {
+            let Some(out) = run(&hours_ago(hours, flags), r#""s/rg/other/eastus""#) else { return };
+            assert_eq!(out.contains("PUT"), changes, "{hours} {flags}: {out}");
+            assert_eq!(out.contains(r#""opens":"#), !changes, "{hours} {flags}: {out}");
+        }
     }
 
     #[test]
