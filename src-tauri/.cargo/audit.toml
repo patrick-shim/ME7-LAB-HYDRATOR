@@ -7,4 +7,9 @@ ignore = [
     # Windows or Mac build compiles it: cargo tree --target <target> -i zbus.
     # Take this line out when both plugins use zbus 6.9.0 or newer.
     "RUSTSEC-2026-0724",
+    # The same Linux-only packages: zbus 5.19.0 and 6.6.0, and zvariant 5.15.1,
+    # which only zbus uses. Take these out once Cargo.lock has zbus 5.19.2 and
+    # 6.10.0 and zvariant 5.15.2, or newer.
+    "RUSTSEC-2026-0740",
+    "RUSTSEC-2026-0741",
 ]
